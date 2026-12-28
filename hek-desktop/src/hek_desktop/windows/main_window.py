@@ -280,6 +280,7 @@ class MainWindow(QMainWindow):
             git_service=self._git_service,
             board_service=self._board_service,
             gates_service=self._gates_service,
+            upgrade_service=self._upgrade_service,
         )
         project_detail = ProjectDetailPage(
             self.navigator,

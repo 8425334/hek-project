@@ -381,6 +381,60 @@ class WorkspaceOverviewPage(Page):
         self.projects_section.set_projects(self._projects)
         is_root_repo = any(p.relative_path == "." for p in self._projects)
         self.projects_section.set_can_add(self._scope is not None and not is_root_repo)
+        self.projects_section.set_can_onboard(
+            bool(self._projects) and self._has_projects_to_onboard(self._projects)
+        )
+
+    def _has_projects_to_onboard(self, projects: list[Project]) -> bool:
+        try:
+            current = self._upgrade_service.current_version().strip()
+        except Exception:  # noqa: BLE001 - Core unavailable: rely on VERSION presence
+            current = ""
+        for project in projects:
+            installed = str(project.hek_version or "").strip()
+            if not installed:
+                return True
+            if current and installed != current:
+                return True
+        return False
+
+    def _open_onboard_all(self) -> None:
+        if self._scope is None or not self._projects:
+            return
+        if self._onboard_wizard is not None:
+            self._onboard_wizard.raise_()
+            self._onboard_wizard.activateWindow()
+            return
+        projects = list(self._scope.projects) or list(self._projects)
+        if not projects:
+            return
+        primary_path = self._scope.primary.path if self._scope.primary is not None else ""
+        primary = next(
+            (project for project in projects if project.path == primary_path),
+            projects[0],
+        )
+        wizard = OnboardingWizard(
+            self,
+            self._scope.workspace,
+            primary,
+            self._onboarding_service,
+            terminal_session_factory=self._terminal_session_factory,
+            projects=projects,
+        )
+        wizard.finished.connect(
+            lambda _result, w=wizard: self._on_onboard_wizard_finished(w)
+        )
+        self._onboard_wizard = wizard
+        wizard.open()
+
+    def _on_onboard_wizard_finished(self, wizard: OnboardingWizard) -> None:
+        if wizard is self._onboard_wizard:
+            self._onboard_wizard = None
+        applied = wizard.applied
+        wizard.deleteLater()
+        if applied:
+            self.navigator.status(tr("onboarding.workspace_completed"), 6000)
+            self._retry()
 
     def _event_roots(self) -> list[str] | None:
         if self._state != "ready" or self._scope is None:

@@ -110,6 +110,17 @@ def localize_diagnostic(item: object) -> str:
     if code == "project.root-missing":
         detail = message.split(":", 1)[1].strip() if ":" in message else message
         return tr("core.diag.root_missing", detail=detail)
+    if code == "onboarding.blocked-state":
+        state = str(item.get("state") or "")
+        state_key = f"onboarding.state.{state}"
+        state_label = tr(state_key)
+        if state_label == state_key:
+            state_label = state
+        return tr(
+            "onboarding.blocked_state_reason",
+            project=str(item.get("project") or ""),
+            state=state_label,
+        )
     if code == "migration.required":
         return tr("core.diag.relayout") if "relayout" in message else tr("core.diag.legacy")
     if code == "kit.version-mismatch":

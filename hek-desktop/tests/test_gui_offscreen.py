@@ -2690,6 +2690,80 @@ class V2DesktopTests(unittest.TestCase):
         wizard.finish_button.click()
         self.assertTrue(_wait(lambda: detail._wizard is None))
 
+    def test_workspace_overview_onboard_all_merges_any_number_of_repos(self) -> None:
+        from hek_desktop.navigation import PageKey
+
+        root = self.tmp_path / "multi-onboard-all"
+        names = ("repo-a", "repo-b", "repo-c")
+        for name in names:
+            (root / name / ".git").mkdir(parents=True)
+        workspace = self.service.create_workspace("multi-onboard-all", str(root))
+        fake = FakeOnboardingService()
+        factory = FakeSessionFactory(initial=b"agent start\r\n")
+        window = self._make_window(
+            onboarding_service=fake, terminal_session_factory=factory
+        )
+        window.navigator.go(
+            PageKey.WORKSPACE_OVERVIEW, workspace_id=workspace.workspace_id
+        )
+        overview = window.workspace_overview_page
+        self.assertTrue(_wait(lambda: overview.state == "ready"))
+        button = overview.projects_section.onboard_all_button
+        self.assertTrue(button.isVisible())
+        self.assertEqual(button.text(), "Onboard all")
+        button.click()
+        wizard = overview._onboard_wizard
+        self.assertIsNotNone(wizard)
+        self.assertTrue(
+            _wait(lambda: wizard.current_step == 0 and wizard.next_button.isEnabled())
+        )
+        inspect = wizard.inspect_step
+        for name in names:
+            self.assertIn(name, inspect.target_label.text())
+        self.assertEqual(inspect.state_label.text(), "Fresh (not connected)")
+        configure = wizard.configure_step
+        self.assertEqual(configure.primary_combo.count(), 3)
+        wizard.next_button.click()
+        self.assertTrue(
+            _wait(
+                lambda: wizard.current_step == 1
+                and wizard.review_step._plan_result is not None
+                and wizard.apply_button.isEnabled()
+            )
+        )
+        plan_calls = [call for call in fake.calls if call[0] == "plan"]
+        self.assertEqual(len(plan_calls), 3)
+        by_root = {call[1]: call[2] for call in plan_calls}
+        primaries = [call[1] for call in plan_calls if call[2].get("primary") is True]
+        self.assertEqual(len(primaries), 1)
+        for name in names:
+            path = str((root / name).resolve())
+            self.assertIn(path, by_root)
+            self.assertEqual(by_root[path]["workspace_id"], workspace.workspace_id)
+        with patch(
+            "hek_desktop.components.onboarding.wizard.shutil.which",
+            return_value="/fake/claude",
+        ):
+            wizard.apply_button.click()
+            self.assertTrue(
+                _wait(
+                    lambda: wizard.current_step == 2
+                    and wizard._agent_phase == "running"
+                    and len(factory.created) == 1
+                )
+            )
+        apply_calls = [call for call in fake.calls if call[0] == "apply"]
+        self.assertEqual(
+            {call[1] for call in apply_calls},
+            {str((root / name).resolve()) for name in names},
+        )
+        prompt = factory.created[0].argv[1]
+        self.assertIn("multi-repository workspace", prompt)
+        for name in names:
+            self.assertIn(name, prompt)
+        wizard.close()
+        self.assertTrue(_wait(lambda: overview._onboard_wizard is None))
+
     def test_multi_repo_onboarding_close_rolls_back_all_repositories(self) -> None:
         from hek_desktop.navigation import PageKey
 
@@ -3493,8 +3567,14 @@ class V2DesktopTests(unittest.TestCase):
         from hek_desktop.services.core_i18n import (
             localize_check_message,
             localize_check_name,
+            localize_diagnostic,
         )
 
+        blocked_state = {"code": "onboarding.blocked-state", "project": "repo-a", "state": "legacy"}
+        self.assertEqual(
+            localize_diagnostic(blocked_state),
+            "repo-a: Legacy format (migrate or uninstall it first)",
+        )
         self.assertEqual(localize_check_name("skills"), "Engineering skill")
         self.assertEqual(localize_check_name("skill-copies"), "Legacy Skill copies")
         self.assertEqual(localize_check_name("platform-skills"), "OpenSpec platform Skills")
@@ -3523,6 +3603,10 @@ class V2DesktopTests(unittest.TestCase):
             "agent state ready (valid state machine transitions)",
         )
         set_language("zh-CN")
+        self.assertEqual(
+            localize_diagnostic(blocked_state),
+            "repo-a：旧版格式（需先迁移或卸载）",
+        )
         self.assertEqual(localize_check_name("skills"), "工程 Skill")
         self.assertEqual(localize_check_name("skill-copies"), "遗留 Skill 副本")
         self.assertEqual(localize_check_name("agent-onboarding"), "Agent 接入状态")

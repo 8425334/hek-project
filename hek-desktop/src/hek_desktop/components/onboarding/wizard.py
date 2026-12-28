@@ -60,6 +60,18 @@ def _sanitize_unit_id(name: str) -> str:
     return cleaned[:64]
 
 
+def blocked_state_diagnostic(project_name: str, state: str) -> dict[str, object]:
+    """Build a localizable blocked diagnostic for a project state that needs manual action."""
+    return {
+        "code": "onboarding.blocked-state",
+        "level": "blocked",
+        "area": "onboarding",
+        "project": project_name,
+        "state": state,
+        "message": f"{project_name}: {state}",
+    }
+
+
 class OnboardingWizard(QDialog):
     completed = Signal()
 
@@ -342,6 +354,7 @@ class OnboardingWizard(QDialog):
         stacks: list[object] = []
         recommended: list[str] = []
         diagnostics: list[object] = []
+        blocked_states = {"legacy", "relayout", "downgrade", "invalid"}
         for project, data in results:
             state = str(data.get("state") or data.get("status") or "")
             states.append(state)
@@ -354,12 +367,17 @@ class OnboardingWizard(QDialog):
                 text = str(item)
                 if text not in recommended:
                     recommended.append(text)
-            for item in data.get("diagnostics") or []:
-                if isinstance(item, dict):
-                    copy = dict(item)
-                    copy["message"] = f"{project.name}: {item.get('message', '')}"
-                    diagnostics.append(copy)
-        blocked_states = {"legacy", "relayout", "downgrade", "invalid"}
+            project_diags = [
+                item for item in (data.get("diagnostics") or []) if isinstance(item, dict)
+            ]
+            if state in blocked_states and not any(
+                item.get("level") == "blocked" for item in project_diags
+            ):
+                project_diags.append(blocked_state_diagnostic(project.name, state))
+            for item in project_diags:
+                copy = dict(item)
+                copy["message"] = f"{project.name}: {item.get('message', '')}"
+                diagnostics.append(copy)
         if any(state in blocked_states for state in states):
             combined_state = "blocked"
         elif all(state == "current" for state in states) and states:
@@ -375,6 +393,13 @@ class OnboardingWizard(QDialog):
             single.setdefault("project_root", project.path)
             single.setdefault("state", states[0] if states else "")
             single.setdefault("status", states[0] if states else "")
+            if states and states[0] in blocked_states:
+                project_diags = [
+                    item for item in (single.get("diagnostics") or []) if isinstance(item, dict)
+                ]
+                if not any(item.get("level") == "blocked" for item in project_diags):
+                    project_diags.append(blocked_state_diagnostic(project.name, states[0]))
+                    single["diagnostics"] = project_diags
             return single
         return {
             "project_root": "\n".join(lines),
