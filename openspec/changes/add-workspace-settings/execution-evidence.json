@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "change": "add-workspace-settings",
+  "version": "2.0.74",
+  "runs": [
+    {
+      "tasks": ["2.1", "3.1", "3.2", "3.3", "3.4", "3.5"],
+      "command": "cd hek-core && python -m unittest tests.unit.test_gates tests.unit.test_federation tests.unit.test_api tests.unit.test_mcp tests.unit.test_cli",
+      "exit_code": 0,
+      "result": "81 tests OK — binding.update_binding_name, workspace gates layer storage/validation/precedence, high-risk desktop-gui approval, API/CLI/MCP workspace_id passthrough, backward compatibility"
+    },
+    {
+      "tasks": ["1.1", "1.2", "1.3", "2.2", "2.3", "4.1", "4.2", "4.3", "5.1", "5.2", "6.1", "6.2", "6.3", "6.4", "6.5", "6.6"],
+      "command": "cd hek-desktop && python -m unittest tests.test_gui_offscreen -k workspace_settings && python -m unittest tests.test_gui_offscreen -k workspace_service && python -m unittest tests.test_gui_offscreen -k membership && python -m unittest tests.test_gui_offscreen -k agent_language && python -m unittest tests.test_gui_offscreen -k gates_service",
+      "exit_code": 0,
+      "result": "9 tests OK — workspace settings dialog/controller, workspace store schema v3 update, membership wrappers, agent language override, gates service workspace methods"
+    },
+    {
+      "tasks": ["2.1", "3.1", "3.2", "3.3", "4.1"],
+      "command": "real Core + Desktop integration smoke (temp HEK_GLOBAL_DIR/HEK_WORKSPACE_BINDINGS): WorkspaceBindingService.update_binding_name + GatesService.workspace_get/workspace_plan/workspace_apply + status(workspace_id=...)",
+      "exit_code": 0,
+      "result": "binding rename ok/missing handling ok; workspace gates get/plan/apply ok; workspace gates file present and gates applied"
+    },
+    {
+      "tasks": ["6.5", "6.6"],
+      "command": "openspec validate add-workspace-settings",
+      "exit_code": 0,
+      "result": "Change 'add-workspace-settings' is valid; 4/4 artifacts complete"
+    },
+    {
+      "tasks": ["7.2"],
+      "command": "python scripts/bump_version.py && python -m unittest hek-core/tests/unit/test_versioning.py",
+      "exit_code": 0,
+      "result": "version bumped 2.0.72 -> 2.0.73 (later external edit advanced to 2.0.74); 4 tests OK; versions consistent"
+    },
+    {
+      "tasks": ["7.2"],
+      "command": "cd hek-core && python -m unittest discover -s hek-core/tests -t hek-core",
+      "exit_code": 0,
+      "result": "201 tests OK — full Core suite after external concurrent edits settled"
+    },
+    {
+      "tasks": ["7.1", "7.2"],
+      "command": "cd hek-desktop && python -m unittest discover -s hek-desktop/tests -t hek-desktop",
+      "exit_code": 0,
+      "result": "128 tests OK — full Desktop suite including workspace settings, i18n parity, theme and layering tests"
+    }
+  ],
+  "blockers": []
+}

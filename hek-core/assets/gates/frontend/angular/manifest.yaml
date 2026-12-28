@@ -1,0 +1,5 @@
+schema_version: 1
+package: frontend.angular
+reserved: true
+title: Angular (reserved)
+gates: []

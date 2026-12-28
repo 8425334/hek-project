@@ -1,0 +1,117 @@
+# Diagnostic catalog: code: level | message template | remedy template
+# Unified across Core, CLI and Desktop. Levels: blocked | warning | info.
+
+# environment / prerequisites
+node.missing: blocked | Node.js is not available | Install Node.js >= 20.19 and retry
+node.version-unsupported: blocked | Node.js version is unsupported | Upgrade Node.js to >= 20.19
+openspec.missing: blocked | OpenSpec CLI is not available | Install OpenSpec 1.12.0
+openspec.version-unsupported: blocked | OpenSpec version is unsupported | Install OpenSpec 1.12.x
+openspec.exec-error: blocked | OpenSpec execution failed | Inspect the OpenSpec output and retry
+openspec.timeout: blocked | OpenSpec execution timed out | Retry or raise the timeout
+openspec.schema-missing: blocked | OpenSpec harness-engineering schema is missing or stale | Call the hek_repair_diagnose/hek_repair_apply MCP tools or run the Desktop upgrade/reinstall wizard
+openspec.schema-mismatch: warning | openspec/config.yaml does not select the harness-engineering schema | Set schema: harness-engineering in openspec/config.yaml
+environment.python-missing: blocked | Python 3.11+ is required | Install Python 3.11+
+environment.legacy-hek: warning | PATH resolves hek to legacy 1.0.0 | Remove the legacy hek shim or put the HEK v2 CLI first on PATH
+
+# project / schema / migration
+project.not-git-repo: blocked | Target is not a Git repository | Select a Git repository root
+project.root-missing: blocked | Project directory does not exist | Select an existing directory
+project.git-error: blocked | Git command failed | Verify Git is installed and the repository is readable
+schema.unsupported: blocked | Unsupported schema version | Upgrade HEK Desktop or migrate the project
+migration.required: blocked | Active legacy format requires one-time migration | Open the project in Desktop and run the migration wizard
+configuration.invalid: blocked | Configuration is invalid | Fix the reported fields and regenerate the plan
+migration.preflight-failed: blocked | Migration preflight failed | Resolve the reported blockers and retry
+migration.postcheck-failed: blocked | Post-migration checks failed | Restore the pre-migration backup and inspect diagnostics
+docs.legacy-references: blocked | Project docs still reference removed HEK v1 paths | Run the Desktop upgrade/reinstall wizard to migrate legacy references
+onboarding.skills-missing: blocked | OpenSpec platform Skills are not registered | Call the hek_repair_diagnose/hek_repair_apply MCP tools or run the Desktop upgrade/reinstall wizard
+onboarding.skills-stale: blocked | OpenSpec platform Skills are stale | Call the hek_repair_diagnose/hek_repair_apply MCP tools or run the Desktop upgrade/reinstall wizard
+onboarding.skills-assets-missing: blocked | Engineering Skill assets are missing from HEK Core | Restore the HEK Core installation
+onboarding.legacy-skill-copy: blocked | Legacy engineering Skill copies are present | Call the hek_repair_diagnose/hek_repair_apply MCP tools or run the Desktop upgrade/reinstall wizard to remove legacy engineering Skill copies
+onboarding.hooks-missing: blocked | Claude Code governance hooks are not installed | Call the hek_repair_diagnose/hek_repair_apply MCP tools or run the Desktop upgrade/reinstall wizard to install governance hooks
+onboarding.hooks-invalid: blocked | Claude Code governance hook settings are invalid | Fix JSON in .claude/settings.json and call the hek_repair_diagnose/hek_repair_apply MCP tools or run the Desktop upgrade/reinstall wizard
+onboarding.mcp-missing: blocked | HEK MCP server is not registered in the agent configuration | Call the hek_repair_diagnose/hek_repair_apply MCP tools or run the Desktop upgrade/reinstall wizard to install the HEK MCP configuration
+onboarding.mcp-invalid: blocked | HEK MCP configuration is invalid | Fix the agent configuration file (JSON/TOML) and call the hek_repair_diagnose/hek_repair_apply MCP tools or run the Desktop upgrade/reinstall wizard
+
+# operation
+plan.changed: blocked | Target files changed after the plan was previewed | Regenerate the plan and confirm again
+operation.conflict: blocked | Another HEK write is running for this repository | Wait for it to finish and retry
+operation.error: blocked | Operation failed | Inspect diagnostics and retry
+operation.cancelled: blocked | Operation was cancelled | Retry when ready
+operation.timeout: blocked | Operation timed out | Retry or raise the timeout
+operation.not-found: blocked | Referenced operation record was not found | Regenerate the plan
+backup.not-found: blocked | Backup not found | Select an existing backup
+
+# gates
+gates.config-invalid: blocked | Gate configuration is invalid | Fix gates.yaml and regenerate the plan
+gates.unknown-gate: blocked | Unknown gate id | Use a gate id from the catalog
+gates.dependency-cycle: blocked | Gate dependencies contain a cycle | Remove the cyclic depends_on entries
+gates.approval-required: blocked | High-risk gate configuration change requires GUI approval | Approve the change in the Desktop approval center
+gates.hard-gate-failed: blocked | A hard gate failed | Fix the reported failures and rerun gates
+gates.soft-gate-failed: warning | A soft gate failed | Review the warning and optionally fix it
+gates.tool-missing: warning | A required tool is missing | Install the required toolchain or skip the gate
+gates.skipped: info | Gate was skipped | No action required
+gates.report-invalid: blocked | Gate report is invalid | Rerun gates to produce a gate-report v1
+gates.report-stale: blocked | Gate report digest does not match current gate configuration | Rerun gates
+gates.legacy-report-rejected: blocked | Legacy fitness report is not accepted | Run the gate engine instead
+gates.legacy-active: blocked | Legacy fitness files require migration | Run the migration wizard
+gates.governance-change-required: blocked | Source changes have no complete active OpenSpec change | Run openspec-propose and confirm the design before editing source files
+gates.archived-change: info | Source changes are covered by an archived OpenSpec change | No action required
+governance.change-incomplete: warning | Active OpenSpec change is missing required artifacts | Complete proposal, specs, design and tasks before implementation
+governance.approval-pending: warning | Active OpenSpec change has no current design approval | Approve the design in the Desktop approval center
+governance.control-path-protected: blocked | Protected HEK approval/control files cannot be edited by agents | Use the Desktop approval center or HEK CLI commands
+
+# workspace / federation
+workspace.root: blocked | Workspace root cannot be used as a single project | Select a unit repository
+workspace.mixed: blocked | Multiple workspaces requested for a single-scope operation | Specify a workspace_id
+workspace.primary-missing: blocked | Workspace has no primary repository | Mark exactly one member primary
+workspace.primary-duplicate: blocked | Workspace has multiple primary repositories | Keep exactly one primary
+workspace.primary-mismatch: blocked | Local binding primary does not match identity | Relink or update identity
+workspace.membership-invalid: blocked | Workspace membership is invalid | Fix identity.yaml memberships
+workspace.duplicate-membership: blocked | Duplicate workspace membership | Remove the duplicate entry
+workspace.binding-stale: warning | Local workspace binding is stale | Relink the workspace
+workspace.path-missing: blocked | Bound member path is missing | Relink or remove the member
+identity.missing: blocked | identity.yaml is missing | Initialize the project or create identity
+identity.schema: blocked | identity.yaml is invalid | Fix identity.yaml to match schema v2
+identity.duplicate: blocked | Duplicate unit_id in workspace | Assign a unique unit_id
+identity.untracked: warning | identity.yaml is not tracked by Git | Commit identity.yaml
+unit.nested: blocked | Target is inside a nested repository | Target the outer member repository
+unit.no-harness: blocked | Target repository is not a HEK harness | Initialize the repository first
+contract.orphan: blocked | Contract consumer has no provider | Add a provider or fix the contract name
+contract.provider-mismatch: blocked | Contract provider does not match identity | Align provider declarations
+contract.duplicate-provider: blocked | Contract has multiple providers | Keep one provider per contract
+contract.cycle: blocked | Contract graph contains a cycle | Break the cyclic dependency
+contract.version: blocked | Contract version constraint is not satisfied | Update the consumed version or snapshot
+kit.version-mismatch: blocked | Project version is newer than bundled Core | Upgrade HEK Desktop
+spec.missing: blocked | Implementation change has no local spec | Add at least one spec under the change
+spec.reference: blocked | Referenced spec does not exist | Fix the spec path reference
+spec.duplicate: blocked | Duplicate spec reference | Remove the duplicate spec entry
+boundary.outside-workspace: blocked | Target is outside the bound workspace | Only write inside bound member repositories
+boundary.cross-repo: blocked | Target is in a different repository | Start a workspace session from the primary repository
+harness.mismatch: blocked | Target harness does not match session root | Use a bound member repository with a valid harness
+harness.absent: info | No harness installed | Initialize the project when needed
+nested.detected: blocked | Nested repository detected | Target the outer repository
+nesting.waived: info | Nesting is waived | No action required
+legacy.unverified: warning | Legacy asset could not be verified | Review during migration
+coordinator.missing: blocked | Coordinator change is missing | Create a coordinator change in the primary repository
+coordinator.multiple: blocked | Multiple active coordinator changes exist | Keep one active coordinator change
+coordinator.invalid: blocked | Coordinator change is invalid | Fix role, primary_unit_id or skip_specs
+coordinator.incomplete: blocked | Coordinator change cannot archive before related changes complete | Archive related implementation changes first
+brief.stale: warning | Workspace brief is stale | Regenerate the brief from Desktop
+
+# approval
+approval.config-missing: blocked | approval.yaml is missing | Configure approvers in Desktop first
+approval.config-invalid: blocked | approval.yaml is invalid | Fix the approval configuration
+approval.invalid: blocked | Approval is invalid | Review policy and approver selection
+approval.channel-forbidden: blocked | Approval may only be created from the Desktop GUI | Use the Desktop approval center
+approval.self-approval: blocked | Requester cannot approve their own subject | Select another authorized approver
+approval.approver-not-authorized: blocked | Approver lacks required role or scope | Select an authorized enabled approver
+approval.digest-mismatch: blocked | Approval digest does not match current artifacts | Re-approve in the Desktop approval center
+approval.required: blocked | Approval is required | Approve in the Desktop approval center
+approval.legacy-env-deprecated: warning | Legacy environment variable approval is deprecated | Migrate to a GUI approval record
+approval.legacy-env-unsupported: blocked | Legacy environment variable approval is no longer supported | Approve in the Desktop approval center
+approval.fitness-invalid: blocked | Protected fitness change is not approved | Approve the change in the Desktop approval center
+
+# context
+context.budget: blocked | Context exceeds the input byte budget | Reduce context size
+context.missing: blocked | Context file is missing | Run initialization or repair
+context.invalid: blocked | Context file is invalid | Fix ai.json / AI.md

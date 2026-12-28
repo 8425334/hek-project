@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-label="HEK">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#22324F"/>
+      <stop offset="0.55" stop-color="#153A45"/>
+      <stop offset="1" stop-color="#0C3834"/>
+    </linearGradient>
+    <linearGradient id="bridge" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#7AF3DD"/>
+      <stop offset="1" stop-color="#34C7B4"/>
+    </linearGradient>
+    <linearGradient id="glyph" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#DDE9F5"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#bg)"/>
+  <rect x="10" y="10" width="236" height="236" rx="54" fill="none" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="4"/>
+  <!-- H monogram: two repository pillars joined by a governed bridge -->
+  <rect x="68" y="62" width="32" height="132" rx="12" fill="url(#glyph)"/>
+  <rect x="156" y="62" width="32" height="132" rx="12" fill="url(#glyph)"/>
+  <rect x="100" y="113" width="24" height="30" rx="6" fill="url(#glyph)"/>
+  <rect x="132" y="113" width="24" height="30" rx="6" fill="url(#glyph)"/>
+  <!-- Gate / harness node -->
+  <rect x="106" y="106" width="44" height="44" rx="10" transform="rotate(45 128 128)" fill="url(#bridge)"/>
+  <circle cx="128" cy="128" r="6" fill="#0E3438"/>
+</svg>

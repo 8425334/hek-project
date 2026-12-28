@@ -1,0 +1,579 @@
+schema_version: 1
+package: backend.java
+gates:
+  - id: backend.java.compile-build
+    version: 1
+    title: Java compile/build
+    description: Java compile/build
+    domain: backend
+    stacks:
+      - java
+    category: build
+    status: stable
+    tier_default: fast
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters:
+      - name: build_command
+        type: string
+        default: ""
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: backend.java.compile_build
+      timeout: 300
+    tool_requirements:
+      - java
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: backend.java.unit-test
+    version: 1
+    title: Java unit tests
+    description: Java unit tests
+    domain: backend
+    stacks:
+      - java
+    category: test
+    status: stable
+    tier_default: normal
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters:
+      - name: test_command
+        type: string
+        default: ""
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: backend.java.unit_test
+      timeout: 300
+    tool_requirements:
+      - java
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: backend.java.architecture-boundary
+    version: 1
+    title: Java architecture boundary check
+    description: Java architecture boundary check
+    domain: backend
+    stacks:
+      - java
+    category: architecture
+    status: stable
+    tier_default: normal
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters:
+      - name: max_file_lines
+        type: integer
+        default: 0
+        minimum: 0
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: backend.java.architecture_boundary
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: backend.java.ddd-compliance
+    version: 1
+    title: Java DDD compliance check
+    description: Java DDD compliance check
+    domain: backend
+    stacks:
+      - java
+    category: ddd
+    status: stable
+    tier_default: normal
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters: []
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: backend.java.ddd_compliance
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: backend.java.java-documentation
+    version: 1
+    title: Java documentation contract
+    description: Java documentation contract
+    domain: backend
+    stacks:
+      - java
+    category: documentation
+    status: stable
+    tier_default: normal
+    stages:
+      - review
+      - sync
+    hard_gate_default: false
+    configurable: true
+    parameters: []
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: backend.java.java_documentation
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: backend.java.impl-size
+    version: 1
+    title: Java class/method size limits
+    description: Java class/method size limits
+    domain: backend
+    stacks:
+      - java
+    category: architecture
+    status: stable
+    tier_default: fast
+    stages:
+      - review
+      - sync
+    hard_gate_default: false
+    configurable: true
+    parameters:
+      - name: max_class_lines
+        type: integer
+        default: 300
+        minimum: 10
+      - name: max_method_lines
+        type: integer
+        default: 60
+        minimum: 5
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: backend.java.impl_size
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: backend.java.parameter-limit
+    version: 1
+    title: Java method parameter limit
+    description: Java method parameter limit
+    domain: backend
+    stacks:
+      - java
+    category: architecture
+    status: stable
+    tier_default: fast
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters:
+      - name: max_params
+        type: integer
+        default: 4
+        minimum: 1
+        maximum: 50
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: backend.java.parameter_limit
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: backend.java.magic-values
+    version: 1
+    title: Java magic values check
+    description: Java magic values check
+    domain: backend
+    stacks:
+      - java
+    category: lint
+    status: stable
+    tier_default: normal
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters: []
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: backend.java.magic_values
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: backend.java.manual-object-mapping
+    version: 1
+    title: Java manual object mapping check
+    description: Java manual object mapping check
+    domain: backend
+    stacks:
+      - java
+    category: architecture
+    status: stable
+    tier_default: normal
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters: []
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: backend.java.manual_object_mapping
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: backend.java.mapper-inline-sql
+    version: 1
+    title: Java mapper inline SQL check
+    description: Java mapper inline SQL check
+    domain: backend
+    stacks:
+      - java
+    category: sql-db
+    status: stable
+    tier_default: normal
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters: []
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: backend.java.mapper_inline_sql
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: backend.java.mapper-xml-parity
+    version: 1
+    title: Java mapper interface/XML parity
+    description: Java mapper interface/XML parity
+    domain: backend
+    stacks:
+      - java
+    category: sql-db
+    status: stable
+    tier_default: normal
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters: []
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: backend.java.mapper_xml_parity
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: backend.java.permission-management
+    version: 1
+    title: Java controller permission annotations
+    description: Java controller permission annotations
+    domain: backend
+    stacks:
+      - java
+    category: security
+    status: stable
+    tier_default: normal
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters: []
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: backend.java.permission_management
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: backend.java.security-baseline
+    version: 1
+    title: Java security baseline
+    description: Java security baseline
+    domain: backend
+    stacks:
+      - java
+    category: security
+    status: stable
+    tier_default: normal
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters: []
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: backend.java.security_baseline
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: backend.java.sql-updates
+    version: 1
+    title: Java SQL update script conventions
+    description: Java SQL update script conventions
+    domain: backend
+    stacks:
+      - java
+    category: sql-db
+    status: stable
+    tier_default: normal
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters: []
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: backend.java.sql_updates
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: backend.java.test-coverage
+    version: 1
+    title: Java test coverage
+    description: Java test coverage
+    domain: backend
+    stacks:
+      - java
+    category: coverage
+    status: stable
+    tier_default: normal
+    stages:
+      - review
+      - sync
+    hard_gate_default: false
+    configurable: true
+    parameters:
+      - name: minimum_percent
+        type: integer
+        default: 80
+        minimum: 0
+        maximum: 100
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: backend.java.test_coverage
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: backend.java.debug-log-cleanup
+    version: 1
+    title: Java debug logging cleanup
+    description: Java debug logging cleanup
+    domain: backend
+    stacks:
+      - java
+    category: debug-log
+    status: stable
+    tier_default: fast
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters: []
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: backend.java.debug_log_cleanup
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: backend.java.requirement-governance
+    version: 1
+    title: Java requirement governance evidence
+    description: Java requirement governance evidence
+    domain: backend
+    stacks:
+      - java
+    category: requirement
+    status: stable
+    tier_default: normal
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters: []
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: backend.java.requirement_governance
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: backend.java.api-contract
+    version: 1
+    title: Java API contract consistency
+    description: Java API contract consistency
+    domain: backend
+    stacks:
+      - java
+    category: api-contract
+    status: stable
+    tier_default: deep
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters:
+      - name: contract_path
+        type: string
+        default: ""
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: backend.java.api_contract
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: backend.java.db-migration-safety
+    version: 1
+    title: Java DB migration safety
+    description: Java DB migration safety
+    domain: backend
+    stacks:
+      - java
+    category: sql-db
+    status: stable
+    tier_default: deep
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters:
+      - name: migration_command
+        type: string
+        default: ""
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: backend.java.db_migration_safety
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: backend.java.concurrency-check
+    version: 1
+    title: Java concurrency heuristics
+    description: Java concurrency heuristics
+    domain: backend
+    stacks:
+      - java
+    category: performance
+    status: stable
+    tier_default: deep
+    stages:
+      - review
+      - sync
+    hard_gate_default: false
+    configurable: true
+    parameters: []
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: backend.java.concurrency_check
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated

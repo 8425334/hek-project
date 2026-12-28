@@ -1,0 +1,33 @@
+schema_version: 1
+package: backend.example
+gates:
+  - id: backend.example.sample-gate
+    version: 1
+    title: Template gate for a new stack
+    description: Template gate for a new stack
+    domain: backend
+    stacks:
+      - example
+    category: lint
+    status: stable
+    tier_default: normal
+    stages:
+      - review
+      - sync
+    hard_gate_default: false
+    configurable: true
+    parameters:
+      - name: command
+        type: string
+        default: ""
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: custom.command
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated

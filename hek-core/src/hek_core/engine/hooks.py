@@ -1,0 +1,141 @@
+"""Runtime handlers for HEK-installed agent hooks (Claude Code PreToolUse / Stop).
+
+Claude Code passes a JSON payload on stdin (``tool_name``, ``tool_input``,
+``cwd`` ...). Exit code 0 allows the action, exit code 2 blocks it and shows
+stderr to the agent, any other non-zero code is a non-blocking hook error.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+from .governance import evaluate_requirement_governance, is_agent_protected_control_path, is_governed_source
+
+WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
+
+
+def _parse_payload(text: str) -> dict[str, Any]:
+    if not text.strip():
+        return {}
+    payload = json.loads(text)
+    if not isinstance(payload, dict):
+        raise ValueError("hook payload must be a JSON object")
+    return payload
+
+
+def _project_root(payload: dict[str, Any]) -> Path | None:
+    cwd = payload.get("cwd")
+    if not isinstance(cwd, str) or not cwd:
+        cwd = os.getcwd()
+    try:
+        start = Path(cwd).resolve()
+    except OSError:
+        return None
+    for candidate in (start, *start.parents):
+        if (candidate / ".hek").is_dir():
+            return candidate
+    return None
+
+
+def _block_message(outcome: dict[str, Any]) -> str:
+    lines = ["HEK governance blocked this action:"]
+    for diag in outcome.get("diagnostics", []):
+        if diag.get("level") != "blocked":
+            continue
+        line = f"- [{diag.get('code', 'governance')}] {diag.get('message', 'governance violation')}"
+        remedy = diag.get("remedy")
+        if remedy:
+            line += f" | remedy: {remedy}"
+        lines.append(line)
+    lines.append("Read the engineering Skill via HEK MCP (resource hek://skill/engineering or tool hek_skill_read): openspec-explore -> openspec-propose -> design confirmation -> openspec-apply-change.")
+    return "\n".join(lines) + "\n"
+
+
+def run_claude_pre_tool(stdin_text: str) -> tuple[int, str, str]:
+    """PreToolUse handler: block source edits without a complete active change."""
+    try:
+        payload = _parse_payload(stdin_text)
+    except (ValueError, json.JSONDecodeError):
+        return 0, "", ""
+    if payload.get("tool_name") not in WRITE_TOOLS:
+        return 0, "", ""
+    tool_input = payload.get("tool_input")
+    if not isinstance(tool_input, dict):
+        return 0, "", ""
+    raw_path = tool_input.get("file_path") or tool_input.get("notebook_path")
+    if not isinstance(raw_path, str) or not raw_path:
+        return 0, "", ""
+    root = _project_root(payload)
+    if root is None:
+        return 0, "", ""
+    target = Path(raw_path)
+    if not target.is_absolute():
+        target = root / target
+    try:
+        relative = target.resolve().relative_to(root.resolve()).as_posix()
+    except (OSError, ValueError):
+        return 0, "", ""
+    if is_agent_protected_control_path(relative):
+        return 2, "", _block_message(
+            {
+                "diagnostics": [
+                    {
+                        "code": "governance.control-path-protected",
+                        "level": "blocked",
+                        "message": f"agent edits to protected HEK approval/control file are blocked: {relative}",
+                        "remedy": "Use the Desktop approval center or HEK CLI commands instead of editing HEK-owned files",
+                    }
+                ]
+            }
+        )
+    if not is_governed_source(relative):
+        return 0, "", ""
+    try:
+        outcome = evaluate_requirement_governance(
+            root,
+            commit_paths=[relative],
+            require_approval=True,
+            allow_archived=False,
+        )
+    except Exception as exc:  # noqa: BLE001 - hook boundary, non-blocking error
+        return 1, "", f"HEK governance hook error: {exc}\n"
+    if outcome["status"] == "failed":
+        return 2, "", _block_message(outcome)
+    return 0, "", ""
+
+
+def run_claude_stop(stdin_text: str) -> tuple[int, str, str]:
+    """Stop handler: block turn end when source changes lack governance coverage."""
+    try:
+        payload = _parse_payload(stdin_text)
+    except (ValueError, json.JSONDecodeError):
+        return 0, "", ""
+    root = _project_root(payload)
+    if root is None:
+        return 0, "", ""
+    try:
+        outcome = evaluate_requirement_governance(root, require_approval=True)
+    except Exception as exc:  # noqa: BLE001 - hook boundary, non-blocking error
+        return 1, "", f"HEK governance hook error: {exc}\n"
+    if outcome["status"] == "failed":
+        return 2, "", _block_message(outcome)
+    return 0, "", ""
+
+
+def dispatch_claude_hook(event: str, stdin_text: str) -> tuple[int, str, str]:
+    if event == "claude-pre-tool":
+        return run_claude_pre_tool(stdin_text)
+    if event == "claude-stop":
+        return run_claude_stop(stdin_text)
+    return 1, "", f"unknown hook event: {event}\n"
+
+
+__all__ = [
+    "WRITE_TOOLS",
+    "dispatch_claude_hook",
+    "run_claude_pre_tool",
+    "run_claude_stop",
+]

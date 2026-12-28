@@ -1,0 +1,27 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "HEK v2 Init Preset v1",
+  "type": "object",
+  "required": ["schema_version", "kind", "name", "tier", "gates"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "type": "integer", "const": 1 },
+    "kind": { "type": "string", "const": "hek-init-preset" },
+    "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{1,63}$" },
+    "description": { "type": "string" },
+    "target": { "type": "object" },
+    "units": { "type": "array", "items": { "type": "object" } },
+    "tier": { "type": "integer", "enum": [1, 2] },
+    "agent": { "type": ["string", "null"] },
+    "gates": {
+      "type": "object",
+      "required": ["preset"],
+      "properties": {
+        "preset": { "type": "string", "enum": ["light", "standard", "regulated", "experimental"] },
+        "overrides": { "type": "object" }
+      }
+    },
+    "git_add": { "type": "boolean" },
+    "project_facts": { "type": "object" }
+  }
+}

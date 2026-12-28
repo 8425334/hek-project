@@ -1,0 +1,12 @@
+Bundled fonts for HEK Desktop Material Design 3 UI
+===================================================
+
+MiSans (Regular / Medium / Bold), Version 2.000
+Copyright (c) 2020-2021 Beijing Xiaomi Mobile Software Co.,Ltd. All Rights Reserved.
+MiSans is provided by Xiaomi under the MiSans Intellectual Property License
+Agreement (https://hyperos.mi.com/font/zh/): free for personal and commercial
+use, attribution to MiSans is required. Do not redistribute the font files on
+their own.
+
+Material Icons is licensed under the Apache License, Version 2.0. Obtained from
+Google Fonts (https://fonts.googleapis.com/css?family=Material+Icons).

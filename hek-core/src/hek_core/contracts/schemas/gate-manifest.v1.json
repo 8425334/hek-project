@@ -1,0 +1,53 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "HEK v2 Gate Manifest v1",
+  "type": "object",
+  "required": ["id", "version", "title", "domain", "stacks", "category", "tier_default", "stages", "hard_gate_default", "configurable", "parameters", "runtime", "presets"],
+  "additionalProperties": false,
+  "properties": {
+    "id": { "type": "string", "pattern": "^(common|frontend|backend|custom)\\.[a-z0-9][a-z0-9.-]*$" },
+    "version": { "type": "integer", "minimum": 1 },
+    "title": { "type": "string", "minLength": 1 },
+    "description": { "type": "string" },
+    "domain": { "type": "string", "enum": ["common", "frontend", "backend", "custom"] },
+    "stacks": { "type": "array", "items": { "type": "string" } },
+    "category": { "type": "string", "minLength": 1 },
+    "status": { "type": "string", "enum": ["stable", "experimental", "deprecated"] },
+    "tier_default": { "type": "string", "enum": ["fast", "normal", "deep"] },
+    "stages": { "type": "array", "items": { "type": "string", "enum": ["review", "sync"] } },
+    "hard_gate_default": { "type": "boolean" },
+    "configurable": { "type": "boolean" },
+    "parameters": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "type"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "type": { "type": "string", "enum": ["string", "integer", "number", "boolean", "list[string]", "list[integer]"] },
+          "default": {},
+          "description": { "type": "string" },
+          "minimum": { "type": "number" },
+          "maximum": { "type": "number" }
+        }
+      }
+    },
+    "path_scope": { "type": "array", "items": { "type": "string" } },
+    "runtime": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": { "type": "string", "enum": ["builtin", "command"] },
+        "entry": { "type": "string" },
+        "command": { "type": "string" },
+        "timeout": { "type": "integer", "minimum": 1 },
+        "success_pattern": { "type": "string" },
+        "failure_pattern": { "type": "string" }
+      }
+    },
+    "tool_requirements": { "type": "array", "items": { "type": "string" } },
+    "depends_on": { "type": "array", "items": { "type": "string" } },
+    "conflicts": { "type": "array", "items": { "type": "string" } },
+    "presets": { "type": "array", "items": { "type": "string" } }
+  }
+}

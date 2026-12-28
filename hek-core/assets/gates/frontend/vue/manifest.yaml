@@ -1,0 +1,478 @@
+schema_version: 1
+package: frontend.vue
+gates:
+  - id: frontend.vue.typecheck
+    version: 1
+    title: Vue typecheck
+    description: Vue typecheck
+    domain: frontend
+    stacks:
+      - vue
+    category: typecheck
+    status: stable
+    tier_default: fast
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters:
+      - name: command
+        type: string
+        default: ""
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: frontend.vue.typecheck
+      timeout: 300
+    tool_requirements:
+      - node
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: frontend.vue.build
+    version: 1
+    title: Vue build
+    description: Vue build
+    domain: frontend
+    stacks:
+      - vue
+    category: build
+    status: stable
+    tier_default: normal
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters:
+      - name: command
+        type: string
+        default: ""
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: frontend.vue.build
+      timeout: 300
+    tool_requirements:
+      - node
+    depends_on:
+      - frontend.vue.typecheck
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: frontend.vue.lint
+    version: 1
+    title: Vue lint
+    description: Vue lint
+    domain: frontend
+    stacks:
+      - vue
+    category: lint
+    status: stable
+    tier_default: fast
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters:
+      - name: command
+        type: string
+        default: ""
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: frontend.vue.lint
+      timeout: 300
+    tool_requirements:
+      - node
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: frontend.vue.format
+    version: 1
+    title: Vue format check
+    description: Vue format check
+    domain: frontend
+    stacks:
+      - vue
+    category: format
+    status: stable
+    tier_default: fast
+    stages:
+      - review
+      - sync
+    hard_gate_default: false
+    configurable: true
+    parameters:
+      - name: command
+        type: string
+        default: ""
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: frontend.vue.format
+      timeout: 300
+    tool_requirements:
+      - node
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: frontend.vue.unit-test
+    version: 1
+    title: Vue unit tests
+    description: Vue unit tests
+    domain: frontend
+    stacks:
+      - vue
+    category: test
+    status: stable
+    tier_default: normal
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters:
+      - name: command
+        type: string
+        default: ""
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: frontend.vue.unit_test
+      timeout: 300
+    tool_requirements:
+      - node
+    depends_on:
+      - frontend.vue.typecheck
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: frontend.vue.layer-discipline
+    version: 1
+    title: Vue layer discipline
+    description: Vue layer discipline
+    domain: frontend
+    stacks:
+      - vue
+    category: architecture
+    status: stable
+    tier_default: normal
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters:
+      - name: forbidden_imports
+        type: "list[string]"
+        default: []
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: frontend.vue.layer_discipline
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: frontend.vue.component-size
+    version: 1
+    title: Vue component size
+    description: Vue component size
+    domain: frontend
+    stacks:
+      - vue
+    category: architecture
+    status: stable
+    tier_default: normal
+    stages:
+      - review
+      - sync
+    hard_gate_default: false
+    configurable: true
+    parameters:
+      - name: max_lines
+        type: integer
+        default: 300
+        minimum: 10
+      - name: max_props
+        type: integer
+        default: 8
+        minimum: 0
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: frontend.vue.component_size
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: frontend.vue.controlled-components
+    version: 1
+    title: Vue controlled components
+    description: Vue controlled components
+    domain: frontend
+    stacks:
+      - vue
+    category: architecture
+    status: stable
+    tier_default: normal
+    stages:
+      - review
+      - sync
+    hard_gate_default: false
+    configurable: true
+    parameters: []
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: frontend.vue.controlled_components
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: frontend.vue.three-state
+    version: 1
+    title: Vue loading/empty/error three-state
+    description: Vue loading/empty/error three-state
+    domain: frontend
+    stacks:
+      - vue
+    category: ux
+    status: stable
+    tier_default: normal
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters: []
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: frontend.vue.three_state
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: frontend.vue.accessibility
+    version: 1
+    title: Vue accessibility
+    description: Vue accessibility
+    domain: frontend
+    stacks:
+      - vue
+    category: accessibility
+    status: stable
+    tier_default: normal
+    stages:
+      - review
+      - sync
+    hard_gate_default: false
+    configurable: true
+    parameters:
+      - name: level
+        type: string
+        default: WCAG2AA
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: frontend.vue.accessibility
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: frontend.vue.api-contract
+    version: 1
+    title: Vue API contract alignment
+    description: Vue API contract alignment
+    domain: frontend
+    stacks:
+      - vue
+    category: api-contract
+    status: stable
+    tier_default: deep
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters:
+      - name: schema_path
+        type: string
+        default: ""
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: frontend.vue.api_contract
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: frontend.vue.route-check
+    version: 1
+    title: Vue route registration consistency
+    description: Vue route registration consistency
+    domain: frontend
+    stacks:
+      - vue
+    category: architecture
+    status: stable
+    tier_default: normal
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters: []
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: frontend.vue.route_check
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: frontend.vue.i18n-check
+    version: 1
+    title: Vue i18n key check
+    description: Vue i18n key check
+    domain: frontend
+    stacks:
+      - vue
+    category: i18n
+    status: stable
+    tier_default: normal
+    stages:
+      - review
+      - sync
+    hard_gate_default: false
+    configurable: true
+    parameters: []
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: frontend.vue.i18n_check
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: frontend.vue.bundle-budget
+    version: 1
+    title: Vue bundle budget
+    description: Vue bundle budget
+    domain: frontend
+    stacks:
+      - vue
+    category: performance
+    status: stable
+    tier_default: deep
+    stages:
+      - review
+      - sync
+    hard_gate_default: false
+    configurable: true
+    parameters:
+      - name: max_js_gzip_kb
+        type: integer
+        default: 512
+        minimum: 1
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: frontend.vue.bundle_budget
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: frontend.vue.debug-log-cleanup
+    version: 1
+    title: Vue debug log cleanup
+    description: Vue debug log cleanup
+    domain: frontend
+    stacks:
+      - vue
+    category: debug-log
+    status: stable
+    tier_default: fast
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters: []
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: frontend.vue.debug_log_cleanup
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: frontend.vue.security-baseline
+    version: 1
+    title: Vue security baseline
+    description: Vue security baseline
+    domain: frontend
+    stacks:
+      - vue
+    category: security
+    status: stable
+    tier_default: normal
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters: []
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: frontend.vue.security_baseline
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated

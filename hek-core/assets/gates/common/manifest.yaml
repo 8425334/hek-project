@@ -1,0 +1,215 @@
+schema_version: 1
+package: common
+gates:
+  - id: common.sdd-quality
+    version: 1
+    title: OpenSpec workspace/change structure quality
+    description: OpenSpec workspace/change structure quality
+    domain: common
+    stacks: []
+    category: requirement
+    status: stable
+    tier_default: fast
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters: []
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: common.sdd_quality
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: common.context-docs
+    version: 1
+    title: Context ai.json/AI.md validity
+    description: Context ai.json/AI.md validity
+    domain: common
+    stacks: []
+    category: context
+    status: stable
+    tier_default: fast
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters: []
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: common.context_docs
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: common.agent-policy
+    version: 1
+    title: Agent policy validity and path scope
+    description: Agent policy validity and path scope
+    domain: common
+    stacks: []
+    category: context
+    status: stable
+    tier_default: fast
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters: []
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: common.agent_policy
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: common.fitness-protection
+    version: 1
+    title: Protected fitness control-plane change check
+    description: Protected fitness control-plane change check
+    domain: common
+    stacks: []
+    category: fitness-protection
+    status: stable
+    tier_default: fast
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters: []
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: common.fitness_protection
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: common.context-budget
+    version: 1
+    title: Context input byte budget
+    description: Context input byte budget
+    domain: common
+    stacks: []
+    category: context
+    status: stable
+    tier_default: normal
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters:
+      - name: max_input_bytes
+        type: integer
+        default: 262144
+        minimum: 1
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: common.context_budget
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: common.contract-pin
+    version: 1
+    title: Federation contract version/snapshot consistency
+    description: Federation contract version/snapshot consistency
+    domain: common
+    stacks: []
+    category: api-contract
+    status: stable
+    tier_default: normal
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters: []
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: common.contract_pin
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: common.requirement-governance
+    version: 1
+    title: Requirement reflection/approval/evidence integrity
+    description: Requirement reflection/approval/evidence integrity
+    domain: common
+    stacks: []
+    category: requirement
+    status: stable
+    tier_default: normal
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters: []
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: common.requirement_governance
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: common.secrets-scan
+    version: 1
+    title: Secrets and credential scan
+    description: Secrets and credential scan
+    domain: common
+    stacks: []
+    category: security
+    status: stable
+    tier_default: normal
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters: []
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: common.secrets_scan
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated

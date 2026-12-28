@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hek-core"
+version = "2.0.75"
+description = "HEK v2 core: repository-native controls, gates, governance and workspace federation"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+hek = "hek_core.cli.main:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+hek_core = [
+  "contracts/schemas/*.json",
+  "contracts/diagnostics.yaml",
+  "assets/*",
+  "assets/*/*",
+  "assets/*/*/*",
+  "assets/*/*/*/*",
+  "assets/*/*/*/*/*",
+]

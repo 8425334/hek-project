@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "policy": {
+    "version_source": ".hek/VERSION",
+    "upgrade": "low-to-high-only",
+    "same_version": "run-drift-check",
+    "downgrade": "blocked",
+    "legacy_policy": "one-time forced migration; old formats read only during migration"
+  },
+  "releases": []
+}

@@ -1,0 +1,5 @@
+schema_version: 1
+package: frontend.svelte
+reserved: true
+title: Svelte (reserved)
+gates: []

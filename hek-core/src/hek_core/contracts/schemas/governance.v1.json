@@ -1,0 +1,11 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "HEK v1 Change Governance (legacy, migration read only)",
+  "type": "object",
+  "required": ["schema_version", "change_id"],
+  "properties": {
+    "schema_version": { "type": "integer", "const": 1 },
+    "change_id": { "type": "string", "minLength": 1 },
+    "workspace": { "type": "object" }
+  }
+}

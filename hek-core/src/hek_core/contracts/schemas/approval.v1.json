@@ -1,0 +1,16 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "HEK v1 Approval Record (legacy, read only)",
+  "type": "object",
+  "required": ["schema_version", "status", "actor", "source", "approval_id", "at", "artifacts"],
+  "properties": {
+    "schema_version": { "type": "integer", "const": 1 },
+    "status": { "type": "string" },
+    "actor": { "type": "string" },
+    "source": { "type": "string" },
+    "approval_id": { "type": "string" },
+    "at": { "type": "string" },
+    "artifacts": { "type": "object", "additionalProperties": { "type": "string" } },
+    "subject": { "type": "object" }
+  }
+}

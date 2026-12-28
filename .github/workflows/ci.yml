@@ -1,0 +1,129 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core-and-desktop-client:
+    name: Core + Desktop tests / ${{ matrix.os }} / Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python: "3.11"
+          - os: ubuntu-latest
+            python: "3.12"
+          - os: macos-latest
+            python: "3.11"
+          - os: macos-latest
+            python: "3.12"
+          - os: windows-latest
+            python: "3.11"
+          - os: windows-latest
+            python: "3.12"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Run core tests
+        run: python -m unittest discover -s hek-core/tests -t hek-core -v
+      - name: Run desktop client tests (no Qt)
+        run: python -m unittest discover -s hek-desktop/tests -t hek-desktop -v
+      - name: CLI smoke
+        run: |
+          python -m pip install -e hek-core
+          hek --version
+          hek gates catalog --json
+        shell: bash
+
+  lifecycle-openspec:
+    name: OpenSpec lifecycle / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python: ["3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install OpenSpec CLI (1.12.0)
+        run: |
+          npm install -g @fission-ai/openspec@1.12.0
+          node --version
+          openspec --version
+        shell: bash
+      - name: Validate repository OpenSpec changes
+        run: |
+          openspec validate hek-core-p0-p1-implementation --type change --strict --no-interactive
+          openspec validate unify-workspace-scope-overview --type change --strict --no-interactive
+        shell: bash
+      - name: Run lifecycle and real OpenSpec integration tests
+        working-directory: hek-core
+        run: python -m unittest tests.unit.test_openspec_integration tests.unit.test_lifecycle_service tests.unit.test_requirement tests.unit.test_runtime_security -v
+
+  desktop-gui:
+    name: Desktop GUI (PySide6) / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install desktop dependencies
+        run: |
+          python -m pip install -e hek-core
+          python -m pip install -e hek-desktop
+      - name: Import desktop modules
+        run: python -c "import hek_desktop.app, hek_desktop.windows.main_window"
+      - name: Smoke create window (offscreen)
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -c "from PySide6.QtWidgets import QApplication; from hek_desktop.windows.main_window import MainWindow; app = QApplication([]); w = MainWindow(); print(w.windowTitle())"
+      - name: Run desktop GUI tests (offscreen)
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m unittest discover -s hek-desktop/tests -t hek-desktop -v
+
+  packaging:
+    name: Packaging smoke / Linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install PyInstaller
+        run: python -m pip install --upgrade pyinstaller
+      - name: Build wheels, single-file CLI, manifest and verify envelopes
+        run: python scripts/build_release.py --single-file
+      - name: Verify release checksums
+        run: |
+          cd dist
+          sha256sum -c SHA256SUMS
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: hek-release
+          path: dist/

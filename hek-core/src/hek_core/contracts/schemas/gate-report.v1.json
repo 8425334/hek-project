@@ -1,0 +1,43 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "HEK v2 Gate Report v1",
+  "type": "object",
+  "required": ["schema_version", "kind", "stage", "tier", "effective_config_digest", "started_at", "completed_at", "gates", "summary"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "type": "integer", "const": 1 },
+    "kind": { "type": "string", "const": "gate-report" },
+    "stage": { "type": "string", "enum": ["review", "sync"] },
+    "tier": { "type": "string", "enum": ["fast", "normal", "deep"] },
+    "change_id": { "type": ["string", "null"] },
+    "effective_config_digest": { "type": "string", "minLength": 1 },
+    "started_at": { "type": "string" },
+    "completed_at": { "type": "string" },
+    "gates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "status", "hard_gate", "tier"],
+        "properties": {
+          "id": { "type": "string" },
+          "status": { "type": "string", "enum": ["passed", "failed", "skipped", "error", "timeout", "blocked"] },
+          "hard_gate": { "type": "boolean" },
+          "tier": { "type": "string", "enum": ["fast", "normal", "deep"] },
+          "duration_ms": { "type": "integer", "minimum": 0 },
+          "exit_code": { "type": "integer" },
+          "diagnostics": { "type": "array", "items": { "type": "object" } }
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": ["status", "hard_failures", "soft_failures", "skipped"],
+      "properties": {
+        "status": { "type": "string", "enum": ["passed", "passed_with_warnings", "blocked", "failed"] },
+        "hard_failures": { "type": "integer", "minimum": 0 },
+        "soft_failures": { "type": "integer", "minimum": 0 },
+        "skipped": { "type": "integer", "minimum": 0 }
+      }
+    }
+  }
+}

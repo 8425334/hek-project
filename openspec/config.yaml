@@ -1,0 +1,37 @@
+# OpenSpec Configuration — hek_core
+# OpenSpec owns the change lifecycle, artifact graph, tasks.md progress, spec
+# synchronization and archive. HEK governance is a sidecar (governance/evidence).
+schema: harness-engineering
+
+context: |
+  Language: zh
+  All artifacts must be written in zh.
+  Keep OpenSpec structural headings and SHALL/MUST keywords in English.
+
+  项目：hek_core（HEK v2 重构基座）
+  设计依据：docs/refactor-baseline.zh.md（含 P0/P1 方案与原型交互结论）
+  技术栈：Python 3.11+（Core，零第三方运行时依赖） + PySide6/Qt（Desktop，Windows/macOS）
+  目录：core/（contracts、kernel、engine、adapters、api、cli、assets、tests）、desktop/（api_client、views、state、i18n、theme、tests）、docs/
+  约束：
+  - 初始化仅允许 GUI；不提供 hek init / 无头初始化 CLI/API。
+  - HEK 自身不提供 node/npm/npx 命令；OpenSpec 保留 Node CLI，由 GUI 检测、Python Core 管控。
+  - 写操作遵守 Plan → Confirm → Apply → Receipt，plan_id 绑定目标快照，失败回滚。
+  - 项目事实不可静默覆盖；受保护 Fitness 控制面需人工审批。
+  - 同一项目可加入多个 workspace；主仓 coordinator 规划，单 Agent 从主仓启动，各仓独立提交。
+
+rules:
+  proposal:
+    - 引用重构文档对应章节与受影响模块路径
+    - 能力名使用 kebab-case
+    - 明确破坏性变更与不兼容项
+  design:
+    - 按 harness-engineering 模板完整填写，不允许遗留未解释的占位符
+    - 使用编号决策 D<n> 与编号确认项 C<n>
+    - 涉及迁移/审批/门禁/协议时给出失败与回滚路径
+  specs:
+    - 使用 SHALL 或 MUST 表述规范要求
+    - 每个 Requirement 至少一个 #### Scenario（WHEN/THEN）
+  tasks:
+    - tasks.md 是唯一任务定义与进度来源
+    - 使用 OpenSpec 复选框 `- [ ] X.Y` 格式并保持依赖顺序
+    - 每项任务写明范围、验收标准与可执行验证命令

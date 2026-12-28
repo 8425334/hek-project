@@ -1,0 +1,532 @@
+schema_version: 1
+package: frontend.react
+gates:
+  - id: frontend.react.typecheck
+    version: 1
+    title: React typecheck
+    description: React typecheck
+    domain: frontend
+    stacks:
+      - react
+    category: typecheck
+    status: stable
+    tier_default: fast
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters:
+      - name: command
+        type: string
+        default: ""
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: frontend.react.typecheck
+      timeout: 300
+    tool_requirements:
+      - node
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: frontend.react.build
+    version: 1
+    title: React build
+    description: React build
+    domain: frontend
+    stacks:
+      - react
+    category: build
+    status: stable
+    tier_default: normal
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters:
+      - name: command
+        type: string
+        default: ""
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: frontend.react.build
+      timeout: 300
+    tool_requirements:
+      - node
+    depends_on:
+      - frontend.react.typecheck
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: frontend.react.lint
+    version: 1
+    title: React lint
+    description: React lint
+    domain: frontend
+    stacks:
+      - react
+    category: lint
+    status: stable
+    tier_default: fast
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters:
+      - name: command
+        type: string
+        default: ""
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: frontend.react.lint
+      timeout: 300
+    tool_requirements:
+      - node
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: frontend.react.format
+    version: 1
+    title: React format check
+    description: React format check
+    domain: frontend
+    stacks:
+      - react
+    category: format
+    status: stable
+    tier_default: fast
+    stages:
+      - review
+      - sync
+    hard_gate_default: false
+    configurable: true
+    parameters:
+      - name: command
+        type: string
+        default: ""
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: frontend.react.format
+      timeout: 300
+    tool_requirements:
+      - node
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: frontend.react.unit-test
+    version: 1
+    title: React unit tests
+    description: React unit tests
+    domain: frontend
+    stacks:
+      - react
+    category: test
+    status: stable
+    tier_default: normal
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters:
+      - name: command
+        type: string
+        default: ""
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: frontend.react.unit_test
+      timeout: 300
+    tool_requirements:
+      - node
+    depends_on:
+      - frontend.react.typecheck
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: frontend.react.layer-discipline
+    version: 1
+    title: React layer discipline
+    description: React layer discipline
+    domain: frontend
+    stacks:
+      - react
+    category: architecture
+    status: stable
+    tier_default: normal
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters:
+      - name: forbidden_imports
+        type: "list[string]"
+        default: []
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: frontend.react.layer_discipline
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: frontend.react.component-size
+    version: 1
+    title: React component size
+    description: React component size
+    domain: frontend
+    stacks:
+      - react
+    category: architecture
+    status: stable
+    tier_default: normal
+    stages:
+      - review
+      - sync
+    hard_gate_default: false
+    configurable: true
+    parameters:
+      - name: max_lines
+        type: integer
+        default: 300
+        minimum: 10
+      - name: max_props
+        type: integer
+        default: 8
+        minimum: 0
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: frontend.react.component_size
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: frontend.react.hooks-rules
+    version: 1
+    title: React hooks rules
+    description: React hooks rules
+    domain: frontend
+    stacks:
+      - react
+    category: architecture
+    status: stable
+    tier_default: fast
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters: []
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: frontend.react.hooks_rules
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: frontend.react.state-patterns
+    version: 1
+    title: React state patterns
+    description: React state patterns
+    domain: frontend
+    stacks:
+      - react
+    category: architecture
+    status: stable
+    tier_default: normal
+    stages:
+      - review
+      - sync
+    hard_gate_default: false
+    configurable: true
+    parameters: []
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: frontend.react.state_patterns
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: frontend.react.three-state
+    version: 1
+    title: React loading/empty/error three-state
+    description: React loading/empty/error three-state
+    domain: frontend
+    stacks:
+      - react
+    category: ux
+    status: stable
+    tier_default: normal
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters: []
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: frontend.react.three_state
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: frontend.react.accessibility
+    version: 1
+    title: React accessibility
+    description: React accessibility
+    domain: frontend
+    stacks:
+      - react
+    category: accessibility
+    status: stable
+    tier_default: normal
+    stages:
+      - review
+      - sync
+    hard_gate_default: false
+    configurable: true
+    parameters:
+      - name: level
+        type: string
+        default: WCAG2AA
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: frontend.react.accessibility
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: frontend.react.api-contract
+    version: 1
+    title: React API contract alignment
+    description: React API contract alignment
+    domain: frontend
+    stacks:
+      - react
+    category: api-contract
+    status: stable
+    tier_default: deep
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters:
+      - name: schema_path
+        type: string
+        default: ""
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: frontend.react.api_contract
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: frontend.react.route-check
+    version: 1
+    title: React route registration consistency
+    description: React route registration consistency
+    domain: frontend
+    stacks:
+      - react
+    category: architecture
+    status: stable
+    tier_default: normal
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters: []
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: frontend.react.route_check
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: frontend.react.i18n-check
+    version: 1
+    title: React i18n key check
+    description: React i18n key check
+    domain: frontend
+    stacks:
+      - react
+    category: i18n
+    status: stable
+    tier_default: normal
+    stages:
+      - review
+      - sync
+    hard_gate_default: false
+    configurable: true
+    parameters: []
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: frontend.react.i18n_check
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: frontend.react.bundle-budget
+    version: 1
+    title: React bundle budget
+    description: React bundle budget
+    domain: frontend
+    stacks:
+      - react
+    category: performance
+    status: stable
+    tier_default: deep
+    stages:
+      - review
+      - sync
+    hard_gate_default: false
+    configurable: true
+    parameters:
+      - name: max_js_gzip_kb
+        type: integer
+        default: 512
+        minimum: 1
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: frontend.react.bundle_budget
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: frontend.react.debug-log-cleanup
+    version: 1
+    title: React debug log cleanup
+    description: React debug log cleanup
+    domain: frontend
+    stacks:
+      - react
+    category: debug-log
+    status: stable
+    tier_default: fast
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters: []
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: frontend.react.debug_log_cleanup
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: frontend.react.security-baseline
+    version: 1
+    title: React security baseline
+    description: React security baseline
+    domain: frontend
+    stacks:
+      - react
+    category: security
+    status: stable
+    tier_default: normal
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters: []
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: frontend.react.security_baseline
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: frontend.react.ssr-hydration
+    version: 1
+    title: React SSR hydration heuristics
+    description: React SSR hydration heuristics
+    domain: frontend
+    stacks:
+      - react
+    category: architecture
+    status: stable
+    tier_default: deep
+    stages:
+      - review
+      - sync
+    hard_gate_default: false
+    configurable: true
+    parameters: []
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: frontend.react.ssr_hydration
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated

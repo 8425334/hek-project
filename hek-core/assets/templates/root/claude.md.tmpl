@@ -1,0 +1,6 @@
+# {{project_name}}
+
+HEK harness root entry for Claude Code. Project facts live in `.hek/project/`.
+Read `.hek/context/AI.md` for context routing. Call the HEK MCP tool `hek_project_check` for deterministic checks.
+Before non-trivial code changes, read and follow the HEK engineering Skill hosted by HEK Core through the HEK MCP server: call `hek_skill_read` (or read MCP resource `hek://skill/engineering`). Do not create or rely on project-local `engineering` Skill copies.
+If the `openspec-*` Skills are not discoverable in the current session, stop and report the missing dependency instead of implementing directly.

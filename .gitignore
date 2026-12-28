@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+dist/
+build/
+
+# Node/frontend (prototype/tooling if ever added)
+node_modules/
+
+# HEK local cache / machine-local bindings (never commit)
+.hek/state/workspace/
+.hek/state/approvals/
+.hek/state/migrations/
+.hek/state/*.cache.json
+
+# Local Claude Code settings
+.claude/settings.local.json
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

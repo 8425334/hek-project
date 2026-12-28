@@ -1,0 +1,11 @@
+.............................................................................C:\Users\86156\AppData\Local\Programs\Python\Python311\Lib\unittest\case.py:657: ResourceWarning: unclosed <socket.socket fd=2328, family=2, type=1, proto=0, laddr=('127.0.0.1', 3221)>
+  function, args, kwargs = self._cleanups.pop()
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+C:\Users\86156\AppData\Local\Programs\Python\Python311\Lib\unittest\case.py:657: ResourceWarning: unclosed <socket.socket fd=2340, family=2, type=1, proto=0, laddr=('127.0.0.1', 3221), raddr=('127.0.0.1', 3222)>
+  function, args, kwargs = self._cleanups.pop()
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+...................................................
+----------------------------------------------------------------------
+Ran 128 tests in 121.637s
+
+OK

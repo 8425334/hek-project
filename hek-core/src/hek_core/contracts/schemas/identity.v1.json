@@ -1,0 +1,17 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "HEK v1 Unit Identity (legacy, migration read only)",
+  "type": "object",
+  "required": ["schema_version", "kind", "unit_id", "unit_kind", "workspace_id"],
+  "properties": {
+    "schema_version": { "type": "integer", "const": 1 },
+    "kind": { "type": "string", "const": "harness-unit" },
+    "unit_id": { "type": "string", "minLength": 1 },
+    "unit_kind": { "type": "string" },
+    "workspace_id": { "type": "string", "minLength": 1 },
+    "repo_url": { "type": "string" },
+    "owner": { "type": "string" },
+    "publishes": { "type": "array", "items": { "type": "object" } },
+    "consumes": { "type": "array", "items": { "type": "object" } }
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "HEK v2 API Envelope v1",
+  "type": "object",
+  "required": ["schema_version", "operation", "status", "data", "errors", "exit_code"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "type": "integer", "const": 1 },
+    "operation": { "type": "string", "minLength": 1 },
+    "status": {
+      "type": "string",
+      "enum": ["ok", "preview", "blocked", "plan-changed", "partially-applied", "confirmation-required", "cancelled", "timeout", "conflict", "error"]
+    },
+    "data": {},
+    "errors": { "type": "array", "items": { "type": "string" } },
+    "error_code": { "type": ["string", "null"] },
+    "exit_code": { "type": "integer", "minimum": 0 }
+  }
+}

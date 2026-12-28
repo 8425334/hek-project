@@ -1,0 +1,1651 @@
+"""Requirement lifecycle management shared by Desktop GUI, API and MCP.
+
+OpenSpec owns the change lifecycle artifacts; HEK adds governance sidecar
+validation, phase checks, gate evidence runs and transactional archive guards.
+Desktop GUI and MCP tools call the same service so the UI and agents never
+maintain separate lifecycle state or write conflicting artifacts.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+from pathlib import Path
+from typing import Any
+
+from ...adapters.openspec import OpenSpecAdapter
+from ..approval.center import verify_approval
+from ..events import emit_event
+from ..gates import service as gate_service
+from ..gates.runner import VALID_STAGES, VALID_TIERS
+from .checks import PHASES, check_phase
+from .workspace import resolve_workspace_context, sync_workspace_binding
+
+_CHANGE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+_TASK_DONE_RE = re.compile(r"^\s*[-*]\s*\[[xX]\]\s+")
+_TASK_OPEN_RE = re.compile(r"^\s*[-*]\s*\[\s\]\s+")
+
+
+class LifecycleError(ValueError):
+    """Invalid lifecycle operation request."""
+
+
+def _diag(code: str, message: str, *, level: str = "blocked", remedy: str | None = None, area: str = "lifecycle") -> dict[str, Any]:
+    item: dict[str, Any] = {"code": code, "level": level, "area": area, "message": message}
+    if remedy:
+        item["remedy"] = remedy
+    return item
+
+
+def validate_change_id(change_id: object) -> str:
+    value = str(change_id or "").strip()
+    if (
+        not value
+        or not _CHANGE_ID_RE.match(value)
+        or ".." in value
+        or value == "archive"
+        or value.endswith(".")
+    ):
+        raise LifecycleError(
+            f"invalid change id: {change_id!r} (use lowercase letters, digits, '.', '_' or '-')"
+        )
+    return value
+
+
+def change_dir(root: Path | str, change_id: str) -> Path:
+    return Path(root) / "openspec" / "changes" / validate_change_id(change_id)
+
+
+def _task_progress(change: Path) -> dict[str, int]:
+    path = change / "tasks.md"
+    total = 0
+    completed = 0
+    if path.is_file():
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            lines = []
+        for line in lines:
+            if _TASK_DONE_RE.match(line):
+                total += 1
+                completed += 1
+            elif _TASK_OPEN_RE.match(line):
+                total += 1
+    return {"total": total, "completed": completed, "pending": total - completed}
+
+
+def _spec_files(change: Path) -> list[str]:
+    specs_dir = change / "specs"
+    if not specs_dir.is_dir():
+        return []
+    return [
+        path.relative_to(change).as_posix()
+        for path in sorted(specs_dir.rglob("*.md"))
+        if path.is_file()
+    ]
+
+
+def _workspace_role(change: Path) -> str | None:
+    governance = change / "governance.json"
+    if not governance.is_file():
+        return None
+    try:
+        payload = json.loads(governance.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    workspace = payload.get("workspace") if isinstance(payload, dict) else None
+    role = workspace.get("role") if isinstance(workspace, dict) else None
+    return str(role) if isinstance(role, str) and role else None
+
+
+def _approval_summary(root: Path, change_id: str, role: str | None) -> dict[str, Any] | None:
+    scope = "coordinator" if role == "coordinator" else "design"
+    try:
+        verification = verify_approval(root, scope=scope, change_id=change_id)
+    except Exception as exc:  # noqa: BLE001 - overview must stay read-only and non-raising
+        verification = {
+            "ok": False,
+            "record": None,
+            "path": None,
+            "diagnostics": [
+                _diag(
+                    "approval.invalid",
+                    f"cannot verify approval: {exc}",
+                    area="approval",
+                    remedy="Create the change artifacts and approve the design in the Desktop approval center",
+                )
+            ],
+        }
+    record = verification.get("record") if isinstance(verification.get("record"), dict) else None
+    return {
+        "scope": scope,
+        "ok": bool(verification.get("ok")),
+        "path": verification.get("path"),
+        "approval_id": record.get("approval_id") if isinstance(record, dict) else None,
+        "approver_id": record.get("approver_id") if isinstance(record, dict) else None,
+        "approved_at": record.get("approved_at") if isinstance(record, dict) else None,
+        "diagnostics": list(verification.get("diagnostics") or []),
+    }
+
+
+def _governance_summary(root: Path, change_id: str, change: Path) -> dict[str, Any] | None:
+    if not (change / "governance.json").is_file():
+        return None
+    from ..federation.coordinator import validate_governance_change
+
+    result = validate_governance_change(root, change_id)
+    return {
+        "ok": bool(result.get("ok")),
+        "diagnostics": list(result.get("diagnostics") or []),
+        "workspace": result.get("workspace"),
+    }
+
+
+def describe_change(root: Path | str, change_id: str, *, include_phases: bool = True) -> dict[str, Any]:
+    root = Path(root)
+    change = change_dir(root, change_id)
+    if not change.is_dir():
+        return {
+            "change_id": change_id,
+            "exists": False,
+            "artifacts": {},
+            "tasks": {"total": 0, "completed": 0, "pending": 0},
+            "governance": None,
+            "approval": None,
+            "phases": [],
+            "next_phase": None,
+            "ok": False,
+        }
+    artifacts = {
+        "proposal": (change / "proposal.md").is_file(),
+        "design": (change / "design.md").is_file(),
+        "tasks": (change / "tasks.md").is_file(),
+        "specs": _spec_files(change),
+        "governance": (change / "governance.json").is_file(),
+    }
+    role = _workspace_role(change)
+    phases: list[dict[str, Any]] = []
+    next_phase: str | None = None
+    if include_phases:
+        for phase in PHASES:
+            result = check_phase(root, change_id, phase)
+            phases.append(
+                {
+                    "phase": phase,
+                    "ok": bool(result.get("ok")),
+                    "diagnostics": list(result.get("diagnostics") or []),
+                }
+            )
+            if next_phase is None and not result.get("ok"):
+                next_phase = phase
+    return {
+        "change_id": change_id,
+        "exists": True,
+        "path": change.relative_to(root).as_posix(),
+        "role": role,
+        "artifacts": artifacts,
+        "tasks": _task_progress(change),
+        "governance": _governance_summary(root, change_id, change),
+        "approval": _approval_summary(root, change_id, role),
+        "phases": phases,
+        "next_phase": next_phase,
+        "ok": next_phase is None if include_phases else True,
+    }
+
+
+def overview(root: Path | str) -> dict[str, Any]:
+    """List active changes with artifacts, tasks, governance, approval and phases."""
+    root = Path(root)
+    changes_dir = root / "openspec" / "changes"
+    changes: list[dict[str, Any]] = []
+    if changes_dir.is_dir():
+        for change in sorted(changes_dir.iterdir()):
+            if not change.is_dir() or change.name == "archive":
+                continue
+            item = describe_change(root, change.name)
+            item["name"] = change.name
+            changes.append(item)
+    return {
+        "status": "ok",
+        "exit_code": 0,
+        "root": str(root),
+        "changes": changes,
+        "count": len(changes),
+    }
+
+
+def check_phase_for_change(
+    root: Path | str,
+    change_id: str,
+    phase: str,
+    *,
+    tier: str | None = None,
+) -> dict[str, Any]:
+    root = Path(root)
+    change_id = validate_change_id(change_id)
+    result = check_phase(root, change_id, phase.upper(), tier=tier)
+    return {
+        **result,
+        "status": "ok" if result.get("ok") else "blocked",
+        "exit_code": 0 if result.get("ok") else 2,
+    }
+
+
+def _adapter_ready(root: Path) -> tuple[OpenSpecAdapter | None, list[dict[str, Any]]]:
+    adapter = OpenSpecAdapter()
+    diagnostics = adapter.diagnostics()
+    if diagnostics:
+        return None, diagnostics
+    return adapter, []
+
+
+def _command_error(code: str, message: str, result: object | None = None) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "status": "blocked",
+        "exit_code": 2,
+        "error_code": code,
+        "errors": [message],
+        "diagnostics": [_diag(code, message)],
+    }
+    if result is not None:
+        payload["command"] = result.command  # type: ignore[attr-defined]
+        payload["returncode"] = result.returncode  # type: ignore[attr-defined]
+        payload["stdout"] = result.stdout  # type: ignore[attr-defined]
+        payload["stderr"] = result.stderr  # type: ignore[attr-defined]
+    return payload
+
+
+def _parse_json(text: str) -> Any:
+    try:
+        return json.loads(text)
+    except (ValueError, TypeError):
+        return None
+
+
+def create_change(
+    root: Path | str,
+    change_id: str,
+    *,
+    schema: str = "harness-engineering",
+    description: str | None = None,
+    goal: str | None = None,
+) -> dict[str, Any]:
+    """Create a new OpenSpec change through the controlled OpenSpec CLI."""
+    root = Path(root)
+    try:
+        change_id = validate_change_id(change_id)
+    except LifecycleError as exc:
+        return _command_error("lifecycle.change-id-invalid", str(exc))
+    if not (root / "openspec" / "config.yaml").is_file():
+        return _command_error(
+            "project.not-initialized",
+            "openspec/config.yaml is missing; initialize the project in HEK Desktop first",
+        )
+    target = change_dir(root, change_id)
+    if target.exists():
+        return _command_error("spec.exists", f"change already exists: {change_id}")
+    adapter, diagnostics = _adapter_ready(root)
+    if adapter is None:
+        return {
+            "status": "blocked",
+            "exit_code": 2,
+            "error_code": "environment.openspec-unavailable",
+            "errors": [item["message"] for item in diagnostics],
+            "diagnostics": diagnostics,
+        }
+    arguments = ["new", "change", change_id]
+    schema_name = str(schema or "").strip()
+    if schema_name:
+        arguments.extend(["--schema", schema_name])
+    if description:
+        arguments.extend(["--description", str(description)])
+    if goal:
+        arguments.extend(["--goal", str(goal)])
+    result = adapter.run(*arguments, cwd=root, isolated=True)
+    if result.returncode != 0 or not target.is_dir():
+        message = (result.stderr or result.stdout or "openspec new change failed").strip()
+        return _command_error("openspec.exec-error", message, result)
+    emit_event(root, "lifecycle.updated", {"action": "created", "change_id": change_id})
+    return {
+        "status": "ok",
+        "exit_code": 0,
+        "change_id": change_id,
+        "path": target.relative_to(root).as_posix(),
+        "schema": schema_name or None,
+        "stdout": result.stdout,
+        "stderr": result.stderr,
+        "command": result.command,
+        "change": describe_change(root, change_id),
+    }
+
+
+def validate_change(root: Path | str, change_id: str) -> dict[str, Any]:
+    """Run OpenSpec strict validation for a single change."""
+    root = Path(root)
+    try:
+        change_id = validate_change_id(change_id)
+    except LifecycleError as exc:
+        return _command_error("lifecycle.change-id-invalid", str(exc))
+    if not change_dir(root, change_id).is_dir():
+        return _command_error("spec.missing", f"change not found: {change_id}")
+    adapter, diagnostics = _adapter_ready(root)
+    if adapter is None:
+        return {
+            "status": "blocked",
+            "exit_code": 2,
+            "error_code": "environment.openspec-unavailable",
+            "errors": [item["message"] for item in diagnostics],
+            "diagnostics": diagnostics,
+        }
+    result = adapter.run(
+        "validate", change_id, "--strict", "--json", "--no-interactive",
+        cwd=root,
+        isolated=True,
+    )
+    report = _parse_json(result.stdout or "")
+    errors: list[str] = []
+    if isinstance(report, dict):
+        for item in report.get("items") or []:
+            if not isinstance(item, dict):
+                continue
+            for issue in item.get("issues") or []:
+                if isinstance(issue, dict):
+                    message = issue.get("message") or issue.get("description") or str(issue)
+                else:
+                    message = str(issue)
+                if message:
+                    errors.append(message)
+    ok = result.returncode == 0
+    if not ok and not errors:
+        errors.append((result.stderr or result.stdout or "openspec validate failed").strip())
+    return {
+        "status": "ok" if ok else "blocked",
+        "exit_code": 0 if ok else 2,
+        "change_id": change_id,
+        "ok": ok,
+        "report": report,
+        "errors": errors,
+        "diagnostics": [] if ok else [_diag("spec.invalid", "; ".join(errors) or "validation failed")],
+        "stdout": result.stdout,
+        "stderr": result.stderr,
+    }
+
+
+def run_gates(
+    root: Path | str,
+    change_id: str,
+    *,
+    stage: str = "review",
+    tier: str = "normal",
+) -> dict[str, Any]:
+    """Run review/sync gates for a change and write gate-report v1 evidence."""
+    root = Path(root)
+    try:
+        change_id = validate_change_id(change_id)
+    except LifecycleError as exc:
+        return _command_error("lifecycle.change-id-invalid", str(exc))
+    if stage not in VALID_STAGES:
+        return _command_error(
+            "configuration.invalid",
+            f"invalid gate stage: {stage} (expected one of {', '.join(VALID_STAGES)})",
+        )
+    if tier not in VALID_TIERS:
+        return _command_error(
+            "configuration.invalid",
+            f"invalid gate tier: {tier} (expected one of {', '.join(VALID_TIERS)})",
+        )
+    if not change_dir(root, change_id).is_dir():
+        return _command_error("spec.missing", f"change not found: {change_id}")
+    try:
+        result = gate_service.gates_run(root, stage=stage, tier=tier, change_id=change_id)
+    except gate_service.GatesRunError as exc:
+        return _command_error(exc.code, exc.message)
+    if not isinstance(result, dict):
+        result = {"status": "ok", "data": result}
+    status = result.get("status")
+    if status not in ("ok", "blocked", "plan-changed", "conflict", "error", "timeout", "cancelled"):
+        if "ok" in result:
+            status = "ok" if result.get("ok") else "blocked"
+        elif result.get("passed") is False:
+            status = "blocked"
+        else:
+            status = "ok"
+    emit_event(
+        root,
+        "lifecycle.updated",
+        {
+            "action": "gates",
+            "change_id": change_id,
+            "stage": stage,
+            "tier": tier,
+            "status": status,
+        },
+    )
+    return {
+        **result,
+        "status": status,
+        "change_id": change_id,
+        "stage": stage,
+        "tier": tier,
+    }
+
+
+def archive_change(
+    root: Path | str,
+    change_id: str,
+    *,
+    confirm: bool = False,
+    skip_specs: bool = False,
+) -> dict[str, Any]:
+    """Archive a change after HEK ARCHIVE phase checks pass and confirmation."""
+    root = Path(root)
+    try:
+        change_id = validate_change_id(change_id)
+    except LifecycleError as exc:
+        return _command_error("lifecycle.change-id-invalid", str(exc))
+    target = change_dir(root, change_id)
+    if not target.is_dir():
+        return _command_error("spec.missing", f"change not found: {change_id}")
+    if not confirm:
+        return _command_error(
+            "confirmation.required",
+            "archive requires confirm=true / explicit user confirmation after reviewing phase checks",
+        )
+    phase = check_phase(root, change_id, "ARCHIVE")
+    if not phase.get("ok"):
+        return {
+            "status": "blocked",
+            "exit_code": 2,
+            "error_code": "lifecycle.phase-blocked",
+            "errors": [item.get("message", "archive phase check failed") for item in phase.get("diagnostics") or [] if isinstance(item, dict)],
+            "diagnostics": phase.get("diagnostics") or [],
+            "change_id": change_id,
+            "phase_check": phase,
+        }
+    adapter, diagnostics = _adapter_ready(root)
+    if adapter is None:
+        return {
+            "status": "blocked",
+            "exit_code": 2,
+            "error_code": "environment.openspec-unavailable",
+            "errors": [item["message"] for item in diagnostics],
+            "diagnostics": diagnostics,
+        }
+    arguments = ["archive", change_id, "--yes", "--json"]
+    if skip_specs:
+        arguments.append("--skip-specs")
+    result = adapter.run(*arguments, cwd=root, isolated=True)
+    report = _parse_json(result.stdout or "")
+    if result.returncode != 0:
+        message = (result.stderr or result.stdout or "openspec archive failed").strip()
+        return _command_error("openspec.exec-error", message, result)
+    emit_event(root, "lifecycle.updated", {"action": "archived", "change_id": change_id})
+    return {
+        "status": "ok",
+        "exit_code": 0,
+        "change_id": change_id,
+        "archived": True,
+        "skip_specs": bool(skip_specs),
+        "report": report,
+        "stdout": result.stdout,
+        "stderr": result.stderr,
+        "command": result.command,
+        "phase_check": phase,
+    }
+
+
+# ── multi-repo requirements (coordinator + member implementation changes) ───
+
+_REQUIREMENT_ROLE_DEFAULT = "provider"
+
+
+def _governance_workspace(change: Path) -> dict[str, Any] | None:
+    governance = change / "governance.json"
+    if not governance.is_file():
+        return None
+    try:
+        payload = json.loads(governance.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    workspace = payload.get("workspace") if isinstance(payload, dict) else None
+    return workspace if isinstance(workspace, dict) else None
+
+
+def _write_governance(change: Path, payload: dict[str, Any]) -> None:
+    (change / "governance.json").write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+
+
+def _archived_change_exists(project_root: Path, change_id: str) -> bool:
+    archive_dir = project_root / "openspec" / "changes" / "archive"
+    if not archive_dir.is_dir():
+        return False
+    try:
+        for item in archive_dir.iterdir():
+            if item.is_dir() and (item.name == change_id or item.name.endswith(f"-{change_id}")):
+                return True
+    except OSError:
+        return False
+    return False
+
+
+def _requirement_entries(
+    context: dict[str, Any], requirement_id: str
+) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    primary_path = Path(context["primary_path"])
+    primary_unit = str(context["primary_unit_id"])
+    projects: dict[str, Path] = dict(context.get("projects") or {})
+    coord_change = primary_path / "openspec" / "changes" / requirement_id
+    workspace = _governance_workspace(coord_change)
+    if workspace is None:
+        return [], None
+    entries: list[dict[str, Any]] = [
+        {
+            "unit_id": primary_unit,
+            "project_name": primary_path.name,
+            "project_path": str(primary_path),
+            "change_id": requirement_id,
+            "role": "coordinator",
+            "status": "active" if coord_change.is_dir() else "missing",
+            "is_primary": True,
+        }
+    ]
+    related = workspace.get("related_changes") if isinstance(workspace.get("related_changes"), list) else []
+    for item in related:
+        if not isinstance(item, dict):
+            continue
+        role = str(item.get("role") or "")
+        if role == "coordinator":
+            continue
+        unit_id = str(item.get("unit") or "")
+        change_id = str(item.get("change_id") or "")
+        if not unit_id or not change_id:
+            continue
+        member_path = projects.get(unit_id)
+        if member_path is None:
+            entries.append(
+                {
+                    "unit_id": unit_id,
+                    "project_name": unit_id,
+                    "project_path": "",
+                    "change_id": change_id,
+                    "role": role or _REQUIREMENT_ROLE_DEFAULT,
+                    "status": "missing-project",
+                    "is_primary": False,
+                }
+            )
+            continue
+        member_path = Path(member_path)
+        active = (member_path / "openspec" / "changes" / change_id).is_dir()
+        if active:
+            status = "active"
+        elif _archived_change_exists(member_path, change_id):
+            status = "archived"
+        else:
+            status = "missing"
+        entries.append(
+            {
+                "unit_id": unit_id,
+                "project_name": member_path.name,
+                "project_path": str(member_path),
+                "change_id": change_id,
+                "role": role or _REQUIREMENT_ROLE_DEFAULT,
+                "status": status,
+                "is_primary": False,
+            }
+        )
+    return entries, workspace
+
+
+def _describe_requirement(context: dict[str, Any], requirement_id: str) -> dict[str, Any] | None:
+    entries, workspace = _requirement_entries(context, requirement_id)
+    if not entries or workspace is None:
+        return None
+    described: list[tuple[dict[str, Any], dict[str, Any] | None]] = []
+    for entry in entries:
+        desc = None
+        if entry["status"] == "active" and entry["project_path"]:
+            desc = describe_change(Path(entry["project_path"]), entry["change_id"])
+        described.append((entry, desc))
+    phases: list[dict[str, Any]] = []
+    for phase in PHASES:
+        results: list[dict[str, Any]] = []
+        diagnostics: list[dict[str, Any]] = []
+        for entry, desc in described:
+            if entry["status"] == "archived":
+                continue
+            if entry["status"] == "active" and desc is not None:
+                match = next(
+                    (
+                        item
+                        for item in desc.get("phases") or []
+                        if isinstance(item, dict) and item.get("phase") == phase
+                    ),
+                    None,
+                )
+                ok = bool(match.get("ok")) if match else False
+                phase_diags = list(match.get("diagnostics") or []) if match else []
+            else:
+                ok = False
+                phase_diags = [
+                    {
+                        "code": "spec.missing",
+                        "level": "blocked",
+                        "area": "lifecycle",
+                        "message": f"{entry['unit_id']}/{entry['change_id']} is not available",
+                    }
+                ]
+            results.append(
+                {
+                    "unit_id": entry["unit_id"],
+                    "change_id": entry["change_id"],
+                    "ok": ok,
+                    "diagnostics": phase_diags,
+                }
+            )
+            for diag in phase_diags:
+                if isinstance(diag, dict):
+                    item = dict(diag)
+                    item["message"] = f"{entry['unit_id']}: {diag.get('message', '')}"
+                    diagnostics.append(item)
+        phases.append(
+            {
+                "phase": phase,
+                "ok": all(item["ok"] for item in results) if results else True,
+                "results": results,
+                "diagnostics": diagnostics,
+            }
+        )
+    next_phase = next((row["phase"] for row in phases if not row["ok"]), None)
+    project_summaries: list[dict[str, Any]] = []
+    total_tasks = {"total": 0, "completed": 0, "pending": 0}
+    governance_ok = True
+    approval_ok = True
+    for entry, desc in described:
+        summary: dict[str, Any] = {
+            "unit_id": entry["unit_id"],
+            "project_name": entry["project_name"],
+            "project_path": entry["project_path"],
+            "change_id": entry["change_id"],
+            "role": entry["role"],
+            "status": entry["status"],
+            "is_primary": entry["is_primary"],
+        }
+        if entry["status"] == "active" and desc is not None:
+            tasks = desc.get("tasks") if isinstance(desc.get("tasks"), dict) else {}
+            summary["tasks"] = tasks
+            summary["next_phase"] = desc.get("next_phase")
+            approval = desc.get("approval") if isinstance(desc.get("approval"), dict) else None
+            summary["approval"] = approval
+            summary["governance"] = desc.get("governance")
+            for key in ("total", "completed", "pending"):
+                total_tasks[key] += int(tasks.get(key, 0) or 0)
+            if not (isinstance(desc.get("governance"), dict) and desc["governance"].get("ok")):
+                governance_ok = False
+            if not (isinstance(approval, dict) and approval.get("ok")):
+                approval_ok = False
+        elif entry["status"] in ("missing", "missing-project"):
+            governance_ok = False
+            approval_ok = False
+        project_summaries.append(summary)
+    coordinator = next((item for item in project_summaries if item["is_primary"]), None)
+    members = [item for item in project_summaries if not item["is_primary"]]
+    return {
+        "requirement_id": requirement_id,
+        "primary_unit_id": context["primary_unit_id"],
+        "workspace_id": context["workspace_id"],
+        "coordinator": coordinator,
+        "members": members,
+        "projects": project_summaries,
+        "tasks": total_tasks,
+        "phases": phases,
+        "next_phase": next_phase,
+        "governance_ok": governance_ok,
+        "approval_ok": approval_ok,
+        "ok": next_phase is None,
+    }
+
+
+def _local_requirement_summary(
+    change: dict[str, Any],
+    project_root: Path,
+    unit_id: str,
+    workspace_id: str,
+) -> dict[str, Any] | None:
+    change_id = str(change.get("change_id") or "")
+    if not change_id:
+        return None
+    tasks = change.get("tasks") if isinstance(change.get("tasks"), dict) else {}
+    approval = change.get("approval") if isinstance(change.get("approval"), dict) else None
+    governance = change.get("governance") if isinstance(change.get("governance"), dict) else None
+    phases: list[dict[str, Any]] = []
+    for phase in change.get("phases") if isinstance(change.get("phases"), list) else []:
+        if not isinstance(phase, dict):
+            continue
+        diagnostics = list(phase.get("diagnostics") or [])
+        phases.append(
+            {
+                "phase": phase.get("phase"),
+                "ok": bool(phase.get("ok")),
+                "diagnostics": diagnostics,
+                "results": [
+                    {
+                        "unit_id": unit_id,
+                        "change_id": change_id,
+                        "ok": bool(phase.get("ok")),
+                        "diagnostics": diagnostics,
+                    }
+                ],
+            }
+        )
+    summary = {
+        "unit_id": unit_id,
+        "project_name": project_root.name,
+        "project_path": str(project_root),
+        "change_id": change_id,
+        "role": "local",
+        "status": "active",
+        "is_primary": True,
+        "tasks": tasks,
+        "next_phase": change.get("next_phase"),
+        "approval": approval,
+        "governance": governance,
+    }
+    return {
+        "requirement_id": change_id,
+        "primary_unit_id": unit_id,
+        "workspace_id": workspace_id,
+        "coordinator": summary,
+        "members": [],
+        "projects": [summary],
+        "tasks": tasks,
+        "phases": phases,
+        "next_phase": change.get("next_phase"),
+        "governance_ok": True if governance is None else bool(governance.get("ok")),
+        "approval_ok": True if approval is None else bool(approval.get("ok")),
+        "ok": change.get("next_phase") is None,
+        "local": True,
+        "artifacts": change.get("artifacts") if isinstance(change.get("artifacts"), dict) else {},
+    }
+
+
+def requirement_overview(project_root: Path | str, *, workspace_id: str | None = None) -> dict[str, Any]:
+    """Aggregate requirements for a project: multi-repo requirements plus local ones."""
+    requested_root = Path(project_root).resolve()
+    context = resolve_workspace_context(requested_root, workspace_id)
+    context_ok = bool(context.get("ok"))
+    projects_map: dict[str, Path] = dict(context.get("projects") or {}) if context_ok else {}
+    primary_path = Path(context["primary_path"]) if context_ok and context.get("primary_path") else None
+    primary_unit = str(context.get("primary_unit_id") or "") if context_ok else ""
+    ws_id = str(context.get("workspace_id") or "") if context_ok else ""
+    root_unit = str(context.get("root_unit_id") or "").strip() or requested_root.name
+    if context_ok:
+        projects_list = [
+            {
+                "unit_id": unit_id,
+                "project_name": path.name,
+                "project_path": str(path),
+                "primary": unit_id == primary_unit,
+            }
+            for unit_id, path in sorted(
+                projects_map.items(),
+                key=lambda item: (item[0] != primary_unit, item[1].name.casefold()),
+            )
+        ]
+    else:
+        projects_list = [
+            {
+                "unit_id": root_unit,
+                "project_name": requested_root.name,
+                "project_path": str(requested_root),
+                "primary": True,
+            }
+        ]
+    requirements: list[dict[str, Any]] = []
+    linked: list[str] = []
+    coordinator_ids: set[str] = set()
+    if context_ok and primary_path is not None:
+        changes_dir = primary_path / "openspec" / "changes"
+        if changes_dir.is_dir():
+            for change in sorted(changes_dir.iterdir()):
+                if not change.is_dir() or change.name == "archive":
+                    continue
+                workspace = _governance_workspace(change)
+                if not workspace or workspace.get("role") != "coordinator":
+                    continue
+                item = _describe_requirement(context, change.name)
+                if item is None:
+                    continue
+                item["local"] = False
+                coordinator_ids.add(change.name)
+                requirements.append(item)
+                for entry in [item.get("coordinator"), *(item.get("members") or [])]:
+                    if not isinstance(entry, dict):
+                        continue
+                    entry_path = entry.get("project_path")
+                    if not entry_path:
+                        continue
+                    try:
+                        same = Path(str(entry_path)).resolve() == requested_root
+                    except OSError:
+                        same = False
+                    if same:
+                        change_id = str(entry.get("change_id") or "")
+                        if change_id and change_id not in linked:
+                            linked.append(change_id)
+    local_data = overview(requested_root)
+    for change in local_data.get("changes") if isinstance(local_data.get("changes"), list) else []:
+        if not isinstance(change, dict):
+            continue
+        change_id = str(change.get("change_id") or "")
+        if not change_id:
+            continue
+        if change_id in linked:
+            continue
+        if context_ok and primary_path is not None:
+            try:
+                in_primary = requested_root == primary_path.resolve()
+            except OSError:
+                in_primary = requested_root == primary_path
+            if in_primary and change_id in coordinator_ids:
+                continue
+        summary = _local_requirement_summary(change, requested_root, root_unit, ws_id)
+        if summary is not None:
+            requirements.append(summary)
+    result: dict[str, Any] = {
+        "status": "ok",
+        "exit_code": 0,
+        "multi_repo": len(projects_list) > 1,
+        "workspace_id": ws_id,
+        "primary_unit_id": primary_unit or root_unit,
+        "projects": projects_list,
+        "requirements": requirements,
+        "linked_change_ids": linked,
+    }
+    if not context_ok:
+        result["error_code"] = context.get("error_code")
+        result["diagnostics"] = [
+            {
+                "code": context.get("error_code") or "workspace.invalid",
+                "level": "info",
+                "area": "lifecycle",
+                "message": context.get("error") or "workspace context unavailable",
+            }
+        ]
+    return result
+
+def _resolve_requirement(
+    project_root: Path | str, requirement_id: str, workspace_id: str | None = None
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None, list[dict[str, Any]]]:
+    try:
+        rid = validate_change_id(requirement_id)
+    except LifecycleError as exc:
+        return _command_error("lifecycle.change-id-invalid", str(exc)), None, []
+    root = Path(project_root).resolve()
+    context = resolve_workspace_context(root, workspace_id)
+    if context.get("ok"):
+        primary_path = Path(context["primary_path"])
+        coord_change = primary_path / "openspec" / "changes" / rid
+        workspace = _governance_workspace(coord_change)
+        if workspace is not None and workspace.get("role") == "coordinator":
+            entries, _ = _requirement_entries(context, rid)
+            return None, {"mode": "multi", "context": context}, entries
+    local_change = root / "openspec" / "changes" / rid
+    if not local_change.is_dir():
+        return _command_error("spec.missing", f"requirement not found: {rid}"), None, []
+    return None, {"mode": "local", "root": root, "context": context if context.get("ok") else None}, []
+
+
+def _local_project_identity(root: Path) -> tuple[str, str]:
+    try:
+        from ..federation.identity import load_identity
+
+        identity = load_identity(root)
+        unit_id = str(identity.get("unit_id") or "").strip()
+        workspace_id = ""
+        for item in identity.get("workspaces", []) or []:
+            if isinstance(item, dict) and item.get("workspace_id"):
+                workspace_id = str(item["workspace_id"])
+                if item.get("primary"):
+                    break
+        return unit_id or root.name, workspace_id
+    except Exception:  # noqa: BLE001
+        return root.name, ""
+
+def _derive_member_change_id(requirement_id: str, unit_id: str, used: set[str]) -> str:
+    unit = re.sub(r"[^a-z0-9-]+", "-", unit_id.strip().lower()).strip("-") or "member"
+    base = f"{requirement_id}-{unit}"
+    if len(base) > 64:
+        max_req = max(1, 64 - len(unit) - 1)
+        prefix = requirement_id[:max_req].rstrip("-.") or "req"
+        base = f"{prefix}-{unit}"
+    candidate = base
+    suffix = 2
+    while candidate in used or len(candidate) > 64:
+        tail = f"-{suffix}"
+        candidate = base[: 64 - len(tail)].rstrip("-.") + tail
+        suffix += 1
+    used.add(candidate)
+    return candidate
+
+
+def create_requirement(
+    project_root: Path | str,
+    change_id: str,
+    member_paths: list[str] | None = None,
+    *,
+    schema: str = "harness-engineering",
+    description: str | None = None,
+    workspace_id: str | None = None,
+) -> dict[str, Any]:
+    """Create one multi-repo requirement: coordinator + member changes + governance."""
+    try:
+        rid = validate_change_id(change_id)
+    except LifecycleError as exc:
+        return _command_error("lifecycle.change-id-invalid", str(exc))
+    requested_paths = [Path(project_root).resolve()]
+    for raw in member_paths or []:
+        if not raw:
+            continue
+        try:
+            requested_paths.append(Path(str(raw)).resolve())
+        except OSError:
+            return _command_error("project.root-missing", f"member project path is invalid: {raw}")
+    participants: list[Path] = []
+    for path in requested_paths:
+        if path not in participants:
+            participants.append(path)
+    if len(participants) == 1:
+        result = create_change(project_root, rid, schema=schema, description=description)
+        if result.get("status") != "ok":
+            return result
+        overview_data = requirement_overview(project_root, workspace_id=workspace_id)
+        requirement = next(
+            (
+                item
+                for item in overview_data.get("requirements") or []
+                if item.get("requirement_id") == rid
+            ),
+            None,
+        )
+        return {
+            "status": "ok",
+            "exit_code": 0,
+            "requirement_id": rid,
+            "change_id": rid,
+            "members": [],
+            "binding_synced": False,
+            "binding_warning": None,
+            "requirement": requirement,
+        }
+    context = resolve_workspace_context(project_root, workspace_id)
+    if not context.get("ok"):
+        return _command_error(
+            context.get("error_code") or "workspace.invalid",
+            context.get("error") or "workspace context unavailable",
+        )
+    ws = str(context["workspace_id"])
+    primary_path = Path(context["primary_path"])
+    primary_unit = str(context["primary_unit_id"])
+    projects_map: dict[str, Path] = dict(context["projects"])
+    from ..federation.identity import load_identity, membership_for
+
+    for path in participants:
+        if not path.is_dir():
+            return _command_error("project.root-missing", f"member project directory does not exist: {path}")
+        try:
+            identity = load_identity(path)
+        except Exception as exc:  # noqa: BLE001
+            return _command_error("workspace.identity-missing", f"member identity is invalid for {path}: {exc}")
+        if membership_for(identity, ws) is None:
+            return _command_error(
+                "workspace.membership-invalid",
+                f"{path.name} is not a member of workspace {ws}",
+            )
+        unit_id = str(identity.get("unit_id") or "").strip()
+        if not unit_id:
+            return _command_error("workspace.identity-missing", f"member identity has no unit_id: {path}")
+        projects_map[unit_id] = path
+    implementation = [
+        (unit_id, path)
+        for unit_id, path in projects_map.items()
+        if path in participants and path != primary_path
+    ]
+    if not implementation:
+        return _command_error(
+            "requirement.members-required",
+            "select at least one non-primary project for a multi-repo requirement",
+        )
+    coord_dir = primary_path / "openspec" / "changes" / rid
+    if coord_dir.exists():
+        return _command_error("spec.exists", f"change already exists in primary: {rid}")
+    used_ids = {rid}
+    member_plans: list[dict[str, Any]] = []
+    for unit_id, path in sorted(implementation, key=lambda item: item[0]):
+        member_id = _derive_member_change_id(rid, unit_id, used_ids)
+        if (path / "openspec" / "changes" / member_id).exists():
+            return _command_error(
+                "spec.exists", f"change already exists in {path.name}: {member_id}"
+            )
+        member_plans.append({"unit_id": unit_id, "path": path, "change_id": member_id})
+    created: list[Path] = []
+    try:
+        coord_result = create_change(primary_path, rid, schema=schema, description=description)
+        if coord_result.get("status") != "ok":
+            return {
+                **coord_result,
+                "status": "blocked",
+                "error_code": coord_result.get("error_code") or "requirement.create-failed",
+                "errors": [f"{primary_path.name}: {item}" for item in coord_result.get("errors") or []],
+            }
+        created.append(coord_dir)
+        for plan in member_plans:
+            result = create_change(
+                plan["path"], plan["change_id"], schema=schema, description=description
+            )
+            if result.get("status") != "ok":
+                for path in reversed(created):
+                    shutil.rmtree(path, ignore_errors=True)
+                return {
+                    **result,
+                    "status": "blocked",
+                    "error_code": result.get("error_code") or "requirement.create-failed",
+                    "errors": [f"{plan['path'].name}: {item}" for item in result.get("errors") or []],
+                }
+            created.append(plan["path"] / "openspec" / "changes" / plan["change_id"])
+        related = [{"unit": primary_unit, "change_id": rid, "role": "coordinator", "specs": []}]
+        integration_members = []
+        for plan in member_plans:
+            unit_id = plan["unit_id"]
+            member_id = plan["change_id"]
+            related.append(
+                {
+                    "unit": unit_id,
+                    "change_id": member_id,
+                    "role": _REQUIREMENT_ROLE_DEFAULT,
+                    "specs": [
+                        {
+                            "unit": unit_id,
+                            "path": f"openspec/changes/{member_id}/specs/{unit_id}/spec.md",
+                        }
+                    ],
+                }
+            )
+            integration_members.append(
+                {
+                    "unit": unit_id,
+                    "change_id": member_id,
+                    "evidence": f"openspec/changes/{member_id}/evidence/events.jsonl",
+                }
+            )
+        coordinator_governance = {
+            "schema_version": 2,
+            "change_id": rid,
+            "workspace": {
+                "schema_version": 2,
+                "workspace_id": ws,
+                "unit_id": primary_unit,
+                "primary_unit_id": primary_unit,
+                "role": "coordinator",
+                "change_id": rid,
+                "derived_from": None,
+                "skip_specs": True,
+                "related_changes": related,
+                "integration": {"status": "pending", "members": integration_members},
+            },
+        }
+        _write_governance(coord_dir, coordinator_governance)
+        for plan in member_plans:
+            unit_id = plan["unit_id"]
+            member_id = plan["change_id"]
+            member_governance = {
+                "schema_version": 2,
+                "change_id": member_id,
+                "workspace": {
+                    "schema_version": 2,
+                    "workspace_id": ws,
+                    "unit_id": unit_id,
+                    "primary_unit_id": primary_unit,
+                    "role": _REQUIREMENT_ROLE_DEFAULT,
+                    "change_id": member_id,
+                    "derived_from": rid,
+                    "related_changes": [
+                        {
+                            "unit": primary_unit,
+                            "change_id": rid,
+                            "role": "coordinator",
+                            "specs": [],
+                        }
+                    ],
+                },
+            }
+            _write_governance(
+                plan["path"] / "openspec" / "changes" / member_id, member_governance
+            )
+    except Exception as exc:  # noqa: BLE001
+        for path in reversed(created):
+            shutil.rmtree(path, ignore_errors=True)
+        return _command_error("requirement.create-failed", str(exc))
+    binding_result = sync_workspace_binding(ws, primary_unit, projects_map)
+    emit_event(
+        root=project_root,
+        event_type="lifecycle.updated",
+        data={
+            "action": "requirement-created",
+            "requirement_id": rid,
+            "change_id": rid,
+            "workspace_id": ws,
+        },
+    )
+    overview_data = requirement_overview(project_root, workspace_id=ws)
+    requirement = next(
+        (
+            item
+            for item in overview_data.get("requirements") or []
+            if item.get("requirement_id") == rid
+        ),
+        None,
+    )
+    return {
+        "status": "ok",
+        "exit_code": 0,
+        "requirement_id": rid,
+        "change_id": rid,
+        "workspace_id": ws,
+        "primary_unit_id": primary_unit,
+        "members": [
+            {
+                "unit_id": plan["unit_id"],
+                "change_id": plan["change_id"],
+                "project_path": str(plan["path"]),
+            }
+            for plan in member_plans
+        ],
+        "binding_synced": bool(binding_result.get("ok")),
+        "binding_warning": None if binding_result.get("ok") else binding_result.get("error"),
+        "requirement": requirement,
+    }
+
+
+def _requirement_error(
+    requirement_id: str,
+    code: str,
+    message: str,
+    *,
+    results: list[Any] | None = None,
+    phase: str | None = None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "status": "blocked",
+        "exit_code": 2,
+        "error_code": code,
+        "errors": [message],
+        "diagnostics": [_diag(code, message)],
+        "requirement_id": requirement_id,
+        "change_id": requirement_id,
+        "results": list(results or []),
+    }
+    if phase:
+        payload["phase"] = phase
+    return payload
+
+
+def validate_requirement(
+    project_root: Path | str, requirement_id: str, *, workspace_id: str | None = None
+) -> dict[str, Any]:
+    error, context, entries = _resolve_requirement(project_root, requirement_id, workspace_id)
+    if error is not None:
+        return error
+    if context is not None and context.get("mode") == "local":
+        root = Path(context["root"])
+        unit_id, _ws = _local_project_identity(root)
+        result = validate_change(root, requirement_id)
+        entry_ok = result.get("status") == "ok" or bool(result.get("ok"))
+        errors = [str(item) for item in result.get("errors") or []]
+        entry = {
+            "unit_id": unit_id,
+            "project_name": root.name,
+            "project_path": str(root),
+            "change_id": requirement_id,
+            "ok": entry_ok,
+            "status": "ok" if entry_ok else "blocked",
+            "errors": errors,
+            "report": result.get("report"),
+        }
+        return {
+            "status": "ok" if entry_ok else "blocked",
+            "exit_code": 0 if entry_ok else 2,
+            "ok": entry_ok,
+            "requirement_id": requirement_id,
+            "change_id": requirement_id,
+            "results": [entry],
+            "errors": errors,
+            "diagnostics": [] if entry_ok else list(result.get("diagnostics") or [_diag("spec.invalid", "validation failed")]),
+        }
+    results: list[dict[str, Any]] = []
+    all_errors: list[str] = []
+    ok = True
+    for entry in entries:
+        if entry["status"] == "archived":
+            results.append({**entry, "ok": True, "status": "archived"})
+            continue
+        if entry["status"] != "active":
+            ok = False
+            message = f"{entry['unit_id']}: change {entry['change_id']} is not available"
+            all_errors.append(message)
+            results.append({**entry, "ok": False, "errors": [message]})
+            continue
+        result = validate_change(entry["project_path"], entry["change_id"])
+        entry_ok = result.get("status") == "ok" or bool(result.get("ok"))
+        ok = ok and entry_ok
+        errors = [f"{entry['unit_id']}: {item}" for item in result.get("errors") or []]
+        all_errors.extend(errors)
+        results.append(
+            {
+                "unit_id": entry["unit_id"],
+                "project_name": entry["project_name"],
+                "project_path": entry["project_path"],
+                "change_id": entry["change_id"],
+                "ok": entry_ok,
+                "status": "ok" if entry_ok else "blocked",
+                "errors": errors,
+                "report": result.get("report"),
+            }
+        )
+    return {
+        "status": "ok" if ok else "blocked",
+        "exit_code": 0 if ok else 2,
+        "ok": ok,
+        "requirement_id": requirement_id,
+        "change_id": requirement_id,
+        "results": results,
+        "errors": all_errors,
+        "diagnostics": [] if ok else [_diag("spec.invalid", "; ".join(all_errors) or "validation failed")],
+    }
+
+
+def check_requirement_phase(
+    project_root: Path | str,
+    requirement_id: str,
+    phase: str,
+    *,
+    tier: str | None = None,
+    workspace_id: str | None = None,
+) -> dict[str, Any]:
+    error, context, entries = _resolve_requirement(project_root, requirement_id, workspace_id)
+    if error is not None:
+        return error
+    phase_name = str(phase or "").upper()
+    if context is not None and context.get("mode") == "local":
+        root = Path(context["root"])
+        unit_id, _ws = _local_project_identity(root)
+        result = check_phase_for_change(root, requirement_id, phase_name, tier=tier)
+        entry_ok = bool(result.get("ok"))
+        diagnostics = list(result.get("diagnostics") or [])
+        return {
+            "status": "ok" if entry_ok else "blocked",
+            "exit_code": 0 if entry_ok else 2,
+            "ok": entry_ok,
+            "requirement_id": requirement_id,
+            "change_id": requirement_id,
+            "phase": phase_name,
+            "results": [
+                {
+                    "unit_id": unit_id,
+                    "project_name": root.name,
+                    "project_path": str(root),
+                    "change_id": requirement_id,
+                    "ok": entry_ok,
+                    "diagnostics": diagnostics,
+                }
+            ],
+            "diagnostics": diagnostics,
+            "errors": [
+                str(item.get("message"))
+                for item in diagnostics
+                if isinstance(item, dict) and item.get("message")
+            ],
+        }
+    results: list[dict[str, Any]] = []
+    diagnostics: list[dict[str, Any]] = []
+    ok = True
+    for entry in entries:
+        if entry["status"] == "archived":
+            continue
+        if entry["status"] != "active":
+            ok = False
+            item = {
+                "code": "spec.missing",
+                "level": "blocked",
+                "area": "lifecycle",
+                "message": f"{entry['unit_id']}: change {entry['change_id']} is not available",
+            }
+            diagnostics.append(item)
+            results.append(
+                {
+                    "unit_id": entry["unit_id"],
+                    "change_id": entry["change_id"],
+                    "project_path": entry["project_path"],
+                    "ok": False,
+                    "diagnostics": [item],
+                }
+            )
+            continue
+        result = check_phase(
+            Path(entry["project_path"]), entry["change_id"], phase_name, tier=tier
+        )
+        entry_ok = bool(result.get("ok"))
+        ok = ok and entry_ok
+        entry_diags = list(result.get("diagnostics") or [])
+        for diag in entry_diags:
+            if isinstance(diag, dict):
+                copy = dict(diag)
+                copy["message"] = f"{entry['unit_id']}: {diag.get('message', '')}"
+                diagnostics.append(copy)
+        results.append(
+            {
+                "unit_id": entry["unit_id"],
+                "project_name": entry["project_name"],
+                "project_path": entry["project_path"],
+                "change_id": entry["change_id"],
+                "ok": entry_ok,
+                "diagnostics": entry_diags,
+            }
+        )
+    return {
+        "status": "ok" if ok else "blocked",
+        "exit_code": 0 if ok else 2,
+        "ok": ok,
+        "requirement_id": requirement_id,
+        "change_id": requirement_id,
+        "phase": phase_name,
+        "results": results,
+        "diagnostics": diagnostics,
+        "errors": [
+            str(item.get("message"))
+            for item in diagnostics
+            if isinstance(item, dict) and item.get("message")
+        ],
+    }
+
+
+def run_requirement_gates(
+    project_root: Path | str,
+    requirement_id: str,
+    *,
+    stage: str = "review",
+    tier: str = "normal",
+    workspace_id: str | None = None,
+) -> dict[str, Any]:
+    error, context, entries = _resolve_requirement(project_root, requirement_id, workspace_id)
+    if error is not None:
+        return error
+    if context is not None and context.get("mode") == "local":
+        root = Path(context["root"])
+        unit_id, _ws = _local_project_identity(root)
+        result = run_gates(root, requirement_id, stage=stage, tier=tier)
+        status = str(result.get("status") or "ok")
+        entry_ok = status in ("ok", "passed") or bool(result.get("ok")) and status != "blocked"
+        diagnostics = list(result.get("diagnostics") or [])
+        return {
+            "status": "ok" if entry_ok else "blocked",
+            "exit_code": 0 if entry_ok else 2,
+            "ok": entry_ok,
+            "requirement_id": requirement_id,
+            "change_id": requirement_id,
+            "stage": stage,
+            "tier": tier,
+            "results": [
+                {
+                    "unit_id": unit_id,
+                    "project_name": root.name,
+                    "project_path": str(root),
+                    "change_id": requirement_id,
+                    "status": status,
+                    "ok": entry_ok,
+                    "report_path": result.get("report_path"),
+                    "errors": [str(item) for item in result.get("errors") or []],
+                    "diagnostics": diagnostics,
+                }
+            ],
+            "diagnostics": diagnostics,
+            "errors": (
+                [str(item) for item in result.get("errors") or []]
+                or [
+                    str(item.get("message"))
+                    for item in diagnostics
+                    if isinstance(item, dict) and item.get("message")
+                ]
+            ),
+        }
+    if stage not in VALID_STAGES:
+        return _command_error(
+            "configuration.invalid",
+            f"invalid gate stage: {stage} (expected one of {', '.join(VALID_STAGES)})",
+        )
+    if tier not in VALID_TIERS:
+        return _command_error(
+            "configuration.invalid",
+            f"invalid gate tier: {tier} (expected one of {', '.join(VALID_TIERS)})",
+        )
+    results: list[dict[str, Any]] = []
+    all_diagnostics: list[dict[str, Any]] = []
+    ok = True
+    for entry in entries:
+        if entry["status"] == "archived":
+            continue
+        if entry["status"] != "active":
+            ok = False
+            results.append({**entry, "status": "blocked", "errors": ["change is not available"]})
+            continue
+        try:
+            result = gate_service.gates_run(
+                Path(entry["project_path"]),
+                stage=stage,
+                tier=tier,
+                change_id=entry["change_id"],
+            )
+        except gate_service.GatesRunError as exc:
+            result = {"status": "blocked", "error_code": exc.code, "errors": [exc.message]}
+        status = str(result.get("status") or "")
+        if status not in ("ok", "blocked", "plan-changed", "conflict", "error", "timeout", "cancelled"):
+            if "ok" in result:
+                status = "ok" if result.get("ok") else "blocked"
+            elif result.get("passed") is False:
+                status = "blocked"
+            else:
+                status = "ok"
+        entry_ok = status in ("ok", "passed")
+        ok = ok and entry_ok
+        entry_diags = [
+            dict(item) for item in result.get("diagnostics") or [] if isinstance(item, dict)
+        ]
+        for diag in entry_diags:
+            copy = dict(diag)
+            copy["message"] = f"{entry['unit_id']}: {diag.get('message', '')}"
+            all_diagnostics.append(copy)
+        results.append(
+            {
+                "unit_id": entry["unit_id"],
+                "project_name": entry["project_name"],
+                "project_path": entry["project_path"],
+                "change_id": entry["change_id"],
+                "status": status,
+                "ok": entry_ok,
+                "report_path": result.get("report_path"),
+                "errors": [f"{entry['unit_id']}: {item}" for item in result.get("errors") or []],
+                "diagnostics": entry_diags,
+            }
+        )
+    return {
+        "status": "ok" if ok else "blocked",
+        "exit_code": 0 if ok else 2,
+        "ok": ok,
+        "requirement_id": requirement_id,
+        "change_id": requirement_id,
+        "stage": stage,
+        "tier": tier,
+        "results": results,
+        "diagnostics": all_diagnostics,
+        "errors": [
+            str(item.get("message"))
+            for item in all_diagnostics
+            if isinstance(item, dict) and item.get("message")
+        ],
+    }
+
+
+def archive_requirement(
+    project_root: Path | str,
+    requirement_id: str,
+    *,
+    confirm: bool = False,
+    workspace_id: str | None = None,
+) -> dict[str, Any]:
+    error, context, entries = _resolve_requirement(project_root, requirement_id, workspace_id)
+    if error is not None:
+        return error
+    if not confirm:
+        return _requirement_error(
+            requirement_id,
+            "confirmation.required",
+            "archive requires confirm=true / explicit user confirmation after reviewing phase checks",
+        )
+    if context is not None and context.get("mode") == "local":
+        root = Path(context["root"])
+        unit_id, _ws = _local_project_identity(root)
+        result = archive_change(root, requirement_id, confirm=True, skip_specs=False)
+        ok = result.get("status") == "ok"
+        errors = [str(item) for item in result.get("errors") or []]
+        entry = {
+            "unit_id": unit_id,
+            "change_id": requirement_id,
+            "project_path": str(root),
+            "status": result.get("status"),
+            "error_code": result.get("error_code"),
+            "errors": errors,
+            "diagnostics": result.get("diagnostics") or [],
+        }
+        return {
+            "status": "ok" if ok else "blocked",
+            "exit_code": 0 if ok else 2,
+            "requirement_id": requirement_id,
+            "change_id": requirement_id,
+            "archived": bool(ok),
+            "error_code": None if ok else result.get("error_code"),
+            "errors": [] if ok else (errors or [result.get("error_code") or "archive failed"]),
+            "diagnostics": result.get("diagnostics") or [],
+            "results": [entry],
+        }
+    results: list[dict[str, Any]] = []
+    members = [entry for entry in entries if not entry.get("is_primary")]
+    coordinator = next((entry for entry in entries if entry.get("is_primary")), None)
+    for entry in members:
+        if entry["status"] == "archived":
+            results.append(
+                {
+                    "unit_id": entry["unit_id"],
+                    "change_id": entry["change_id"],
+                    "project_path": entry["project_path"],
+                    "status": "ok",
+                    "skipped": True,
+                }
+            )
+            continue
+        if entry["status"] != "active":
+            return _requirement_error(
+                requirement_id,
+                "spec.missing",
+                f"{entry['unit_id']}: change {entry['change_id']} is not available",
+                results=results,
+            )
+        result = archive_change(
+            entry["project_path"], entry["change_id"], confirm=True, skip_specs=False
+        )
+        results.append(
+            {
+                "unit_id": entry["unit_id"],
+                "change_id": entry["change_id"],
+                "project_path": entry["project_path"],
+                "status": result.get("status"),
+                "error_code": result.get("error_code"),
+                "errors": [f"{entry['unit_id']}: {item}" for item in result.get("errors") or []],
+                "diagnostics": result.get("diagnostics") or [],
+            }
+        )
+        if result.get("status") != "ok":
+            return {
+                "status": "blocked",
+                "exit_code": 2,
+                "error_code": result.get("error_code") or "requirement.archive-failed",
+                "requirement_id": requirement_id,
+                "change_id": requirement_id,
+                "errors": results[-1]["errors"] or [result.get("error_code") or "archive failed"],
+                "diagnostics": results[-1]["diagnostics"],
+                "results": results,
+            }
+    if coordinator is not None:
+        result = archive_change(
+            coordinator["project_path"], coordinator["change_id"], confirm=True, skip_specs=True
+        )
+        results.append(
+            {
+                "unit_id": coordinator["unit_id"],
+                "change_id": coordinator["change_id"],
+                "project_path": coordinator["project_path"],
+                "status": result.get("status"),
+                "error_code": result.get("error_code"),
+                "errors": [f"{coordinator['unit_id']}: {item}" for item in result.get("errors") or []],
+                "diagnostics": result.get("diagnostics") or [],
+            }
+        )
+        if result.get("status") != "ok":
+            return {
+                "status": "blocked",
+                "exit_code": 2,
+                "error_code": result.get("error_code") or "requirement.archive-failed",
+                "requirement_id": requirement_id,
+                "change_id": requirement_id,
+                "errors": results[-1]["errors"] or [result.get("error_code") or "archive failed"],
+                "diagnostics": results[-1]["diagnostics"],
+                "results": results,
+            }
+    emit_event(
+        root=project_root,
+        event_type="lifecycle.updated",
+        data={
+            "action": "requirement-archived",
+            "requirement_id": requirement_id,
+            "change_id": requirement_id,
+        },
+    )
+    return {
+        "status": "ok",
+        "exit_code": 0,
+        "requirement_id": requirement_id,
+        "change_id": requirement_id,
+        "archived": True,
+        "results": results,
+    }
+
+__all__ = [
+    "LifecycleError",
+    "PHASES",
+    "archive_change",
+    "archive_requirement",
+    "change_dir",
+    "check_phase_for_change",
+    "check_requirement_phase",
+    "create_change",
+    "create_requirement",
+    "describe_change",
+    "overview",
+    "requirement_overview",
+    "run_gates",
+    "run_requirement_gates",
+    "validate_change",
+    "validate_change_id",
+    "validate_requirement",
+]

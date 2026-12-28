@@ -1,0 +1,46 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "HEK v2 Approval Record v2",
+  "type": "object",
+  "required": ["schema_version", "status", "approval_mode", "channel", "approval_id", "at", "actor", "source", "approvers", "approver_config_digest", "artifacts", "attestation"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "type": "integer", "const": 2 },
+    "status": { "type": "string", "const": "approved" },
+    "approval_mode": { "type": "string", "enum": ["single", "team"] },
+    "channel": { "type": "string", "const": "desktop-gui" },
+    "approval_id": { "type": "string", "minLength": 1 },
+    "at": { "type": "string", "minLength": 1 },
+    "actor": { "type": "string", "minLength": 1 },
+    "source": { "type": "string", "minLength": 1 },
+    "approvers": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "roles", "scopes"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "name": { "type": "string", "minLength": 1 },
+          "email": { "type": "string" },
+          "roles": { "type": "array", "items": { "type": "string" } },
+          "scopes": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "approver_config_digest": { "type": "string", "minLength": 1 },
+    "artifacts": { "type": "object", "additionalProperties": { "type": "string" } },
+    "subject": { "type": "object" },
+    "attestation": {
+      "type": "object",
+      "required": ["method"],
+      "properties": {
+        "method": { "type": "string", "enum": ["local-confirm", "os-reauth", "signature"] },
+        "signature": { "type": ["string", "null"] },
+        "device": { "type": "string" },
+        "note": { "type": "string" }
+      }
+    }
+  }
+}

@@ -1,0 +1,52 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "HEK v2 Workspace Governance v2",
+  "type": "object",
+  "required": ["schema_version", "workspace_id", "unit_id", "primary_unit_id", "role", "change_id", "related_changes"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "type": "integer", "const": 2 },
+    "workspace_id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{1,63}$" },
+    "unit_id": { "type": "string", "minLength": 1 },
+    "primary_unit_id": { "type": "string", "minLength": 1 },
+    "role": { "type": "string", "enum": ["coordinator", "provider", "consumer", "independent"] },
+    "change_id": { "type": "string", "minLength": 1 },
+    "derived_from": { "type": ["string", "null"] },
+    "skip_specs": { "type": "boolean" },
+    "related_changes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["unit", "change_id", "role"],
+        "additionalProperties": false,
+        "properties": {
+          "unit": { "type": "string", "minLength": 1 },
+          "change_id": { "type": "string", "minLength": 1 },
+          "role": { "type": "string", "enum": ["coordinator", "provider", "consumer", "independent"] },
+          "specs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["unit", "path"],
+              "additionalProperties": false,
+              "properties": {
+                "unit": { "type": "string", "minLength": 1 },
+                "path": { "type": "string", "minLength": 1 }
+              }
+            }
+          }
+        }
+      }
+    },
+    "contracts": { "type": "array", "items": { "type": "object" } },
+    "integration": {
+      "type": "object",
+      "properties": {
+        "status": { "type": "string", "enum": ["pending", "verified", "failed"] },
+        "members": { "type": "array", "items": { "type": "object" } },
+        "verified_at": { "type": ["string", "null"] },
+        "actor": { "type": ["string", "null"] }
+      }
+    }
+  }
+}

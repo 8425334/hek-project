@@ -1,0 +1,412 @@
+schema_version: 1
+package: backend.python
+gates:
+  - id: backend.python.syntax-compile
+    version: 1
+    title: Python syntax compile
+    description: Python syntax compile
+    domain: backend
+    stacks:
+      - python
+    category: build
+    status: stable
+    tier_default: fast
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters: []
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: backend.python.syntax_compile
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: backend.python.lint-format
+    version: 1
+    title: Python lint/format
+    description: Python lint/format
+    domain: backend
+    stacks:
+      - python
+    category: lint
+    status: stable
+    tier_default: fast
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters:
+      - name: command
+        type: string
+        default: ""
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: backend.python.lint_format
+      timeout: 300
+    tool_requirements:
+      - python
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: backend.python.typecheck
+    version: 1
+    title: Python type check
+    description: Python type check
+    domain: backend
+    stacks:
+      - python
+    category: typecheck
+    status: stable
+    tier_default: normal
+    stages:
+      - review
+      - sync
+    hard_gate_default: false
+    configurable: true
+    parameters:
+      - name: strictness
+        type: string
+        default: basic
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: backend.python.typecheck
+      timeout: 300
+    tool_requirements:
+      - python
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: backend.python.unit-test
+    version: 1
+    title: Python unit tests
+    description: Python unit tests
+    domain: backend
+    stacks:
+      - python
+    category: test
+    status: stable
+    tier_default: normal
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters:
+      - name: command
+        type: string
+        default: ""
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: backend.python.unit_test
+      timeout: 300
+    tool_requirements:
+      - python
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: backend.python.test-coverage
+    version: 1
+    title: Python test coverage
+    description: Python test coverage
+    domain: backend
+    stacks:
+      - python
+    category: coverage
+    status: stable
+    tier_default: normal
+    stages:
+      - review
+      - sync
+    hard_gate_default: false
+    configurable: true
+    parameters:
+      - name: minimum_percent
+        type: integer
+        default: 80
+        minimum: 0
+        maximum: 100
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: backend.python.test_coverage
+      timeout: 300
+    tool_requirements:
+      - python
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: backend.python.architecture-boundary
+    version: 1
+    title: Python layered import boundaries
+    description: Python layered import boundaries
+    domain: backend
+    stacks:
+      - python
+    category: architecture
+    status: stable
+    tier_default: normal
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters:
+      - name: forbidden_imports
+        type: "list[string]"
+        default: []
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: backend.python.architecture_boundary
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: backend.python.magic-values
+    version: 1
+    title: Python magic values
+    description: Python magic values
+    domain: backend
+    stacks:
+      - python
+    category: lint
+    status: stable
+    tier_default: normal
+    stages:
+      - review
+      - sync
+    hard_gate_default: false
+    configurable: true
+    parameters: []
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: backend.python.magic_values
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: backend.python.debug-log-cleanup
+    version: 1
+    title: Python debug logging cleanup
+    description: Python debug logging cleanup
+    domain: backend
+    stacks:
+      - python
+    category: debug-log
+    status: stable
+    tier_default: fast
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters: []
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: backend.python.debug_log_cleanup
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: backend.python.security-baseline
+    version: 1
+    title: Python security baseline
+    description: Python security baseline
+    domain: backend
+    stacks:
+      - python
+    category: security
+    status: stable
+    tier_default: normal
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters: []
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: backend.python.security_baseline
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: backend.python.api-contract
+    version: 1
+    title: Python API contract consistency
+    description: Python API contract consistency
+    domain: backend
+    stacks:
+      - python
+    category: api-contract
+    status: stable
+    tier_default: deep
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters:
+      - name: contract_path
+        type: string
+        default: ""
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: backend.python.api_contract
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: backend.python.db-migration-safety
+    version: 1
+    title: Python DB migration safety
+    description: Python DB migration safety
+    domain: backend
+    stacks:
+      - python
+    category: sql-db
+    status: stable
+    tier_default: deep
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters:
+      - name: migration_command
+        type: string
+        default: ""
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: backend.python.db_migration_safety
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: backend.python.dependency-lock
+    version: 1
+    title: Python dependency lock consistency
+    description: Python dependency lock consistency
+    domain: backend
+    stacks:
+      - python
+    category: build
+    status: stable
+    tier_default: fast
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters: []
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: backend.python.dependency_lock
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: backend.python.packaging
+    version: 1
+    title: Python packaging build
+    description: Python packaging build
+    domain: backend
+    stacks:
+      - python
+    category: build
+    status: stable
+    tier_default: normal
+    stages:
+      - review
+      - sync
+    hard_gate_default: false
+    configurable: true
+    parameters:
+      - name: build_command
+        type: string
+        default: ""
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: backend.python.packaging
+      timeout: 300
+    tool_requirements:
+      - python
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: backend.python.documentation
+    version: 1
+    title: Python documentation coverage
+    description: Python documentation coverage
+    domain: backend
+    stacks:
+      - python
+    category: documentation
+    status: stable
+    tier_default: normal
+    stages:
+      - review
+      - sync
+    hard_gate_default: false
+    configurable: true
+    parameters: []
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: backend.python.documentation
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated

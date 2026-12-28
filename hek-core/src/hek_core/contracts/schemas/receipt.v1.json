@@ -1,0 +1,17 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "HEK v2 Operation Receipt v1",
+  "type": "object",
+  "required": ["schema_version", "operation", "status", "results", "generated_at"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "type": "integer", "const": 1 },
+    "operation": { "type": "string", "minLength": 1 },
+    "status": { "type": "string", "minLength": 1 },
+    "project_root": { "type": "string" },
+    "plan_id": { "type": ["string", "null"] },
+    "results": { "type": "array", "items": { "type": "object" } },
+    "errors": { "type": "array", "items": { "type": "string" } },
+    "generated_at": { "type": "string", "minLength": 1 }
+  }
+}

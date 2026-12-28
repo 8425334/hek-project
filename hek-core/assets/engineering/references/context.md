@@ -1,0 +1,12 @@
+# Context Update Decisions
+
+Root `.hek/context/ai.json` is a compact routing index, never a second policy file. It contains only the project summary, module paths, short module summaries, `read_when` keywords, referenced `AI.md` paths, and canonical entrypoints. Keep it compact (HEK v2 budget: 8192 bytes). Indexed `AI.md` files contain detailed local responsibilities, boundaries, invariants, dependencies, entrypoints, contracts, and verification guidance. They remain supplemental to native instructions and `.hek/project/agent-policy.yaml`.
+
+For every non-trivial change decide and record context impact before approval/apply:
+
+- Update `ai.json` for `project-summary`, `module-topology`, `context-route`, or `entrypoint` changes.
+- Update affected `AI.md` files for `responsibility`, `boundary`, `invariant`, `dependency`, `contract`, or `local-verification` changes.
+- Use `none` only when neither layer changes, and explain both decisions.
+- Ensure every planned deliverable file is accounted for in review evidence; review changed files must match what was actually changed.
+
+HEK v2 does not copy context helper scripts into the project: perform these updates directly in the project's context files and let the `hek_project_check` MCP tool validate the installed kit/state. Do not create `.hek/kit/**` or edit protected kit files.

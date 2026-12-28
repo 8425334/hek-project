@@ -1,0 +1,15 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "HEK v2 Diagnostic v1",
+  "type": "object",
+  "required": ["code", "level", "area", "message"],
+  "additionalProperties": false,
+  "properties": {
+    "code": { "type": "string", "pattern": "^[a-z][a-z0-9_.-]*$" },
+    "level": { "type": "string", "enum": ["blocked", "warning", "info"] },
+    "area": { "type": "string", "minLength": 1 },
+    "message": { "type": "string", "minLength": 1 },
+    "remedy": { "type": "string" },
+    "unit_id": { "type": "string" }
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "HEK v2 Workspace Brief v1",
+  "type": "object",
+  "required": ["schema_version", "workspace_id", "current_unit_id", "primary_unit_id", "units", "contracts", "session"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "type": "integer", "const": 1 },
+    "workspace_id": { "type": "string", "minLength": 1 },
+    "current_unit_id": { "type": "string", "minLength": 1 },
+    "primary_unit_id": { "type": "string", "minLength": 1 },
+    "binding_digest": { "type": "string" },
+    "generated_at": { "type": "string" },
+    "units": { "type": "array", "items": { "type": "object" } },
+    "contracts": { "type": "array", "items": { "type": "object" } },
+    "session": {
+      "type": "object",
+      "required": ["mode", "writable_units"],
+      "properties": {
+        "mode": { "type": "string", "enum": ["workspace", "unit"] },
+        "writable_units": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "coordinator_change": { "type": ["object", "null"] },
+    "extensions": { "type": "object" }
+  }
+}
