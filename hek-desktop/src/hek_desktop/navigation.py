@@ -22,6 +22,7 @@ class PageKey(IntEnum):
     PROJECT_DETAIL = 2
     SETTINGS = 3  # settings page (separate page with back navigation)
     REQUIREMENT_DETAIL = 4  # requirement working area (separate page)
+    REQUIREMENT_CREATE = 5  # pre-creation discussion and draft confirmation page
 
 
 class Navigator(QObject):

@@ -13,6 +13,7 @@
     "change_id": { "type": "string", "minLength": 1 },
     "derived_from": { "type": ["string", "null"] },
     "skip_specs": { "type": "boolean" },
+    "workflow": { "$ref": "workflow.v1.json" },
     "related_changes": {
       "type": "array",
       "items": {

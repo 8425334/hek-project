@@ -70,6 +70,7 @@ class AgentStateTests(unittest.TestCase):
             self.assertIn("hek_project_check", text)
             self.assertIn("hek://skill/engineering", text)
             self.assertIn("hek_skill_read", text)
+            self.assertIn("不要尝试从项目读取 `.hek/kit/**`", text)
             self.assertNotIn("hek onboarding-state", text)
             self.assertNotIn("{{engineering_skill_path}}", text)
             self.assertIn("schema_version: 2", text)
@@ -205,6 +206,7 @@ class AgentStateTests(unittest.TestCase):
             self.assertIn("engineering Skill", entry)
             self.assertIn("hek://skill/engineering", entry)
             self.assertIn("hek_skill_read", entry)
+            self.assertIn("Never read, create or rely on project-local `.hek/kit/**`", entry)
             self.assertNotIn(".claude/skills/engineering", entry)
             agent_check = [item for item in check["checks"] if item["name"] == "agent-onboarding"]
             self.assertEqual(len(agent_check), 1)

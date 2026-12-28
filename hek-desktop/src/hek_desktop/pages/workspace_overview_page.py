@@ -24,8 +24,10 @@ from ..components.onboarding.wizard import OnboardingWizard
 from ..components.page_header import PageHeader
 from ..components.project_list_section import ProjectListSection
 from ..components.state_views import ErrorState, LoadingState
+from ..components.upgrade.dialog import UpgradeDialog
 from ..i18n import tr
 from ..navigation import Navigator, PageKey
+from ..services.approval_config_service import ApprovalConfigService
 from ..services.desktop_request_service import DesktopRequestService
 from ..services.board_service import BoardService
 from ..services.core_i18n import localize_diagnostic
@@ -44,6 +46,7 @@ from ..theme import M3
 from ..ui.project_events import ProjectEventHub
 from ..ui.style import apply_style, make_card, make_icon_button, make_label, set_label_color
 from ..ui.time_format import format_display_time
+from .approval_config_controller import ApprovalConfigController
 from .base_page import Page
 from .board_controller import WorkspaceBoardController
 from .git_commit_controller import GitCommitController
@@ -74,6 +77,7 @@ class WorkspaceOverviewPage(Page):
         board_service: BoardService | None = None,
         gates_service: GatesService | None = None,
         upgrade_service: UpgradeService | None = None,
+        approval_config_service: ApprovalConfigService | None = None,
     ) -> None:
         super().__init__(navigator)
         self.setObjectName("page")
@@ -94,6 +98,9 @@ class WorkspaceOverviewPage(Page):
         self._git_service = git_service or GitService()
         self._board_service = board_service or BoardService()
         self._upgrade_service = upgrade_service or UpgradeService()
+        self._approval_config_service = (
+            approval_config_service or ApprovalConfigService()
+        )
         self._terminal_session_factory = terminal_session_factory
         self._request_seq = 0
         self._workspace_id = ""
@@ -112,6 +119,7 @@ class WorkspaceOverviewPage(Page):
         self._member_plan_path = ""
         self._member_seq = 0
         self._member_apply_seq = 0
+        self._upgrade_dialog: UpgradeDialog | None = None
 
         self._signals = AsyncTaskSignals(self)
         self._signals.finished.connect(self._on_load_finished)
@@ -145,6 +153,9 @@ class WorkspaceOverviewPage(Page):
         self._events = ProjectEventHub(self, self._event_roots)
         self._git_controller = GitCommitController(self, self._git_service)
         self._board_controller = WorkspaceBoardController(self, self._board_service)
+        self._approval_config_controller = ApprovalConfigController(
+            self, self._approval_config_service
+        )
         self._lifecycle_controller = LifecycleController(
             self,
             self.lifecycle_view,
@@ -154,6 +165,7 @@ class WorkspaceOverviewPage(Page):
             events=self._events,
         )
         self.lifecycle_view.open_requested.connect(self._open_requirement)
+        self.lifecycle_view.create_requested.connect(self._open_requirement_create)
         self._request_flow = PendingRequestFlow(
             self,
             self._desktop_request_service,
@@ -163,6 +175,12 @@ class WorkspaceOverviewPage(Page):
         )
         self._request_flow.onboarding_requested.connect(
             self._start_onboarding_from_request
+        )
+        self._request_flow.configure_approvers_requested.connect(
+            self._open_approval_config
+        )
+        self._approval_config_controller.closed.connect(
+            self._on_approval_config_closed
         )
         self._events.subscribe(self._on_project_events)
 
@@ -241,7 +259,11 @@ class WorkspaceOverviewPage(Page):
         self.projects_section.refresh_requested.connect(self._retry)
         self.projects_section.add_requested.connect(self._open_add_member)
         self.projects_section.git_requested.connect(self._open_git_for_project)
+        self.projects_section.approval_config_requested.connect(
+            self._open_approval_config
+        )
         self.projects_section.onboard_all_requested.connect(self._open_onboard_all)
+        self.projects_section.upgrade_requested.connect(self._open_upgrade_hint)
         layout.addWidget(self.projects_section, 1)
 
         self.lifecycle_card = make_card(widget)
@@ -267,6 +289,7 @@ class WorkspaceOverviewPage(Page):
 
         # Aliases for callers/tests.
         self.projects_title = self.projects_section.header.title_label
+        self.projects_summary_label = self.projects_section.summary_label
         self.refresh_projects_button = self.projects_section.refresh_button
         self.projects_stack = self.projects_section.stack
         self.project_list = self.projects_section.list_widget
@@ -343,6 +366,7 @@ class WorkspaceOverviewPage(Page):
         self._lifecycle_controller.stop()
         self._git_controller.close()
         self._board_controller.close()
+        self._approval_config_controller.close()
         self._close_add_member_dialog()
         self._workspace_settings_controller.close()
 
@@ -366,6 +390,7 @@ class WorkspaceOverviewPage(Page):
         self._close_add_member_dialog()
         self._git_controller.close()
         self._board_controller.close()
+        self._approval_config_controller.close()
         self._scope = None
         self._workspace = None
         self._last_error = None
@@ -383,22 +408,39 @@ class WorkspaceOverviewPage(Page):
         self.projects_section.set_projects(self._projects)
         is_root_repo = any(p.relative_path == "." for p in self._projects)
         self.projects_section.set_can_add(self._scope is not None and not is_root_repo)
-        self.projects_section.set_can_onboard(
-            bool(self._projects) and self._has_projects_to_onboard(self._projects)
+        needs_onboard = bool(self._projects) and self._has_projects_to_onboard(self._projects)
+        self.projects_section.set_can_onboard(needs_onboard)
+        # One-click onboard and one-click update are mutually exclusive: while any
+        # repository still needs onboarding, the update action stays hidden.
+        outdated = [] if needs_onboard else self._upcoming_upgrades(self._projects)
+        latest = ""
+        if outdated:
+            try:
+                latest = str(self._upgrade_service.current_version() or "").strip()
+            except Exception:  # noqa: BLE001 - hint is best-effort
+                latest = ""
+        first = outdated[0] if outdated else None
+        self.projects_section.set_upgrade_hint(
+            available=bool(outdated),
+            latest=latest,
+            installed=str(first.hek_version or "") if first is not None else latest,
+            count=len(outdated),
         )
 
-    def _has_projects_to_onboard(self, projects: list[Project]) -> bool:
-        try:
-            current = self._upgrade_service.current_version().strip()
-        except Exception:  # noqa: BLE001 - Core unavailable: rely on VERSION presence
-            current = ""
+    def _upcoming_upgrades(self, projects: list[Project]) -> list[Project]:
+        outdated: list[Project] = []
         for project in projects:
-            installed = str(project.hek_version or "").strip()
-            if not installed:
-                return True
-            if current and installed != current:
-                return True
-        return False
+            if not str(project.hek_version or "").strip():
+                continue
+            try:
+                if self._upgrade_service.upgrade_available(project):
+                    outdated.append(project)
+            except Exception:  # noqa: BLE001 - best-effort availability check
+                continue
+        return outdated
+
+    def _has_projects_to_onboard(self, projects: list[Project]) -> bool:
+        return any(not str(project.hek_version or "").strip() for project in projects)
 
     def _open_onboard_all(self) -> None:
         if self._scope is None or not self._projects:
@@ -422,6 +464,7 @@ class WorkspaceOverviewPage(Page):
             self._onboarding_service,
             terminal_session_factory=self._terminal_session_factory,
             projects=projects,
+            desktop_request_service=self._desktop_request_service,
         )
         wizard.finished.connect(
             lambda _result, w=wizard: self._on_onboard_wizard_finished(w)
@@ -436,6 +479,41 @@ class WorkspaceOverviewPage(Page):
         wizard.deleteLater()
         if applied:
             self.navigator.status(tr("onboarding.workspace_completed"), 6000)
+            self._retry()
+
+    def _open_upgrade_hint(self) -> None:
+        if self._workspace is None:
+            return
+        if self._upgrade_dialog is not None:
+            self._upgrade_dialog.raise_()
+            self._upgrade_dialog.activateWindow()
+            return
+        outdated = self._upcoming_upgrades(self._projects)
+        if not outdated:
+            return
+        project = outdated[0]
+        dialog = UpgradeDialog(
+            self,
+            project,
+            self._upgrade_service,
+            mode="upgrade",
+            terminal_session_factory=self._terminal_session_factory,
+            workspace_language=(
+                self._workspace.agent_language if self._workspace is not None else ""
+            ),
+            desktop_request_service=self._desktop_request_service,
+            workspace_id=self._workspace.workspace_id if self._workspace is not None else "",
+        )
+        dialog.finished.connect(lambda _result, d=dialog: self._on_upgrade_hint_finished(d))
+        self._upgrade_dialog = dialog
+        dialog.open()
+
+    def _on_upgrade_hint_finished(self, dialog: UpgradeDialog) -> None:
+        if dialog is self._upgrade_dialog:
+            self._upgrade_dialog = None
+        applied = dialog.applied
+        dialog.deleteLater()
+        if applied:
             self._retry()
 
     def _event_roots(self) -> list[str] | None:
@@ -464,6 +542,13 @@ class WorkspaceOverviewPage(Page):
             PageKey.REQUIREMENT_DETAIL,
             workspace_id=self._workspace_id,
             requirement_id=requirement_id,
+        )
+
+    def _open_requirement_create(self) -> None:
+        if not self._workspace_id:
+            return
+        self.navigator.go(
+            PageKey.REQUIREMENT_CREATE, workspace_id=self._workspace_id
         )
 
     # ── workspace board ───────────────────────────────────────────────────
@@ -543,6 +628,18 @@ class WorkspaceOverviewPage(Page):
         if not project_path:
             return
         self._git_controller.open(project_path, Path(project_path).name)
+
+    # ── approval configuration ────────────────────────────────────────────
+    def _open_approval_config(self, project_root: str) -> None:
+        if not project_root:
+            return
+        self._approval_config_controller.open(
+            str(project_root), Path(str(project_root)).name
+        )
+
+    def _on_approval_config_closed(self) -> None:
+        if self._state == "ready":
+            self._request_flow.resume()
 
     # ── add project (member) flow ─────────────────────────────────────────
     @staticmethod
@@ -688,6 +785,7 @@ class WorkspaceOverviewPage(Page):
             initial_primary=bool(prefill.get("primary", False)),
             initial_unit_id=str(prefill.get("unit_id") or "") or None,
             initial_tier=int(prefill.get("tier", 2) or 2),
+            desktop_request_service=self._desktop_request_service,
         )
         wizard.finished.connect(
             lambda _result, w=wizard: self._on_member_wizard_finished(w)
@@ -759,7 +857,7 @@ class WorkspaceOverviewPage(Page):
             return
         if any(
             isinstance(event, dict)
-            and event.get("type") in ("project.updated", "onboarding.applied")
+            and event.get("type") in ("project.updated", "onboarding.applied", "agent.normalized")
             for event in events
         ):
             self._retry()
@@ -767,8 +865,12 @@ class WorkspaceOverviewPage(Page):
     def _on_desktop_request_completed(
         self, request: dict[str, object], _result: dict[str, object]
     ) -> None:
-        if str(request.get("operation") or "") == "onboarding.install":
+        operation = str(request.get("operation") or "")
+        if operation == "onboarding.install":
             self.navigator.status(tr("desktop_request.completed_install"), 6000)
+            self._retry()
+        elif operation == "agent.normalize":
+            self.navigator.status(tr("desktop_request.completed_agent_normalize"), 6000)
             self._retry()
         else:
             self.navigator.status(tr("desktop_request.completed_approval"), 6000)
@@ -846,6 +948,7 @@ class WorkspaceOverviewPage(Page):
             projects=projects,
             initial_agent=agent or None,
             initial_tier=tier,
+            desktop_request_service=self._desktop_request_service,
         )
         wizard.finished.connect(
             lambda _result, w=wizard, req=dict(request): self._on_request_wizard_finished(

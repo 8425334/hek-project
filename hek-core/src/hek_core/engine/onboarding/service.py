@@ -28,6 +28,12 @@ from ...kernel.paths import PathSafetyError, normalize_posix
 from ...kernel.plan_store import apply_stored_plan, save_plan
 from ...kernel.versioning import compare_versions, parse_version, read_version
 from ...kernel.yaml import YamlError, dump_yaml, parse_yaml
+from ..agent_management.service import (
+    analyze_agents,
+    find_root_entry_template,
+    render_root_entry,
+    root_entry_file_for,
+)
 from ..gates.catalog import detect_stacks
 from ..events import emit_event
 from ..gates.config import resolve_effective
@@ -312,13 +318,11 @@ def detect(root: Path | str) -> dict[str, Any]:
 
 
 def _root_entry_file(agent: str | None) -> str:
-    spec = find_agent(agent)
-    return spec.root_file if spec else "AGENTS.md"
+    return root_entry_file_for(agent)
 
 
-def _root_entry_template(root_file: str) -> str:
-    mapping = {"CLAUDE.md": "root/claude.md.tmpl", "GEMINI.md": "root/gemini.md.tmpl"}
-    return mapping.get(root_file, "root/agents.md.tmpl")
+def _root_entry_template(root_file: str, agent: str | None = None) -> str:
+    return find_root_entry_template(root_file, agent)
 
 
 def _serialize_list(items: list[str]) -> str:
@@ -561,8 +565,7 @@ def build_plan(
         file_contents[".gitignore"] = ""
     entry_existing = root / root_file
     template_values = {"project_name": values["project_name"]}
-    entry_content = render_template(_root_entry_template(root_file), template_values)
-    entry_content = entry_content.rstrip("\n") + f"\n\n{objmarker()}\n"
+    entry_content = render_root_entry(root_file, template_values, agent=agent, marker=objmarker())
     root_entry_templates: dict[str, str] = {}
     for candidate in ROOT_ENTRY_FILES:
         if not (root / candidate).is_file():
@@ -570,8 +573,7 @@ def build_plan(
         if candidate == root_file:
             root_entry_templates[candidate] = entry_content
         else:
-            rendered = render_template(_root_entry_template(candidate), template_values)
-            root_entry_templates[candidate] = rendered.rstrip("\n") + f"\n\n{objmarker()}\n"
+            root_entry_templates[candidate] = render_root_entry(candidate, template_values, agent=agent, marker=objmarker())
     migrated_contents = migrate_references(root, root_entry_templates=root_entry_templates)
     migrated_paths = set(migrated_contents)
     for relative, content in migrated_contents.items():
@@ -584,36 +586,46 @@ def build_plan(
         file_contents[root_file] = migrated_contents[root_file]
     else:
         preserved.append(root_file)
-    platform_files = platform_skill_files(agent)
-    schema_files = openspec_schema_files()
-    hook_update = desired_claude_hook_settings(root, agent)
+    agent_analysis = analyze_agents(
+        root,
+        [agent] if agent else [],
+        template_values=template_values,
+        marker=objmarker(),
+        include_root_entry=False,
+        include_platform_skills=True,
+        include_schema=True,
+        include_mcp=True,
+        include_hooks=True,
+        include_legacy=True,
+    )
+    platform_files: dict[str, bytes] = {}
+    schema_files: dict[str, bytes] = {}
     hook_files: dict[str, bytes] = {}
-    if hook_update["applicable"]:
-        if hook_update["error"]:
-            plan.warnings.append(
-                {
-                    "code": "onboarding.hooks-invalid",
-                    "level": "warning",
-                    "area": "onboarding",
-                    "message": hook_update["error"],
-                }
-            )
-        elif hook_update["needs_update"] and hook_update["content"] is not None:
-            hook_files[hook_update["path"]] = hook_update["content"].encode("utf-8")
-    mcp_update = desired_agent_mcp_settings(root, agent)
     mcp_files: dict[str, bytes] = {}
-    if mcp_update["applicable"]:
-        if mcp_update["error"]:
+    for change in agent_analysis["files"]:
+        category = change["category"]
+        target = str(change["target"])
+        data = str(change["content"]).encode("utf-8")
+        if category == "platform_skills":
+            platform_files[target] = data
+        elif category == "openspec_schema":
+            schema_files[target] = data
+        elif category == "hooks":
+            hook_files[target] = data
+        elif category == "mcp":
+            mcp_files[target] = data
+    for finding in agent_analysis["findings"]:
+        if finding.get("status") != "manual":
+            continue
+        if finding.get("category") in ("hooks", "mcp"):
             plan.warnings.append(
                 {
-                    "code": "onboarding.mcp-invalid",
+                    "code": str(finding.get("code") or "onboarding.mcp-invalid"),
                     "level": "warning",
                     "area": "onboarding",
-                    "message": mcp_update["error"],
+                    "message": str(finding.get("message") or ""),
                 }
             )
-        elif mcp_update["needs_update"] and mcp_update["content"] is not None:
-            mcp_files[mcp_update["path"]] = mcp_update["content"].encode("utf-8")
     # Kit assets stay in the Core install path; the project records only the
     # logical manifest/fingerprint for drift checks and receipt-driven uninstall.
     manifest_files = kit_identity_manifest()
@@ -772,12 +784,12 @@ def build_plan(
             else "onboarding installed asset"
         )
         actions.append(Action(kind="create", target=normalized, reason=create_reason, content=payload))
-    for relative in legacy_engineering_skill_dirs(root):
+    for removal in agent_analysis["removes"]:
         actions.append(
             Action(
                 kind="remove",
-                target=relative,
-                reason="remove legacy engineering Skill copy (hosted by HEK Core via MCP)",
+                target=str(removal["target"]),
+                reason=str(removal.get("reason") or "remove legacy engineering Skill copy (hosted by HEK Core via MCP)"),
             )
         )
     if state == "partial":
@@ -1202,9 +1214,9 @@ def check_installation(root: Path | str) -> dict[str, Any]:
             add(
                 "openspec",
                 "failed",
-                f"openspec/config.yaml present but {OPENSPEC_SCHEMA_NAME} schema incomplete ({detail})",
+                f"openspec/config.yaml present but bundled OpenSpec schemas are incomplete ({detail})",
                 code="openspec.schema-missing",
-                remedy="Call the hek_repair_diagnose/hek_repair_apply MCP tools or run the Desktop upgrade/reinstall wizard to restore the harness-engineering schema",
+                remedy="Call the hek_repair_diagnose/hek_repair_apply MCP tools or run the Desktop upgrade/reinstall wizard to restore the bundled OpenSpec schemas (harness-engineering, harness-quick)",
             )
         elif config_schema not in (None, OPENSPEC_SCHEMA_NAME):
             add(
@@ -1399,12 +1411,15 @@ def handoff(
             f"HEK MCP server `hek` is configured for this project; use its MCP tools only (resources: hek://guide/onboarding, hek://skill/engineering; global guide {guide}; read the Core-hosted engineering Skill with MCP tool hek_skill_read or resource {skill}). "
             f"Version snapshot pushed from Core for this upgrade: {snapshot_summary}. "
             f"Read `{UPGRADE_SNAPSHOT_REL}` in the project root before verification so you precisely identify the changed Core kit assets/contracts and migrate affected project files. "
+            "All `.hek/kit/**` keys in the snapshot/kit-identity manifests are logical Core-hosted asset paths, not project files: never try to read `.hek/kit/**` from disk; read the engineering Skill only through HEK MCP (`hek_skill_read` or `hek://skill/engineering`). "
             "Verify the project after the HEK update: call `hek_project_check` and fix only reported issues using "
             "verified repository facts; keep .hek/project/identity.yaml at schema_version 2 with workspaces[] and never "
             "rewrite it to legacy v1; never create or copy .hek/kit/**; ignore legacy `hek 1.0.0` output. "
             "Use the onboarding state machine via MCP: call `hek_onboarding_state_show`; if a "
             "state file exists, advance allowed transitions (for example verifying -> ready) via `hek_onboarding_state_set` and finish at `ready` after "
             "`hek_project_check` returns ok; if no state file exists, continue without creating one. "
+            "When a user choice is needed in this Desktop terminal session, call `hek_ask_user` and poll `hek_desktop_request_status`; if it returns `desktop.channel-unavailable`, fall back to normal conversation. "
+            "Never directly edit HEK-managed agent configuration files (MCP settings, hook settings, managed root entry content, managed Skill/schema files); agent configuration drift is discovered automatically by HEK MCP and confirmed by the user in HEK Desktop, inspect it read-only with `hek_agent_status`. "
             "Summary: report changed files and `hek_project_check` results."
         )
         instruction_intro = f"HEK {mode} applied ({previous.lstrip() or 'current'} -> {KIT_VERSION})."
@@ -1412,9 +1427,11 @@ def handoff(
             f"Read the global guide at {guide} and the Core-hosted engineering Skill via HEK MCP (resource {skill} or tool hek_skill_read).",
             instruction_intro,
             f"Read the pushed Core version snapshot at {UPGRADE_SNAPSHOT_REL} (summary: {snapshot_summary}) and migrate changed managed files precisely.",
+            "Never read project-local `.hek/kit/**` paths; they are logical Core-hosted manifests, not project files. Read the engineering Skill only via HEK MCP.",
             "Call MCP tool `hek_project_check` and fix only reported issues with verified repository facts.",
             "Keep identity.yaml at schema_version 2; never create .hek/kit/** copies.",
             "Call MCP tool `hek_onboarding_state_show` and finish at state `ready` when present.",
+            "Never directly edit HEK-managed agent configuration files; drift is reported automatically to Desktop, inspect with `hek_agent_status`.",
         ]
     else:
         prompt = (
@@ -1424,18 +1441,22 @@ def handoff(
             "fill any placeholder fields with verified repository facts (do not invent commands or "
             "permissions), keep identity.yaml at schema_version 2, call `hek_project_check` until it "
             "returns ok, then call `hek_onboarding_state_set` with state `ready`. "
+            "All `.hek/kit/**` entries in manifests are logical Core-hosted asset paths, not project files: never try to read `.hek/kit/**` from disk; read the engineering Skill only through HEK MCP (`hek_skill_read` or `hek://skill/engineering`). "
             "Never edit .hek/state/agent-onboarding.json manually. Before non-trivial code changes read the engineering "
-            f"Skill via HEK MCP (resource {skill} or tool hek_skill_read) and follow it."
+            f"Skill via HEK MCP (resource {skill} or tool hek_skill_read) and follow it. "
+            "When a user choice is needed in this Desktop terminal session, call `hek_ask_user` and poll `hek_desktop_request_status`; if it returns `desktop.channel-unavailable`, fall back to normal conversation. "
+            "Never directly edit HEK-managed agent configuration files (MCP settings, hook settings, managed root entry content, managed Skill/schema files); agent configuration drift is discovered automatically by HEK MCP and confirmed by the user in HEK Desktop, inspect it read-only with `hek_agent_status`."
         )
         instructions = [
             f"Read the global guide at {guide} (MCP resource hek://guide/onboarding).",
-            f"Read the engineering Skill via HEK MCP (resource {skill} or tool hek_skill_read) before non-trivial code changes.",
+            f"Read the engineering Skill via HEK MCP (resource {skill} or tool hek_skill_read) before non-trivial code changes; never read `.hek/kit/**` project paths.",
             "Call MCP tool `hek_onboarding_state_begin`.",
             "Open the project root in your Agent session.",
             "Read .hek/context/AI.md and .hek/project/agent-policy.yaml.",
             "Replace placeholders with verified repository facts only; keep identity.yaml v2.",
             "Call MCP tools `hek_project_check` and `hek_gates_run` (stage review, tier normal).",
             "Record every phase via MCP tool `hek_onboarding_state_set` and finish with `ready`.",
+            "Never directly edit HEK-managed agent configuration files; drift is reported automatically to Desktop, inspect with `hek_agent_status`.",
         ]
     if reasons:
         cleaned = [str(item).strip() for item in reasons if str(item).strip()]
@@ -1464,6 +1485,9 @@ def handoff(
                 "hek_onboarding_state_show",
                 "hek_onboarding_state_begin",
                 "hek_onboarding_state_set",
+                "hek_ask_user",
+                "hek_desktop_request_status",
+                "hek_agent_status",
                 "hek_gates_run",
                 "hek_workspace_guard",
                 "hek_repair_diagnose",

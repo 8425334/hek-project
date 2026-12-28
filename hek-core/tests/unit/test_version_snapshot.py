@@ -30,6 +30,11 @@ class VersionSnapshotTests(unittest.TestCase):
         self.assertIn(".hek/kit/templates/README.md", first["kit_files"])
         self.assertIn("schemas/plan.v1.json", first["contracts"])
         self.assertTrue(first["snapshot_digest"].startswith("sha256:"))
+        self.assertEqual(first["kit_storage"], "core")
+        self.assertTrue(first["kit_files_are_logical"])
+        self.assertEqual(first["engineering_skill"]["resource"], "hek://skill/engineering")
+        self.assertEqual(first["engineering_skill"]["tool"], "hek_skill_read")
+        self.assertFalse(first["engineering_skill"]["materialized_in_project"])
 
     def test_upgrade_snapshot_diffs_project_kit_identity_manifest(self) -> None:
         target = build_snapshot()
@@ -65,6 +70,9 @@ class VersionSnapshotTests(unittest.TestCase):
             self.assertIn(".hek/kit/templates/README.md", kit_changes["added"])
             self.assertIn(".hek/kit/legacy/removed.md", kit_changes["removed"])
             self.assertFalse(upgrade["changes"]["contracts"]["available"])
+            self.assertTrue(upgrade["to_snapshot"]["kit_files_are_logical"])
+            self.assertTrue(any("not files materialized" in note for note in upgrade["agent_notes"]))
+            self.assertTrue(any("hek_skill_read" in note for note in upgrade["agent_notes"]))
             summary = describe_upgrade_snapshot(upgrade)
             self.assertIn(f"2.0.0 -> {KIT_VERSION}", summary)
             self.assertIn("kit files: +", summary)

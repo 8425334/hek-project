@@ -26,6 +26,7 @@ from ..ui.project_events import ProjectEventHub, ProjectEventWatcher
 
 class PendingRequestFlow(QObject):
     onboarding_requested = Signal(object)
+    configure_approvers_requested = Signal(str)
 
     def __init__(
         self,
@@ -143,6 +144,8 @@ class PendingRequestFlow(QObject):
                     continue
                 if str(item.get("request_id") or "") == self._external_request_id:
                     continue
+                if str(item.get("operation") or "") == "user.prompt":
+                    continue
                 entry = dict(item)
                 entry.setdefault("project_root", root)
                 pending.append(entry)
@@ -161,14 +164,19 @@ class PendingRequestFlow(QObject):
                 dialog.set_preview(preview["preview"])
             else:
                 message = tr("common.unknown_error")
+                error_code = ""
                 if isinstance(preview, dict):
+                    error_code = str(preview.get("error_code") or "")
                     errors = preview.get("errors")
                     if isinstance(errors, list) and errors:
                         message = "; ".join(str(item) for item in errors if item)
-                    elif preview.get("error_code"):
-                        message = str(preview["error_code"])
-                dialog.set_preview_error(message)
+                    elif error_code:
+                        message = error_code
+                dialog.set_preview_error(message, error_code=error_code)
         dialog.confirm_requested.connect(self._confirm)
+        dialog.configure_approvers_requested.connect(
+            self._configure_approvers
+        )
         dialog.rejected.connect(self._on_rejected)
         dialog.finished.connect(self._on_dialog_finished)
         self._dialog = dialog
@@ -178,6 +186,15 @@ class PendingRequestFlow(QObject):
         dialog.open()
 
     # ── actions ───────────────────────────────────────────────────────────
+    def _configure_approvers(self) -> None:
+        root = self._root
+        if self._dialog is None or not root:
+            return
+        # Keep the pending request undecided; pause polling until the approval
+        # configuration dialog closes so the request reopens with a fresh preview.
+        self.pause()
+        self.configure_approvers_requested.emit(root)
+
     def _confirm(self) -> None:
         dialog = self._dialog
         request = self._request

@@ -24,6 +24,7 @@ from ..components.upgrade.dialog import UpgradeDialog
 from ..i18n import tr
 from ..navigation import Navigator, PageKey
 from ..services.approval_config_service import ApprovalConfigService
+from ..services.desktop_request_service import DesktopRequestService
 from ..services.gates_service import GatesService
 from ..services.git_service import GitService
 from ..services.maintenance_service import MaintenanceService
@@ -64,12 +65,16 @@ class ProjectDetailPage(Page):
         approval_config_service: ApprovalConfigService | None = None,
         migration_service: MigrationService | None = None,
         gates_service: GatesService | None = None,
+        desktop_request_service: DesktopRequestService | None = None,
     ) -> None:
         super().__init__(navigator)
         self.setObjectName("page")
         self._service = workspace_service
         self._scope_service = scope_service or WorkspaceScopeService(workspace_service)
         self._onboarding_service = onboarding_service or OnboardingService()
+        self._desktop_request_service = (
+            desktop_request_service or DesktopRequestService()
+        )
         self._uninstall_service = uninstall_service or UninstallService()
         self._upgrade_service = upgrade_service or UpgradeService()
         self._maintenance_service = maintenance_service or MaintenanceService()
@@ -117,6 +122,12 @@ class ProjectDetailPage(Page):
         self._migration_controller = MigrationController(self, self._migration_service)
         self._migration_controller.migrated.connect(self._on_migration_applied)
         self._gates_controller = GatesController(self, self._gates_service, on_applied=self._on_gates_applied)
+        self._gates_controller.configure_approvers_requested.connect(
+            self._open_approval_config_for_root
+        )
+        self._approval_config_controller.closed.connect(
+            self._gates_controller.resume_approval
+        )
         self._events = ProjectEventHub(self, self._event_root)
         self._events.subscribe(self._on_project_events)
 
@@ -423,6 +434,7 @@ class ProjectDetailPage(Page):
             self._onboarding_service,
             terminal_session_factory=self._terminal_session_factory,
             projects=projects,
+            desktop_request_service=self._desktop_request_service,
         )
         wizard.finished.connect(lambda _result, w=wizard: self._on_wizard_finished(w))
         self._wizard = wizard
@@ -476,6 +488,8 @@ class ProjectDetailPage(Page):
             workspace_language=(
                 self._workspace.agent_language if self._workspace is not None else ""
             ),
+            desktop_request_service=self._desktop_request_service,
+            workspace_id=self._workspace.workspace_id if self._workspace is not None else "",
         )
         dialog.finished.connect(lambda _result, d=dialog: self._on_upgrade_finished(d))
         self._upgrade_dialog = dialog
@@ -513,6 +527,17 @@ class ProjectDetailPage(Page):
         self._approval_config_controller.open(
             self._project.path, self._project.name
         )
+
+    def _open_approval_config_for_root(self, project_root: str) -> None:
+        if not project_root:
+            return
+        name = (
+            self._project.name
+            if self._project is not None
+            and str(self._project.path) == str(project_root)
+            else ""
+        )
+        self._approval_config_controller.open(str(project_root), name)
 
     # ── git commit ────────────────────────────────────────────────────────
     def _open_git(self) -> None:

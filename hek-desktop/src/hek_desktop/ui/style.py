@@ -74,6 +74,118 @@ def build_app_qss() -> str:
         border: 1px solid {M3['outline_variant']};
         border-radius: 12px;
     }}
+    QFrame#workflowProfileCard {{
+        background: {M3['surface_container_lowest']};
+        border: 1px solid {M3['outline_variant']};
+        border-radius: 12px;
+    }}
+    QFrame#workflowProfileCard:hover {{
+        border: 1px solid {M3['primary']};
+    }}
+    QFrame#workflowProfileCard[selected="true"] {{
+        background: {M3['primary_container']};
+        border: 2px solid {M3['primary']};
+    }}
+    QFrame#workflowProfileCard QRadioButton {{
+        background: transparent;
+        spacing: 0px;
+        padding: 0px;
+    }}
+    QFrame#workflowProfileCard QRadioButton::indicator {{
+        width: 0px;
+        height: 0px;
+    }}
+    QLabel#stageStepNode {{
+        border-radius: 14px;
+        background: {M3['surface_container_high']};
+        color: {M3['on_surface_variant']};
+    }}
+    QLabel#stageStepNode[stepState="done"] {{
+        background: {M3['success_container']};
+        color: {M3['on_success_container']};
+    }}
+    QLabel#stageStepNode[stepState="blocked"] {{
+        background: {M3['error_container']};
+        color: {M3['on_error_container']};
+    }}
+    QLabel#stageStepNode[stepState="pending"] {{
+        background: {M3['surface_container']};
+        color: {M3['on_surface_variant']};
+    }}
+    QFrame#stageStepConnector {{
+        background: {M3['outline_variant']};
+        border: none;
+    }}
+    QFrame#stageStepConnector[stepState="done"] {{
+        background: {M3['success']};
+    }}
+    QLabel#agentDockIcon {{
+        background: {M3['primary_container']};
+        color: {M3['primary']};
+        border-radius: 15px;
+    }}
+    QPushButton#agentSendButton {{
+        padding: 0px;
+        border-radius: 18px;
+        min-width: 36px;
+        max-width: 36px;
+        min-height: 36px;
+        max-height: 36px;
+    }}
+    QPushButton#agentSendButton:disabled {{
+        background: {M3['surface_container_highest']};
+        color: {M3['on_surface_variant']};
+    }}
+    QScrollArea#agentFeedScroll, QWidget#agentFeed {{
+        background: transparent;
+        border: none;
+    }}
+    QFrame#agentMessageCard, QFrame#agentApprovalCard {{
+        background: {M3['surface_container_low']};
+        border: 1px solid {M3['outline_variant']};
+        border-radius: 12px;
+    }}
+    QLabel#agentMessageAvatar {{
+        background: {M3['surface_container_high']};
+        color: {M3['on_surface_variant']};
+        border-radius: 13px;
+    }}
+    QFrame#agentUserBubble {{
+        background: {M3['primary_container']};
+        border: none;
+        border-radius: 12px;
+    }}
+    QFrame#agentQuestionCard {{
+        background: {M3['warning_container']};
+        border: 1px solid {M3['warning']};
+        border-radius: 12px;
+    }}
+    QFrame#agentGateCard {{
+        border: none;
+        border-radius: 12px;
+    }}
+    QFrame#agentGateCard[tone="success"] {{
+        background: {M3['success_container']};
+    }}
+    QFrame#agentGateCard[tone="error"] {{
+        background: {M3['error_container']};
+    }}
+    QFrame#agentErrorCard {{
+        background: {M3['error_container']};
+        border: none;
+        border-radius: 12px;
+    }}
+    QFrame#agentActivityRow {{
+        background: transparent;
+        border: none;
+    }}
+    QLabel#agentStreamText {{
+        background: {M3['surface_container_lowest']};
+        color: {M3['on_surface']};
+        border: 1px solid {M3['outline_variant']};
+        border-radius: 8px;
+        padding: 6px 8px;
+    }}
     QFrame#workspaceRow {{
         background: {M3['surface_container_lowest']};
         border: 1px solid {M3['outline_variant']};
@@ -323,6 +435,16 @@ def build_app_qss() -> str:
     QListWidget#projectList::item {{ padding: 0px; margin: 0px; }}
     QListWidget#lifecycleMemberList::item {{ padding: 4px 8px; border-radius: 6px; }}
     QListWidget#lifecycleMemberList::item:hover {{ background: {M3['surface_container_high']}; }}
+    QListWidget#lifecycleChangeList::item {{
+        padding: 6px 8px;
+        border-radius: 8px;
+        color: {M3['on_surface']};
+    }}
+    QListWidget#lifecycleChangeList::item:hover {{ background: {M3['surface_container_high']}; }}
+    QListWidget#lifecycleChangeList::item:selected {{
+        background: {M3['secondary_container']};
+        color: {M3['on_secondary_container']};
+    }}
     QListWidget#workspaceMemberList::item {{
         padding: 6px 8px;
         border-radius: 8px;
@@ -411,6 +533,27 @@ def _dynamic_qss() -> str:
             f'QLabel#statusTag[statusTagTone="{tag_tone}"] {{ color: {tag_color};'
             f" border-color: {tag_color}; }}"
         )
+    rules.append(
+        "QPushButton#projectsUpgradeHintButton { background: transparent;"
+        f" color: {M3['on_surface_variant']}; border: 1px solid {M3['outline_variant']};"
+        " border-radius: 10px; padding: 2px 8px; }"
+    )
+    for tag_tone, tag_color in (
+        ("success", M3["success"]),
+        ("warning", M3["warning"]),
+        ("danger", M3["error"]),
+        ("info", M3["primary"]),
+    ):
+        rules.append(
+            f'QPushButton#projectsUpgradeHintButton[upgradeHintTone="{tag_tone}"]'
+            f" {{ color: {tag_color}; border-color: {tag_color}; }}"
+        )
+    rules.append(
+        f"QPushButton#projectsUpgradeHintButton:hover {{ background: {M3['surface_container_high']}; }}"
+    )
+    rules.append(
+        "QPushButton#projectsUpgradeHintButton:disabled { background: transparent; }"
+    )
     rules.append(
         f"QLabel#envTag {{ background: {M3['surface_container_high']};"
         f" color: {M3['on_surface']}; border-radius: 10px; padding: 2px 8px; }}"

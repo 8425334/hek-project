@@ -15,11 +15,26 @@ from pathlib import Path
 from typing import Any
 
 from ...adapters.openspec import OpenSpecAdapter
+from ...kernel.apply import bind_plan
+from ...kernel.backup import restore_backup
+from ...kernel.operation import Action, Plan
+from ...kernel.plan_store import apply_stored_plan, delete_plan, load_plan_record, save_plan
+from ...kernel.versioning import utc_now
 from ..approval.center import verify_approval
 from ..events import emit_event
 from ..gates import service as gate_service
-from ..gates.runner import VALID_STAGES, VALID_TIERS
+from ..gates.runner import TIER_RANK, VALID_STAGES, VALID_TIERS
 from ..governance import change_skip_specs
+from ..workflow.profiles import (
+    PROFILE_IDS,
+    profile_rank,
+    profile_rules,
+    normalize_profile,
+    next_action_for_profile,
+    resolve_workflow,
+    workflow_view,
+)
+from ..workflow.reflection import reflection_digest, validate_reflection
 from .checks import PHASES, check_phase
 from .workspace import resolve_workspace_context, sync_workspace_binding
 
@@ -155,6 +170,46 @@ def _approval_summary(root: Path, change_id: str, role: str | None) -> dict[str,
     }
 
 
+def _reflection_summary(
+    root: Path, change_id: str, stage: str, *, required: bool
+) -> dict[str, Any]:
+    if not required:
+        return {
+            "required": False,
+            "ok": True,
+            "status": "not_required",
+            "path": None,
+            "diagnostics": [],
+        }
+    result = validate_reflection(root, change_id, stage)
+    return {
+        "required": True,
+        "ok": bool(result.get("ok")),
+        "status": result.get("status"),
+        "path": result.get("path"),
+        "expected_digest": result.get("expected_digest"),
+        "diagnostics": list(result.get("diagnostics") or []),
+    }
+
+
+def _workflow_summary(
+    root: Path, change_id: str, change: Path
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, list[dict[str, Any]]]]:
+    resolved = resolve_workflow(change)
+    workflow = workflow_view(resolved)
+    rules = resolved.get("rules") if isinstance(resolved.get("rules"), dict) else {}
+    reflection_stages = set(rules.get("reflection_stages") or ()) if resolved.get("valid") else set()
+    reflections = {
+        "design": _reflection_summary(
+            root, change_id, "design", required="design" in reflection_stages
+        ),
+        "review": _reflection_summary(
+            root, change_id, "review", required="review" in reflection_stages
+        ),
+    }
+    return workflow, reflections, resolved
+
+
 def _governance_summary(root: Path, change_id: str, change: Path) -> dict[str, Any] | None:
     if not (change / "governance.json").is_file():
         return None
@@ -191,6 +246,7 @@ def describe_change(root: Path | str, change_id: str, *, include_phases: bool = 
         "governance": (change / "governance.json").is_file(),
     }
     role = _workspace_role(change)
+    workflow, reflections, resolved = _workflow_summary(root, change_id, change)
     phases: list[dict[str, Any]] = []
     next_phase: str | None = None
     if include_phases:
@@ -205,6 +261,12 @@ def describe_change(root: Path | str, change_id: str, *, include_phases: bool = 
             )
             if next_phase is None and not result.get("ok"):
                 next_phase = phase
+    profile = str(workflow.get("profile") or "legacy")
+    next_action = (
+        next_action_for_profile(profile, next_phase)
+        if resolved.get("valid")
+        else "Fix the invalid workflow profile in governance.json"
+    )
     return {
         "change_id": change_id,
         "exists": True,
@@ -214,8 +276,11 @@ def describe_change(root: Path | str, change_id: str, *, include_phases: bool = 
         "tasks": _task_progress(change),
         "governance": _governance_summary(root, change_id, change),
         "approval": _approval_summary(root, change_id, role),
+        "workflow": workflow,
+        "reflections": reflections,
         "phases": phases,
         "next_phase": next_phase,
+        "next_action": next_action,
         "ok": next_phase is None if include_phases else True,
     }
 
@@ -725,6 +790,28 @@ def _describe_requirement(context: dict[str, Any], requirement_id: str) -> dict[
         project_summaries.append(summary)
     coordinator = next((item for item in project_summaries if item["is_primary"]), None)
     members = [item for item in project_summaries if not item["is_primary"]]
+    primary_desc = next(
+        (
+            desc
+            for entry, desc in described
+            if desc is not None and entry.get("is_primary")
+        ),
+        next((desc for _entry, desc in described if desc is not None), None),
+    )
+    workflow = (
+        dict(primary_desc.get("workflow"))
+        if isinstance(primary_desc, dict) and isinstance(primary_desc.get("workflow"), dict)
+        else workflow_view(resolve_workflow(Path(context["primary_path"]) / "openspec" / "changes" / requirement_id))
+    )
+    reflections = (
+        dict(primary_desc.get("reflections"))
+        if isinstance(primary_desc, dict) and isinstance(primary_desc.get("reflections"), dict)
+        else {
+            "design": {"required": False, "ok": True, "status": "not_required", "path": None, "diagnostics": []},
+            "review": {"required": False, "ok": True, "status": "not_required", "path": None, "diagnostics": []},
+        }
+    )
+    profile = str(workflow.get("profile") or "legacy")
     return {
         "requirement_id": requirement_id,
         "primary_unit_id": context["primary_unit_id"],
@@ -733,8 +820,11 @@ def _describe_requirement(context: dict[str, Any], requirement_id: str) -> dict[
         "members": members,
         "projects": project_summaries,
         "tasks": total_tasks,
+        "workflow": workflow,
+        "reflections": reflections,
         "phases": phases,
         "next_phase": next_phase,
+        "next_action": next_action_for_profile(profile, next_phase),
         "governance_ok": governance_ok,
         "approval_ok": approval_ok,
         "ok": next_phase is None,
@@ -773,6 +863,8 @@ def _local_requirement_summary(
                 ],
             }
         )
+    workflow = change.get("workflow") if isinstance(change.get("workflow"), dict) else workflow_view(resolve_workflow(project_root / "openspec" / "changes" / change_id))
+    reflections = change.get("reflections") if isinstance(change.get("reflections"), dict) else {}
     summary = {
         "unit_id": unit_id,
         "project_name": project_root.name,
@@ -785,6 +877,8 @@ def _local_requirement_summary(
         "next_phase": change.get("next_phase"),
         "approval": approval,
         "governance": governance,
+        "workflow": workflow,
+        "reflections": reflections,
     }
     return {
         "requirement_id": change_id,
@@ -794,8 +888,11 @@ def _local_requirement_summary(
         "members": [],
         "projects": [summary],
         "tasks": tasks,
+        "workflow": workflow,
+        "reflections": reflections,
         "phases": phases,
         "next_phase": change.get("next_phase"),
+        "next_action": next_action_for_profile(str(workflow.get("profile") or "legacy"), change.get("next_phase")),
         "governance_ok": True if governance is None else bool(governance.get("ok")),
         "approval_ok": True if approval is None else bool(approval.get("ok")),
         "ok": change.get("next_phase") is None,
@@ -964,6 +1061,30 @@ def _derive_member_change_id(requirement_id: str, unit_id: str, used: set[str]) 
     return candidate
 
 
+def _workflow_pin(profile: str) -> dict[str, Any]:
+    now = utc_now()
+    return {
+        "profile": profile,
+        "selected_at": now,
+        "selected_by": "desktop-gui",
+        "history": [
+            {"from": None, "to": profile, "at": now, "actor": "desktop-gui"}
+        ],
+    }
+
+
+def validate_requirement_draft(
+    project_root: Path | str,
+    draft: dict[str, Any] | object,
+    *,
+    workspace_id: str | None = None,
+) -> dict[str, Any]:
+    """Validate and preview a pre-creation requirement draft without writing."""
+    from .draft import validate_requirement_draft as _validate
+
+    return _validate(project_root, draft, workspace_id=workspace_id)
+
+
 def create_requirement(
     project_root: Path | str,
     change_id: str,
@@ -971,13 +1092,35 @@ def create_requirement(
     *,
     schema: str = "harness-engineering",
     description: str | None = None,
+    goal: str | None = None,
     workspace_id: str | None = None,
+    profile: str | None = None,
 ) -> dict[str, Any]:
     """Create one multi-repo requirement: coordinator + member changes + governance."""
     try:
         rid = validate_change_id(change_id)
     except LifecycleError as exc:
         return _command_error("lifecycle.change-id-invalid", str(exc))
+    selected_profile: str | None = None
+    if profile is not None and str(profile).strip():
+        selected_profile = normalize_profile(profile)
+        if selected_profile is None:
+            return _command_error(
+                "workflow.profile-invalid",
+                f"unknown workflow profile: {profile!r} (expected one of {', '.join(PROFILE_IDS)})",
+            )
+    nonempty_members = [str(item) for item in (member_paths or []) if str(item or "").strip()]
+    if selected_profile == "simple" and nonempty_members:
+        return _command_error(
+            "workflow.simple-multi-repo-unsupported",
+            "the simple workflow profile supports single-project requirements only",
+        )
+    effective_schema = (
+        str(profile_rules(selected_profile)["schema"])
+        if selected_profile is not None
+        else schema
+    )
+    pin = _workflow_pin(selected_profile) if selected_profile is not None else None
     requested_paths = [Path(project_root).resolve()]
     for raw in member_paths or []:
         if not raw:
@@ -991,9 +1134,25 @@ def create_requirement(
         if path not in participants:
             participants.append(path)
     if len(participants) == 1:
-        result = create_change(project_root, rid, schema=schema, description=description)
+        result = create_change(
+            project_root,
+            rid,
+            schema=effective_schema,
+            description=description,
+            goal=goal,
+        )
         if result.get("status") != "ok":
             return result
+        if pin is not None:
+            target = Path(project_root) / "openspec" / "changes" / rid
+            try:
+                _write_governance(
+                    target,
+                    {"schema_version": 2, "change_id": rid, "workflow": pin},
+                )
+            except OSError as exc:
+                shutil.rmtree(target, ignore_errors=True)
+                return _command_error("requirement.create-failed", f"cannot write governance.json: {exc}")
         overview_data = requirement_overview(project_root, workspace_id=workspace_id)
         requirement = next(
             (
@@ -1068,8 +1227,9 @@ def create_requirement(
         coord_result = create_change(
             primary_path,
             rid,
-            schema=schema,
+            schema=effective_schema,
             description=description,
+            goal=goal,
             skip_specs=True,
         )
         if coord_result.get("status") != "ok":
@@ -1082,7 +1242,7 @@ def create_requirement(
         created.append(coord_dir)
         for plan in member_plans:
             result = create_change(
-                plan["path"], plan["change_id"], schema=schema, description=description
+                plan["path"], plan["change_id"], schema=effective_schema, description=description
             )
             if result.get("status") != "ok":
                 for path in reversed(created):
@@ -1135,6 +1295,8 @@ def create_requirement(
                 "integration": {"status": "pending", "members": integration_members},
             },
         }
+        if pin is not None:
+            coordinator_governance["workflow"] = pin
         _write_governance(coord_dir, coordinator_governance)
         for plan in member_plans:
             unit_id = plan["unit_id"]
@@ -1160,6 +1322,8 @@ def create_requirement(
                     ],
                 },
             }
+            if pin is not None:
+                member_governance["workflow"] = dict(pin)
             _write_governance(
                 plan["path"] / "openspec" / "changes" / member_id, member_governance
             )
@@ -1323,6 +1487,8 @@ def check_requirement_phase(
         result = check_phase_for_change(root, requirement_id, phase_name, tier=tier)
         entry_ok = bool(result.get("ok"))
         diagnostics = list(result.get("diagnostics") or [])
+        workflow = result.get("workflow") if isinstance(result.get("workflow"), dict) else workflow_view(resolve_workflow(root / "openspec" / "changes" / requirement_id))
+        profile = str(workflow.get("profile") or "legacy")
         return {
             "status": "ok" if entry_ok else "blocked",
             "exit_code": 0 if entry_ok else 2,
@@ -1330,6 +1496,9 @@ def check_requirement_phase(
             "requirement_id": requirement_id,
             "change_id": requirement_id,
             "phase": phase_name,
+            "profile": profile,
+            "workflow": workflow,
+            "next_action": next_action_for_profile(profile, phase_name if not entry_ok else None),
             "results": [
                 {
                     "unit_id": unit_id,
@@ -1350,6 +1519,8 @@ def check_requirement_phase(
     results: list[dict[str, Any]] = []
     diagnostics: list[dict[str, Any]] = []
     ok = True
+    workflow: dict[str, Any] | None = None
+    profile = "legacy"
     for entry in entries:
         if entry["status"] == "archived":
             continue
@@ -1377,6 +1548,9 @@ def check_requirement_phase(
         )
         entry_ok = bool(result.get("ok"))
         ok = ok and entry_ok
+        if workflow is None and isinstance(result.get("workflow"), dict):
+            workflow = dict(result["workflow"])
+            profile = str(result.get("profile") or workflow.get("profile") or "legacy")
         entry_diags = list(result.get("diagnostics") or [])
         for diag in entry_diags:
             if isinstance(diag, dict):
@@ -1393,6 +1567,16 @@ def check_requirement_phase(
                 "diagnostics": entry_diags,
             }
         )
+    workflow_summary = workflow or {
+        "profile": profile,
+        "active_phases": [],
+        "min_gate_tier": None,
+        "reflection_stages": [],
+        "approval_required": False,
+        "legacy": False,
+        "valid": True,
+        "diagnostics": [],
+    }
     return {
         "status": "ok" if ok else "blocked",
         "exit_code": 0 if ok else 2,
@@ -1400,6 +1584,9 @@ def check_requirement_phase(
         "requirement_id": requirement_id,
         "change_id": requirement_id,
         "phase": phase_name,
+        "profile": profile,
+        "workflow": workflow_summary,
+        "next_action": next_action_for_profile(profile, phase_name if not ok else None),
         "results": results,
         "diagnostics": diagnostics,
         "errors": [
@@ -1410,17 +1597,51 @@ def check_requirement_phase(
     }
 
 
+def _default_gate_tier_for_entries(
+    *, local_root: Path | None, local_change_id: str | None, entries: list[dict[str, Any]]
+) -> str:
+    candidates: list[tuple[Path, str]] = []
+    if local_root is not None and local_change_id:
+        candidates.append((local_root, local_change_id))
+    else:
+        for entry in entries:
+            if entry.get("status") == "active" and entry.get("project_path"):
+                candidates.append((Path(entry["project_path"]), str(entry["change_id"])))
+    for root_path, change_id in candidates:
+        change_path = root_path / "openspec" / "changes" / change_id
+        if not change_path.is_dir():
+            continue
+        resolved = resolve_workflow(change_path)
+        if resolved.get("valid") and isinstance(resolved.get("rules"), dict):
+            min_tier = resolved["rules"].get("gate_min_tier")
+            if isinstance(min_tier, str) and min_tier in VALID_TIERS:
+                return min_tier
+    return "normal"
+
+
 def run_requirement_gates(
     project_root: Path | str,
     requirement_id: str,
     *,
     stage: str = "review",
-    tier: str = "normal",
+    tier: str | None = None,
     workspace_id: str | None = None,
 ) -> dict[str, Any]:
     error, context, entries = _resolve_requirement(project_root, requirement_id, workspace_id)
     if error is not None:
         return error
+    if tier is None:
+        local_root = Path(context["root"]) if context and context.get("mode") == "local" else None
+        tier = _default_gate_tier_for_entries(
+            local_root=local_root,
+            local_change_id=requirement_id if local_root is not None else None,
+            entries=entries,
+        )
+    if tier not in VALID_TIERS:
+        return _command_error(
+            "configuration.invalid",
+            f"invalid gate tier: {tier} (expected one of {', '.join(VALID_TIERS)})",
+        )
     if context is not None and context.get("mode") == "local":
         root = Path(context["root"])
         unit_id, _ws = _local_project_identity(root)
@@ -1669,9 +1890,400 @@ def archive_requirement(
         "results": results,
     }
 
+_UPGRADE_TRANSITIONS: dict[tuple[str, str], list[str]] = {
+    ("simple", "standard"): [
+        "openspec.design-specs",
+        "gates.review-sync",
+        "reflection.design-review",
+    ],
+    ("standard", "strict"): ["approval.design"],
+}
+
+
+def _upgrade_openspec_yaml(raw: str, schema: str, *, drop_skip_specs: bool) -> str:
+    lines = raw.splitlines()
+    output: list[str] = []
+    schema_found = False
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("schema:"):
+            output.append(f"schema: {schema}")
+            schema_found = True
+        elif drop_skip_specs and stripped.startswith("skip_specs:"):
+            continue
+        else:
+            output.append(line)
+    if not schema_found:
+        output.insert(0, f"schema: {schema}")
+    return "\n".join(output).rstrip("\n") + "\n"
+
+
+def _digest_text(text: str) -> str:
+    import hashlib
+
+    return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _blocked_plan_response(code: str, message: str, *, diagnostics: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    return {
+        "status": "blocked",
+        "exit_code": 2,
+        "blocked": True,
+        "error_code": code,
+        "errors": [message],
+        "diagnostics": list(diagnostics or [_diag(code, message)]),
+    }
+
+
+def plan_workflow_upgrade(
+    project_root: Path | str,
+    requirement_id: str,
+    target_profile: str,
+    *,
+    workspace_id: str | None = None,
+) -> dict[str, Any]:
+    """Build a snapshot-bound plan for a one-way workflow profile upgrade."""
+    try:
+        rid = validate_change_id(requirement_id)
+    except LifecycleError as exc:
+        return _bad_command("lifecycle.change-id-invalid", str(exc))
+    target = normalize_profile(target_profile)
+    if target is None:
+        return _blocked_plan_response(
+            "workflow.profile-invalid",
+            f"unknown target workflow profile: {target_profile!r} (expected one of {', '.join(PROFILE_IDS)})",
+        )
+    error, context, entries = _resolve_requirement(project_root, rid, workspace_id)
+    if error is not None:
+        return error
+    changes: list[tuple[Path, str]] = []
+    if context is not None and context.get("mode") == "local":
+        changes.append((Path(context["root"]), rid))
+    else:
+        for entry in entries:
+            if entry["status"] == "archived":
+                continue
+            if entry["status"] != "active":
+                return _blocked_plan_response(
+                    "spec.missing",
+                    f"{entry['unit_id']}: change {entry['change_id']} is not available",
+                )
+            changes.append((Path(entry["project_path"]), str(entry["change_id"])))
+    if not changes:
+        return _blocked_plan_response("spec.missing", f"requirement not found: {rid}")
+    now = utc_now()
+    subplans: list[dict[str, Any]] = []
+    from_profiles: set[str] = set()
+    added: list[str] = []
+    for project_path, change_id in changes:
+        project_root_path = project_path.resolve()
+        change_path = project_root_path / "openspec" / "changes" / change_id
+        resolved = resolve_workflow(change_path)
+        if not resolved.get("valid"):
+            return _blocked_plan_response(
+                "workflow.profile-invalid",
+                f"{change_id}: invalid workflow profile",
+                diagnostics=list(resolved.get("diagnostics") or []),
+            )
+        current = str(resolved.get("profile") or "legacy")
+        if current == "legacy":
+            return _blocked_plan_response(
+                "workflow.upgrade-legacy-unsupported",
+                f"{change_id}: legacy changes without a pinned workflow profile cannot be upgraded",
+            )
+        key = (current, target)
+        if key not in _UPGRADE_TRANSITIONS:
+            return _blocked_plan_response(
+                "workflow.upgrade-invalid-transition",
+                f"{change_id}: workflow profile upgrade {current} -> {target} is not allowed",
+            )
+        governance_path = change_path / "governance.json"
+        try:
+            governance = json.loads(governance_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            return _blocked_plan_response("workflow.profile-invalid", f"{change_id}: cannot read governance.json: {exc}")
+        workflow = governance.get("workflow") if isinstance(governance, dict) else None
+        if not isinstance(workflow, dict):
+            return _blocked_plan_response("workflow.profile-invalid", f"{change_id}: governance.json workflow is missing")
+        updated_workflow = dict(workflow)
+        updated_workflow["profile"] = target
+        history = updated_workflow.get("history")
+        history_list = list(history) if isinstance(history, list) else []
+        history_list.append({"from": current, "to": target, "at": now, "actor": "desktop-gui"})
+        updated_workflow["history"] = history_list
+        from ...contracts import validate
+        wf_errors = validate("workflow.v1", updated_workflow)
+        if wf_errors:
+            return _blocked_plan_response("workflow.profile-invalid", f"{change_id}: invalid workflow after upgrade: " + "; ".join(wf_errors))
+        updated_governance = dict(governance)
+        updated_governance["workflow"] = updated_workflow
+        gov_content = json.dumps(updated_governance, ensure_ascii=False, indent=2) + "\n"
+        actions = [
+            Action(
+                kind="sync",
+                target=f"openspec/changes/{change_id}/governance.json",
+                reason=f"upgrade workflow profile {current} -> {target}",
+                content=gov_content,
+                content_digest=_digest_text(gov_content),
+            )
+        ]
+        if current == "simple" and target == "standard":
+            config_path = change_path / ".openspec.yaml"
+            try:
+                raw = config_path.read_text(encoding="utf-8") if config_path.is_file() else ""
+            except OSError as exc:
+                return _blocked_plan_response("workflow.upgrade-failed", f"{change_id}: cannot read .openspec.yaml: {exc}")
+            upgraded = _upgrade_openspec_yaml(raw, "harness-engineering", drop_skip_specs=True)
+            actions.append(
+                Action(
+                    kind="sync" if config_path.is_file() else "create",
+                    target=f"openspec/changes/{change_id}/.openspec.yaml",
+                    reason="switch harness-quick change to harness-engineering",
+                    content=upgraded,
+                    content_digest=_digest_text(upgraded),
+                )
+            )
+        subplan = Plan(project_root=str(project_root_path), status="preview", actions=actions)
+        subplan.plan_id = bind_plan(subplan, project_root_path)
+        save_plan(
+            project_root_path,
+            subplan,
+            operation="workflow.upgrade",
+            extra={
+                "requirement_id": rid,
+                "change_id": change_id,
+                "from_profile": current,
+                "target_profile": target,
+            },
+        )
+        subplans.append(
+            {
+                "root": str(project_root_path),
+                "plan_id": subplan.plan_id,
+                "change_id": change_id,
+                "from_profile": current,
+            }
+        )
+        from_profiles.add(current)
+        for item in _UPGRADE_TRANSITIONS[key]:
+            if item not in added:
+                added.append(item)
+    outer_root = Path(changes[0][0]).resolve()
+    outer = Plan(project_root=str(outer_root), status="preview", actions=[])
+    outer.plan_id = bind_plan(outer, outer_root, targets={})
+    save_plan(
+        outer_root,
+        outer,
+        operation="workflow.upgrade",
+        extra={
+            "requirement_id": rid,
+            "workspace_id": workspace_id,
+            "target_profile": target,
+            "from_profiles": sorted(from_profiles),
+            "added_requirements": added,
+            "subplans": subplans,
+        },
+    )
+    return {
+        "status": "preview",
+        "exit_code": 0,
+        "blocked": False,
+        "plan_id": outer.plan_id,
+        "requirement_id": rid,
+        "from_profile": next(iter(from_profiles)) if len(from_profiles) == 1 else None,
+        "from_profiles": sorted(from_profiles),
+        "target_profile": target,
+        "added_requirements": added,
+        "plan": outer.to_dict(),
+        "subplans": [
+            {"change_id": item["change_id"], "root": item["root"], "from_profile": item["from_profile"]}
+            for item in subplans
+        ],
+        "warnings": [],
+        "errors": [],
+    }
+
+
+def apply_workflow_upgrade(project_root: Path | str, plan_id: str) -> dict[str, Any]:
+    """Apply a stored workflow upgrade plan with cross-repository rollback."""
+    root = Path(project_root).resolve()
+    record = load_plan_record(root, plan_id)
+    if not isinstance(record, dict) or record.get("operation") != "workflow.upgrade":
+        return _bad_command("operation.not-found", f"workflow upgrade plan not found: {plan_id}")
+    extra = record.get("extra") if isinstance(record.get("extra"), dict) else {}
+    subplans = extra.get("subplans") if isinstance(extra.get("subplans"), list) else []
+    if not subplans:
+        return _bad_command("workflow.upgrade-invalid", "workflow upgrade plan has no subplans")
+    applied: list[tuple[Path, str | None, str]] = []
+    results: list[dict[str, Any]] = []
+    for sub in subplans:
+        if not isinstance(sub, dict):
+            continue
+        sub_root = Path(str(sub.get("root") or "")).resolve()
+        sub_id = str(sub.get("plan_id") or "")
+        outcome = apply_stored_plan(sub_root, sub_id, operation="workflow.upgrade")
+        if outcome.get("status") != "ok":
+            rolled_back_roots: list[str] = []
+            for prev_root, backup_id, _change_id in reversed(applied):
+                if not backup_id:
+                    continue
+                try:
+                    restored = restore_backup(prev_root, backup_id)
+                    if isinstance(restored, dict) and restored.get("status") in (None, "ok", "restored"):
+                        rolled_back_roots.append(str(prev_root))
+                except Exception:  # noqa: BLE001 - best-effort rollback
+                    continue
+            delete_plan(root, plan_id)
+            return {
+                **outcome,
+                "status": outcome.get("status") or "error",
+                "plan_id": plan_id,
+                "rolled_back": bool(rolled_back_roots),
+                "rolled_back_roots": rolled_back_roots,
+                "results": results,
+            }
+        applied.append((sub_root, outcome.get("backup_id"), str(sub.get("change_id") or "")))
+        results.append(
+            {
+                "root": str(sub_root),
+                "change_id": sub.get("change_id"),
+                "status": outcome.get("status"),
+                "plan_id": outcome.get("plan_id"),
+                "backup_id": outcome.get("backup_id"),
+            }
+        )
+    delete_plan(root, plan_id)
+    emit_event(
+        root=root,
+        event_type="lifecycle.updated",
+        data={
+            "action": "workflow-upgraded",
+            "requirement_id": extra.get("requirement_id"),
+            "change_id": extra.get("requirement_id"),
+            "target_profile": extra.get("target_profile"),
+        },
+    )
+    for prev_root, _backup_id, change_id in applied[1:]:
+        try:
+            emit_event(
+                root=prev_root,
+                event_type="lifecycle.updated",
+                data={
+                    "action": "workflow-upgraded",
+                    "requirement_id": extra.get("requirement_id"),
+                    "change_id": change_id,
+                    "target_profile": extra.get("target_profile"),
+                },
+            )
+        except Exception:  # noqa: BLE001 - event is best-effort
+            pass
+    return {
+        "status": "ok",
+        "exit_code": 0,
+        "plan_id": plan_id,
+        "requirement_id": extra.get("requirement_id"),
+        "target_profile": extra.get("target_profile"),
+        "from_profile": extra.get("from_profile"),
+        "added_requirements": extra.get("added_requirements") or [],
+        "results": results,
+    }
+
+
+def _bad_command(code: str, message: str) -> dict[str, Any]:
+    return {
+        "status": "blocked",
+        "exit_code": 2,
+        "error_code": code,
+        "errors": [message],
+        "diagnostics": [_diag(code, message)],
+    }
+
+
+def workflow_profile_info(
+    project_root: Path | str,
+    *,
+    change_id: str | None = None,
+    workspace_id: str | None = None,
+) -> dict[str, Any]:
+    """Return resolved workflow profile rules for a change or the profile catalog."""
+    root = Path(project_root).resolve()
+    if not change_id:
+        profiles = []
+        for profile_id in PROFILE_IDS:
+            rules = profile_rules(profile_id)
+            profiles.append(
+                {
+                    "profile": profile_id,
+                    "schema": rules["schema"],
+                    "active_phases": list(rules["active_phases"]),
+                    "requires_design_specs": rules["requires_design_specs"],
+                    "approval_required": rules["approval_required"],
+                    "gate_stages": list(rules["gate_stages"]),
+                    "gate_min_tier": rules["gate_min_tier"],
+                    "reflection_stages": list(rules["reflection_stages"]),
+                }
+            )
+        return {
+            "status": "ok",
+            "exit_code": 0,
+            "project_root": str(root),
+            "profiles": profiles,
+            "reflection_contract": "reflection.v1",
+            "reflection_files": {
+                "design": "openspec/changes/<id>/requirement-reflection.json",
+                "review": "openspec/changes/<id>/review-reflection.json",
+            },
+        }
+    try:
+        rid = validate_change_id(change_id)
+    except LifecycleError as exc:
+        return _bad_command("lifecycle.change-id-invalid", str(exc))
+    change_path = root / "openspec" / "changes" / rid
+    if not change_path.is_dir():
+        # Try workspace primary context when requirement lives in another member repo.
+        error, context, entries = _resolve_requirement(root, rid, workspace_id)
+        if error is None and context and context.get("mode") == "multi" and entries:
+            primary = next((entry for entry in entries if entry.get("is_primary")), entries[0])
+            change_path = Path(primary["project_path"]) / "openspec" / "changes" / primary["change_id"]
+        if not change_path.is_dir():
+            return _bad_command("spec.missing", f"change not found: {rid}")
+    resolved = resolve_workflow(change_path)
+    workflow = workflow_view(resolved)
+    rules = resolved.get("rules") if isinstance(resolved.get("rules"), dict) else {}
+    reflections = {
+        stage: _reflection_summary(
+            change_path.parents[2],
+            change_path.name,
+            stage,
+            required=bool(resolved.get("valid") and stage in (rules.get("reflection_stages") or ())),
+        )
+        for stage in ("design", "review")
+    }
+    ok = bool(resolved.get("valid"))
+    return {
+        "status": "ok" if ok else "blocked",
+        "exit_code": 0 if ok else 2,
+        "project_root": str(root),
+        "change_id": change_path.name,
+        "profile": workflow.get("profile"),
+        "workflow": workflow,
+        "reflection_contract": "reflection.v1",
+        "reflections": reflections,
+        "reflection_paths": {
+            stage: f"openspec/changes/{change_path.name}/{name}"
+            for stage, name in (("design", "requirement-reflection.json"), ("review", "review-reflection.json"))
+        },
+        "diagnostics": list(resolved.get("diagnostics") or []),
+        "next_action": next_action_for_profile(str(workflow.get("profile") or "legacy"), None)
+        if not ok
+        else "Query hek_lifecycle_check_phase / hek_requirement_check_phase for phase-specific exit criteria",
+    }
+
+
 __all__ = [
     "LifecycleError",
     "PHASES",
+    "apply_workflow_upgrade",
     "archive_change",
     "archive_requirement",
     "change_dir",
@@ -1681,10 +2293,12 @@ __all__ = [
     "create_requirement",
     "describe_change",
     "overview",
+    "plan_workflow_upgrade",
     "requirement_overview",
     "run_gates",
     "run_requirement_gates",
     "validate_change",
     "validate_change_id",
     "validate_requirement",
+    "workflow_profile_info",
 ]

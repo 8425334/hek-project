@@ -33,10 +33,35 @@ INSTRUCTIONS = (
     "(status/data/errors/error_code/exit_code). Use hek_project_inspect and "
     "hek_onboarding_check to read project state, drive installation progress through "
     "hek_onboarding_state_begin/state_set (finish at `ready` only after hek_project_check passes), "
-    "read the Core-hosted engineering Skill via hek_skill_read or resource hek://skill/engineering, "
+    "read the Core-hosted engineering Skill via hek_skill_read or resource hek://skill/engineering (never read project-local .hek/kit/** files; those manifest entries are logical Core-hosted assets, not project files), "
     "preview plans before applying them, and use hek_lifecycle_* / hek_workspace_board for "
-    "requirement lifecycle state. HEK initialization/apply and approvals remain Desktop GUI only."
+    "requirement lifecycle state. Query the pinned workflow profile and reflection requirements "
+    "with hek_workflow_profile before deciding the next OpenSpec action (never choose or edit the "
+    "profile yourself; profile selection/upgrades are Desktop-GUI only). Agent configuration drift "
+    "is discovered automatically by this MCP server and reported to HEK Desktop for confirmation: "
+    "never directly edit HEK-managed agent configuration files (.mcp.json, .cursor/mcp.json, "
+    ".gemini/settings.json, opencode.json, .codex/config.toml, .claude/settings.json, managed "
+    "root entry content, managed OpenSpec Skill/schema files); inspect status with hek_agent_status "
+    "and wait for the user to confirm normalization in Desktop. Before a requirement exists, "
+    "never create the requirement or run openspec new change yourself: discuss and clarify intent, then "
+    "in a Desktop-launched terminal session call hek_requirement_propose to submit a structured "
+    "requirement draft for user confirmation in the Desktop creation page (manual CLI sessions return "
+    "desktop.channel-unavailable). In a Desktop-launched terminal session use hek_ask_user for "
+    "structured confirm/single/multi user choices when the Desktop channel is available, and end "
+    "every turn by calling hek_agent_reply with the complete final answer you show the user so the "
+    "Desktop conversation list and completion state stay in sync; manual CLI sessions must fall "
+    "back instead of waiting. HEK initialization/apply, requirement creation, agent normalization "
+    "apply and approvals remain Desktop GUI only."
 )
+
+
+def _maybe_orchestrate(kind: str, tool_name: str | None = None, arguments: dict[str, Any] | None = None) -> None:
+    try:
+        from ..engine.agent_management import orchestrator
+
+        orchestrator.maybe_after_event(kind, tool_name, arguments)
+    except Exception:  # noqa: BLE001 - orchestration must never break MCP responses
+        pass
 
 
 def _require_params(params: object) -> dict[str, Any]:
@@ -77,6 +102,7 @@ def handle_mcp_message(message: Any) -> dict[str, Any] | None:
                 "serverInfo": {"name": SERVER_NAME, "version": KIT_VERSION},
                 "instructions": INSTRUCTIONS,
             }
+            _maybe_orchestrate("initialize")
         elif method == "ping":
             result = {}
         elif method == "tools/list":
@@ -94,6 +120,7 @@ def handle_mcp_message(message: Any) -> dict[str, Any] | None:
                 envelope = call_tool(name, arguments)
             except UnknownTool:
                 raise RpcError(INVALID_PARAMS, f"Unknown tool: {name}") from None
+            _maybe_orchestrate("tools/call", name, arguments)
             status = str(envelope.get("status") or "")
             is_error = status in (
                 "error",

@@ -44,14 +44,8 @@ from ..onboarding.service import (
     sha256_bytes,
     shipped_kit_assets,
 )
+from ..agent_management.service import analyze_agents, render_root_entry
 from ..onboarding.legacy_refs import migrate_references
-from ..onboarding.platform_skills import (
-    legacy_engineering_skill_dirs,
-    openspec_schema_files,
-    platform_skill_files,
-)
-from ..onboarding.agent_hooks import desired_claude_hook_settings
-from ..onboarding.agent_mcp import desired_agent_mcp_settings
 from .fitness import build_gates_config_from_legacy, scan_legacy_fitness
 
 VERSION_REL = ".hek/VERSION"
@@ -323,90 +317,100 @@ def build_migration_plan(root: Path, *, primary: bool = True, agent: str | None 
             previous_onboarding = {}
     effective_agent = agent or previous_onboarding.get("agent")
     template_values = {"project_name": root.name}
+    migration_marker = f"<!-- {OFFSET_MARKER} -->"
+    migration_analysis = analyze_agents(
+        root,
+        [str(effective_agent)] if isinstance(effective_agent, str) and effective_agent else [],
+        template_values=template_values,
+        marker=migration_marker,
+        include_root_entry=True,
+        include_platform_skills=True,
+        include_schema=True,
+        include_mcp=True,
+        include_hooks=True,
+        include_legacy=True,
+    )
     root_entry = _root_entry_file(effective_agent)
+    root_info = next(
+        (item for item in migration_analysis["root_entries"] if item["target"] == root_entry),
+        None,
+    )
     entry_path = root / root_entry
-    if not entry_path.is_file():
-        content = render_template(_root_entry_template(root_entry), template_values)
-        content = content.rstrip("\n") + f"\n\n<!-- {OFFSET_MARKER} -->\n"
-        put_action(Action(kind="create", target=root_entry, reason="migrate root entry", content=content))
-    elif OFFSET_MARKER in entry_path.read_text(encoding="utf-8", errors="replace"):
-        template = render_template(_root_entry_template(root_entry), template_values)
-        template = template.rstrip("\n") + f"\n\n<!-- {OFFSET_MARKER} -->\n"
-        if template != entry_path.read_text(encoding="utf-8"):
-            put_action(Action(kind="sync", target=root_entry, reason="sync managed root entry", content=template))
+    if root_info is not None:
+        if root_info["kind"] == "create":
+            put_action(Action(kind="create", target=root_entry, reason="migrate root entry", content=str(root_info["content"])))
+        elif root_info["kind"] == "sync":
+            put_action(Action(kind="sync", target=root_entry, reason="sync managed root entry", content=str(root_info["content"])))
+    else:
+        if not entry_path.is_file():
+            content = render_root_entry(
+                root_entry,
+                template_values,
+                agent=effective_agent if isinstance(effective_agent, str) else None,
+                marker=migration_marker,
+            )
+            put_action(Action(kind="create", target=root_entry, reason="migrate root entry", content=content))
+        elif migration_marker in entry_path.read_text(encoding="utf-8", errors="replace"):
+            template = render_root_entry(
+                root_entry,
+                template_values,
+                agent=effective_agent if isinstance(effective_agent, str) else None,
+                marker=migration_marker,
+            )
+            if template != entry_path.read_text(encoding="utf-8"):
+                put_action(Action(kind="sync", target=root_entry, reason="sync managed root entry", content=template))
     root_entry_templates = {
-        candidate: render_template(_root_entry_template(candidate), template_values).rstrip("\n")
-        + f"\n\n<!-- {OFFSET_MARKER} -->\n"
+        candidate: render_root_entry(
+            candidate,
+            template_values,
+            agent=effective_agent if isinstance(effective_agent, str) else None,
+            marker=migration_marker,
+        )
         for candidate in ("CLAUDE.md", "AGENTS.md", "GEMINI.md")
         if (root / candidate).is_file()
     }
     for relative, content in migrate_references(root, root_entry_templates=root_entry_templates).items():
         put_action(Action(kind="sync", target=relative, reason="migrate legacy HEK v1 references", content=content))
-    for relative, data in sorted({**openspec_schema_files(), **platform_skill_files(effective_agent)}.items()):
-        target_path = root / relative
-        try:
-            if target_path.is_file() and target_path.read_bytes() == data:
-                continue
-        except OSError:
-            pass
+    for item in migration_analysis["files"]:
+        category = item["category"]
+        if category == "root_entry":
+            continue
+        if category == "hooks":
+            reason = "install Claude Code governance hooks"
+        elif category == "mcp":
+            reason = "install HEK MCP server configuration"
+        elif category in ("platform_skills", "openspec_schema"):
+            reason = "install OpenSpec platform Skills / schema"
+        else:
+            continue
         put_action(
             Action(
-                kind="sync" if target_path.is_file() else "create",
-                target=relative,
-                reason="install OpenSpec platform Skills / schema",
-                content=data.decode("utf-8", errors="replace"),
+                kind=str(item["kind"]),
+                target=str(item["target"]),
+                reason=reason,
+                content=str(item["content"]),
             )
         )
-    for relative in legacy_engineering_skill_dirs(root):
+    for removal in migration_analysis["removes"]:
         put_action(
             Action(
                 kind="remove",
-                target=relative,
+                target=str(removal["target"]),
                 reason="remove legacy engineering Skill copy (hosted by HEK Core via MCP)",
             )
         )
-    hook_update = desired_claude_hook_settings(root, effective_agent)
-    if hook_update.get("applicable"):
-        if hook_update.get("error"):
-            manual_items.append(
-                {
-                    "id": "agent-hooks-invalid",
-                    "kind": "hooks",
-                    "target": str(hook_update.get("path", ".claude/settings.json")),
-                    "message": hook_update["error"],
-                }
-            )
-        elif hook_update.get("needs_update") and hook_update.get("content") is not None:
-            hook_target = root / hook_update["path"]
-            put_action(
-                Action(
-                    kind="sync" if hook_target.is_file() else "create",
-                    target=hook_update["path"],
-                    reason="install Claude Code governance hooks",
-                    content=hook_update["content"],
-                )
-            )
-    mcp_update = desired_agent_mcp_settings(root, effective_agent)
-    if mcp_update.get("applicable"):
-        if mcp_update.get("error"):
-            manual_items.append(
-                {
-                    "id": "agent-mcp-invalid",
-                    "kind": "mcp",
-                    "target": str(mcp_update.get("path") or ""),
-                    "message": mcp_update["error"],
-                }
-            )
-        elif mcp_update.get("needs_update") and mcp_update.get("content") is not None:
-            mcp_target = root / mcp_update["path"]
-            put_action(
-                Action(
-                    kind="sync" if mcp_target.is_file() else "create",
-                    target=mcp_update["path"],
-                    reason="install HEK MCP server configuration",
-                    content=mcp_update["content"],
-                )
-            )
+    for finding in migration_analysis["findings"]:
+        if finding.get("status") != "manual" or finding.get("category") not in ("hooks", "mcp"):
+            continue
+        kind = str(finding["category"])
+        manual_items.append(
+            {
+                "id": "agent-hooks-invalid" if kind == "hooks" else "agent-mcp-invalid",
+                "kind": kind,
+                "target": str(finding.get("target") or ""),
+                "message": str(finding.get("message") or ""),
+            }
+        )
     kit_identity = {
         "schema_version": 1,
         "kit_version": KIT_VERSION,

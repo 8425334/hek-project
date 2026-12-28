@@ -44,6 +44,7 @@ class ContractTests(unittest.TestCase):
             "workspace-binding.v1",
             "workspace-brief.v1",
             "init-preset.v1",
+            "requirement-draft.v1",
         ):
             self.assertIn(name, schemas)
 
@@ -100,6 +101,9 @@ class ContractTests(unittest.TestCase):
             "schema.unsupported",
             "onboarding.skills-assets-missing",
             "onboarding.legacy-skill-copy",
+            "requirement.draft-invalid",
+            "requirement.draft-conflict",
+            "requirement.create-forbidden",
         ):
             self.assertIn(code, catalog, code)
             self.assertIn(catalog[code]["level"], ("blocked", "warning", "info"))

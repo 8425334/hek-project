@@ -9,22 +9,38 @@ for that requirement. Both pass the workspace id through to Core.
 from __future__ import annotations
 
 import os
+import re
+import shutil
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtWidgets import QDialog, QWidget
 
 from ..async_task import AsyncTaskSignals, submit
 from ..components.confirm_dialog import ConfirmDialog
 from ..components.desktop_requests import RequestDialog
-from ..components.lifecycle import CreateChangeDialog, LifecycleView, RequirementDetailView
+from ..components.lifecycle import (
+    AgentDock,
+    AgentPromptDialog,
+    AgentTerminalDialog,
+    LifecycleView,
+    RequirementDetailView,
+    UpgradeProfileDialog,
+)
 from ..i18n import tr
+from ..services.agent_cli import AGENT_SPECS, agent_argv, agent_label
+from ..services.agent_output import extract_final_answer
 from ..services.core_i18n import localize_diagnostic
 from ..services.desktop_request_service import DesktopRequestService
 from ..services.lifecycle_service import LifecycleService
+from ..services.terminal_prompt import (
+    TerminalPrompt,
+    parse_terminal_prompt,
+)
 from ..ui.project_events import ProjectEventHub
+from .agent_session_controller import AgentSessionController
 
 
 def _payload_ok(payload: dict[str, Any]) -> bool:
@@ -83,19 +99,14 @@ class LifecycleController(QObject):
         self._operation_seq = 0
         self._pending_select: str | None = None
         self._show_all = False
-        self._create_dialog: CreateChangeDialog | None = None
         self._member_options: list[tuple[str, str]] = []
         self._by_requirement: dict[str, dict[str, Any]] = {}
 
         self._load_signals = AsyncTaskSignals(self)
         self._load_signals.finished.connect(self._on_overview_finished)
         self._load_signals.failed.connect(self._on_overview_failed)
-        self._create_signals = AsyncTaskSignals(self)
-        self._create_signals.finished.connect(self._on_create_finished)
-        self._create_signals.failed.connect(self._on_create_failed)
 
         view.refresh_requested.connect(self.reload)
-        view.create_requested.connect(self._open_create_dialog)
         view.filter_toggled.connect(self._on_filter_toggled)
         if events is not None:
             events.subscribe(self.on_events)
@@ -145,7 +156,6 @@ class LifecycleController(QObject):
     def stop(self) -> None:
         self._request_seq += 1
         self._operation_seq += 1
-        self._close_dialogs()
         self._root = ""
         self._workspace_id = None
         self._scope = None
@@ -272,97 +282,12 @@ class LifecycleController(QObject):
             tr("lifecycle.error", error=str(error) or tr("common.unknown_error"))
         )
 
-    # ── create ────────────────────────────────────────────────────────────
-    def _open_create_dialog(self) -> None:
-        if self._create_dialog is not None:
-            self._create_dialog.raise_()
-            self._create_dialog.activateWindow()
-            return
-        dialog = CreateChangeDialog(self._parent, projects=self._member_options)
-        dialog.create_requested.connect(self._create_change)
-        dialog.finished.connect(lambda _result, d=dialog: self._on_create_closed(d))
-        self._create_dialog = dialog
-        dialog.open()
-
-    def _on_create_closed(self, dialog: CreateChangeDialog) -> None:
-        if self._create_dialog is dialog:
-            self._create_dialog = None
-        dialog.deleteLater()
-
-    def _create_change(self, change_id: str, description: str) -> None:
-        dialog = self._create_dialog
-        if dialog is not None:
-            dialog.set_busy(True)
-        self.view.set_busy(True)
-        self._operation_seq += 1
-        seq = self._operation_seq
-        root = self._root
-        workspace_id = self._workspace_id
-        member_paths = dialog.selected_member_projects() if dialog is not None else []
-        submit(
-            seq,
-            lambda: self._service.create_requirement(
-                root,
-                change_id,
-                member_paths,
-                description=description or None,
-                workspace_id=workspace_id,
-            ),
-            self._create_signals,
-        )
-
-    def _on_create_finished(self, seq: int, payload: object) -> None:
-        if seq != self._operation_seq:
-            return
-        dialog = self._create_dialog
-        if not isinstance(payload, dict):
-            self._on_create_failed(seq, RuntimeError(tr("detail.invalid_data")))
-            return
-        if _payload_ok(payload):
-            requirement_id = str(
-                payload.get("requirement_id") or payload.get("change_id") or ""
-            )
-            if dialog is not None:
-                dialog.accept()
-            self.view.set_result(
-                tr("lifecycle.result_created", change_id=requirement_id), error=False
-            )
-            self.view.set_busy(False)
-            self.refresh_quiet(select=requirement_id)
-            return
-        if dialog is not None:
-            dialog.set_busy(False)
-            dialog.set_error(_payload_errors(payload))
-        self.view.set_busy(False)
-
-    def _on_create_failed(self, seq: int, error: object) -> None:
-        if seq != self._operation_seq:
-            return
-        dialog = self._create_dialog
-        if dialog is not None:
-            dialog.set_busy(False)
-            dialog.set_error(str(error) or tr("common.unknown_error"))
-        self.view.set_busy(False)
-
-    # ── dialog cleanup ────────────────────────────────────────────────────
-    def _close_dialogs(self) -> None:
-        dialog = self._create_dialog
-        if dialog is not None:
-            try:
-                dialog.blockSignals(True)
-                dialog.reject()
-                dialog.blockSignals(False)
-                dialog.deleteLater()
-            except RuntimeError:
-                pass
-        self._create_dialog = None
-
-
 class RequirementDetailController(QObject):
     """Operations controller for one requirement on the requirement detail page."""
 
     archived = Signal(str)
     loaded = Signal(str)
+    configure_approvers_requested = Signal(str, str)
 
     def __init__(
         self,
@@ -374,6 +299,8 @@ class RequirementDetailController(QObject):
         request_service: DesktopRequestService | None = None,
         *,
         events: ProjectEventHub | None = None,
+        agent_dock: AgentDock | None = None,
+        terminal_session_factory: object | None = None,
     ) -> None:
         super().__init__(parent_widget)
         self._parent = parent_widget
@@ -383,6 +310,8 @@ class RequirementDetailController(QObject):
         self._requirement_id = str(requirement_id or "")
         self._request_service = request_service
         self._hub = events
+        self._agent_dock = agent_dock
+        self._terminal_session_factory = terminal_session_factory
         self._root = ""
         self._workspace_id: str | None = None
         self._scope: object | None = None
@@ -390,13 +319,30 @@ class RequirementDetailController(QObject):
         self._state = "idle"
         self._request_seq = 0
         self._operation_seq = 0
+        self._upgrade_seq = 0
         self._approval_seq = 0
         self._archive_dialog: ConfirmDialog | None = None
         self._archive_change_id = ""
+        self._upgrade_dialog: UpgradeProfileDialog | None = None
         self._approval_dialog: RequestDialog | None = None
         self._approval_queue: list[dict[str, Any]] = []
         self._approval_requirement_id = ""
         self._approval_busy = False
+        self._handoff_summary = ""
+        self._handoff_applied = False
+        self._agent = AgentSessionController(
+            parent_widget,
+            agent_dock,
+            request_service,
+            terminal_session_factory,
+            session_kind="requirement",
+            persistent_session=False,
+            prompt_builder=self._build_agent_prompt,
+            header_title_builder=lambda label: f"{label} · {self._requirement_id}",
+            activity_detail_provider=self._agent_phase_detail,
+            on_turn_finished=self.refresh_quiet,
+            event_flusher=lambda: self._hub.refresh_now() if self._hub is not None else None,
+        )
 
         self._load_signals = AsyncTaskSignals(self)
         self._load_signals.finished.connect(self._on_load_finished)
@@ -413,11 +359,20 @@ class RequirementDetailController(QObject):
         self._approval_signals = AsyncTaskSignals(self)
         self._approval_signals.finished.connect(self._on_approval_finished)
         self._approval_signals.failed.connect(self._on_approval_failed)
+        self._upgrade_signals = AsyncTaskSignals(self)
+        self._upgrade_signals.finished.connect(self._on_upgrade_plan_finished)
+        self._upgrade_signals.failed.connect(self._on_upgrade_failed)
+        self._upgrade_apply_signals = AsyncTaskSignals(self)
+        self._upgrade_apply_signals.finished.connect(self._on_upgrade_apply_finished)
+        self._upgrade_apply_signals.failed.connect(self._on_upgrade_failed)
 
         view.validate_requested.connect(self._validate)
         view.run_gates_requested.connect(self._run_gates)
         view.archive_requested.connect(self._open_archive_dialog)
         view.approve_requested.connect(self._start_approval)
+        view.upgrade_requested.connect(self._open_upgrade_dialog)
+        if agent_dock is not None:
+            agent_dock.action_requested.connect(self._on_agent_action)
         if events is not None:
             events.subscribe(self.on_events)
 
@@ -433,6 +388,31 @@ class RequirementDetailController(QObject):
     @property
     def requirement_id(self) -> str:
         return self._requirement_id
+
+    def set_handoff(self, summary: str | None) -> None:
+        self._handoff_summary = str(summary or "").strip()
+        self._handoff_applied = False
+
+    def _apply_handoff(self) -> None:
+        if not self._handoff_summary or self._handoff_applied:
+            return
+        self._handoff_applied = True
+        dock = self._agent_dock
+        if dock is None:
+            return
+        try:
+            dock.append_event(
+                {
+                    "type": "activity",
+                    "icon": "assignment",
+                    "text": tr("lifecycle.draft.handoff_title"),
+                    "detail": self._handoff_summary,
+                }
+            )
+            prompt = tr("lifecycle.draft.handoff_prompt")
+            dock.set_draft(f"{prompt}\n\n{self._handoff_summary}")
+        except RuntimeError:
+            self._agent_dock = None
 
     def start(
         self,
@@ -455,6 +435,8 @@ class RequirementDetailController(QObject):
         self._root = str(root)
         self._workspace_id = getattr(target, "core_workspace_id", None)
         self._requirement_id = wanted
+        if self._agent is not None:
+            self._agent.set_root(self._root, self._workspace_id)
         if changed:
             self.view.set_result("")
         self.view.set_loading("")
@@ -463,15 +445,19 @@ class RequirementDetailController(QObject):
     def stop(self) -> None:
         self._request_seq += 1
         self._operation_seq += 1
+        self._upgrade_seq += 1
         self._approval_seq += 1
         self._approval_queue = []
         self._approval_busy = False
+        self._stop_agent(silent=True)
         self._close_dialogs()
         self._root = ""
         self._workspace_id = None
         self._scope = None
         self._requirement = None
         self._requirement_id = ""
+        self._handoff_summary = ""
+        self._handoff_applied = False
         self._state = "idle"
 
     def reload(self, *_args: object) -> None:
@@ -512,10 +498,16 @@ class RequirementDetailController(QObject):
     def on_events(self, events: list[dict[str, Any]]) -> None:
         if self._state != "ready" or not self._root:
             return
-        if any(
-            isinstance(event, dict) and event.get("type") == "lifecycle.updated"
-            for event in events
-        ):
+        refresh_lifecycle = False
+        for event in events:
+            if not isinstance(event, dict):
+                continue
+            event_type = event.get("type")
+            if event_type == "lifecycle.updated":
+                refresh_lifecycle = True
+            elif event_type == "agent.reply" and self._agent is not None:
+                self._agent.handle_event(event)
+        if refresh_lifecycle:
             self.refresh_quiet()
 
     def _on_load_finished(self, seq: int, payload: object) -> None:
@@ -545,6 +537,8 @@ class RequirementDetailController(QObject):
         self._state = "ready"
         self.view.set_requirement(requirement)
         self.view.set_busy(False)
+        self._sync_agent_context(requirement)
+        self._apply_handoff()
         self.loaded.emit(self._requirement_id)
 
     def _on_load_failed(self, seq: int, error: object) -> None:
@@ -582,9 +576,17 @@ class RequirementDetailController(QObject):
             or payload.get("change_id")
             or self.view.current_requirement_id()
         )
-        if _payload_ok(payload):
+        ok = _payload_ok(payload)
+        if ok:
             self.view.set_result(
                 tr("lifecycle.result_validated", change_id=requirement_id), error=False
+            )
+            self._append_agent_event(
+                {
+                    "type": "activity",
+                    "icon": "check_circle",
+                    "text": tr("workflow.agent.validation_ok", change_id=requirement_id),
+                }
             )
         else:
             reasons = _payload_errors(payload)
@@ -595,6 +597,14 @@ class RequirementDetailController(QObject):
                     reasons=reasons,
                 ),
                 error=True,
+            )
+            self._append_agent_event(
+                {
+                    "type": "activity",
+                    "icon": "error",
+                    "text": tr("workflow.agent.validation_failed", change_id=requirement_id),
+                    "detail": reasons,
+                }
             )
         self.refresh_quiet()
 
@@ -625,10 +635,20 @@ class RequirementDetailController(QObject):
             or self.view.current_requirement_id()
         )
         stage = str(payload.get("stage") or "review")
-        if _payload_ok(payload):
+        ok = _payload_ok(payload)
+        if ok:
             self.view.set_result(
                 tr("lifecycle.result_gates_passed", change_id=requirement_id, stage=stage),
                 error=False,
+            )
+            self._append_agent_event(
+                {
+                    "type": "gate",
+                    "ok": True,
+                    "title": tr("workflow.agent.gates_ok", stage=stage),
+                    "text": _payload_errors(payload) if not ok else "",
+                    "actions": [],
+                }
             )
         else:
             reasons = _payload_errors(payload)
@@ -640,6 +660,17 @@ class RequirementDetailController(QObject):
                     reasons=reasons,
                 ),
                 error=True,
+            )
+            self._append_agent_event(
+                {
+                    "type": "gate",
+                    "ok": False,
+                    "title": tr("workflow.agent.gates_failed", stage=stage),
+                    "text": reasons,
+                    "actions": [
+                        {"id": "fix_gates", "label": tr("workflow.agent.action_fix_gates")}
+                    ],
+                }
             )
         self.refresh_quiet()
 
@@ -799,21 +830,52 @@ class RequirementDetailController(QObject):
             dialog.set_preview(preview["preview"])
         else:
             message = tr("common.unknown_error")
+            error_code = ""
             if isinstance(preview, dict):
+                error_code = str(preview.get("error_code") or "")
                 errors = preview.get("errors")
                 if isinstance(errors, list) and errors:
                     message = "; ".join(str(item) for item in errors if item)
-                elif preview.get("error_code"):
-                    message = str(preview["error_code"])
-            dialog.set_preview_error(message)
+                elif error_code:
+                    message = error_code
+            dialog.set_preview_error(message, error_code=error_code)
         dialog.confirm_requested.connect(
             lambda d=dialog, s=subject: self._confirm_approval(d, s)
+        )
+        dialog.configure_approvers_requested.connect(
+            lambda d=dialog, s=subject: self._configure_approvers(d, s)
         )
         dialog.finished.connect(
             lambda result, d=dialog: self._on_approval_dialog_finished(d, result)
         )
         self._approval_dialog = dialog
         dialog.open()
+
+    def _configure_approvers(
+        self, dialog: RequestDialog, subject: dict[str, Any]
+    ) -> None:
+        if self._approval_dialog is not dialog:
+            return
+        root = str(subject.get("project_path") or self._root or "")
+        if not root:
+            return
+        name = str(
+            subject.get("project_name") or Path(root).name or ""
+        )
+        self._approval_dialog = None
+        try:
+            dialog.blockSignals(True)
+            dialog.reject()
+            dialog.blockSignals(False)
+            dialog.deleteLater()
+        except RuntimeError:
+            pass
+        self.configure_approvers_requested.emit(root, name)
+
+    def resume_approval(self) -> None:
+        if self._approval_requirement_id and self._approval_queue:
+            self._approval_busy = False
+            self._show_next_approval()
 
     def _confirm_approval(self, dialog: RequestDialog, subject: dict[str, Any]) -> None:
         if self._approval_busy or self._approval_dialog is not dialog:
@@ -875,17 +937,272 @@ class RequirementDetailController(QObject):
         self.view.set_result(message, error=True)
 
     def _on_approval_dialog_finished(self, dialog: RequestDialog, result: int) -> None:
-        if self._approval_dialog is dialog:
-            self._approval_dialog = None
-            dialog.deleteLater()
+        if self._approval_dialog is not dialog:
+            return
+        self._approval_dialog = None
+        dialog.deleteLater()
         if result != int(QDialog.DialogCode.Accepted):
             self._approval_queue = []
             self._approval_requirement_id = ""
             self._approval_busy = False
 
+    # ── workflow profile upgrade ──────────────────────────────────────────
+    def _open_upgrade_dialog(self, requirement_id: str) -> None:
+        if self._upgrade_dialog is not None:
+            self._upgrade_dialog.raise_()
+            self._upgrade_dialog.activateWindow()
+            return
+        requirement = self._requirement or self.view.current_requirement() or {}
+        workflow = (
+            requirement.get("workflow")
+            if isinstance(requirement, dict) and isinstance(requirement.get("workflow"), dict)
+            else {}
+        )
+        profile = str(workflow.get("profile") or "legacy")
+        if profile not in ("simple", "standard"):
+            return
+        dialog = UpgradeProfileDialog(
+            self._parent,
+            requirement_id=requirement_id,
+            current_profile=profile,
+        )
+        dialog.confirm_requested.connect(
+            lambda target, d=dialog, rid=requirement_id: self._plan_upgrade(d, rid, target)
+        )
+        dialog.finished.connect(lambda _result, d=dialog: self._on_upgrade_closed(d))
+        self._upgrade_dialog = dialog
+        dialog.open()
+
+    def _on_upgrade_closed(self, dialog: UpgradeProfileDialog) -> None:
+        if self._upgrade_dialog is dialog:
+            self._upgrade_dialog = None
+        dialog.deleteLater()
+
+    def _plan_upgrade(
+        self, dialog: UpgradeProfileDialog, requirement_id: str, target_profile: str
+    ) -> None:
+        dialog.set_busy(True)
+        self.view.set_busy(True)
+        self._upgrade_seq += 1
+        seq = self._upgrade_seq
+        root = self._root
+        workspace_id = self._workspace_id
+
+        def _work() -> dict[str, Any]:
+            return self._service.plan_workflow_upgrade(
+                root, requirement_id, target_profile, workspace_id=workspace_id
+            )
+
+        submit(seq, _work, self._upgrade_signals)
+
+    def _on_upgrade_plan_finished(self, seq: int, payload: object) -> None:
+        if seq != self._upgrade_seq:
+            return
+        dialog = self._upgrade_dialog
+        if not isinstance(payload, dict) or payload.get("status") != "preview":
+            message = (
+                _payload_errors(payload)
+                if isinstance(payload, dict)
+                else tr("detail.invalid_data")
+            )
+            if dialog is not None:
+                dialog.set_busy(False)
+                dialog.set_error(message)
+            self.view.set_busy(False)
+            self.view.set_result(message, error=True)
+            return
+        plan_id = str(payload.get("plan_id") or "")
+        if not plan_id:
+            message = tr("detail.invalid_data")
+            if dialog is not None:
+                dialog.set_busy(False)
+                dialog.set_error(message)
+            self.view.set_busy(False)
+            return
+        self._upgrade_seq += 1
+        apply_seq = self._upgrade_seq
+        root = self._root
+        submit(
+            apply_seq,
+            lambda: self._service.apply_workflow_upgrade(root, plan_id),
+            self._upgrade_apply_signals,
+        )
+
+    def _on_upgrade_apply_finished(self, seq: int, payload: object) -> None:
+        if seq != self._upgrade_seq:
+            return
+        dialog = self._upgrade_dialog
+        self.view.set_busy(False)
+        if not isinstance(payload, dict) or not _payload_ok(payload):
+            message = (
+                _payload_errors(payload)
+                if isinstance(payload, dict)
+                else tr("detail.invalid_data")
+            )
+            if dialog is not None:
+                dialog.set_busy(False)
+                dialog.set_error(message)
+            self.view.set_result(message, error=True)
+            return
+        target = str(
+            payload.get("target_profile")
+            or (dialog.target_profile if dialog is not None else "")
+        )
+        if dialog is not None:
+            dialog.accept()
+        self.view.set_result(
+            tr("workflow.upgrade.result_applied", requirement_id=self._requirement_id, profile=target),
+            error=False,
+        )
+        self._append_agent_event(
+            {
+                "type": "activity",
+                "icon": "upgrade",
+                "text": tr("workflow.upgrade.result_applied", requirement_id=self._requirement_id, profile=target),
+            }
+        )
+        self.refresh_quiet()
+
+    def _on_upgrade_failed(self, seq: int, error: object) -> None:
+        if seq != self._upgrade_seq:
+            return
+        message = str(error) or tr("common.unknown_error")
+        dialog = self._upgrade_dialog
+        if dialog is not None:
+            dialog.set_busy(False)
+            dialog.set_error(message)
+        self.view.set_busy(False)
+        self.view.set_result(message, error=True)
+
+    # ── agent collaboration dock ────────────────────────────────
+    def __getattr__(self, name: str) -> Any:
+        agent = self.__dict__.get("_agent")
+        if agent is not None:
+            mapping = {
+                "_agent_session_id": "session_id",
+                "_agent_busy": "busy",
+                "_agent_prompt_dialog": "prompt_dialog",
+                "_agent_terminal_prompt": "terminal_prompt",
+                "_agent_terminal_dialog": "terminal_dialog",
+                "_agent_questions": "questions",
+                "_agent_seen_prompts": "seen_prompts",
+                "_agent_reply_received": "reply_received",
+                "_agent_dock_status": "dock_status",
+            }
+            attr = mapping.get(name)
+            if attr is not None:
+                return getattr(agent, attr)
+        raise AttributeError(name)
+
+    def _sync_agent_context(self, requirement: dict[str, Any]) -> None:
+        dock = self._agent_dock
+        if dock is None:
+            return
+        workflow = (
+            requirement.get("workflow")
+            if isinstance(requirement.get("workflow"), dict)
+            else {}
+        )
+        profile = str(workflow.get("profile") or "legacy")
+        phase = requirement.get("next_phase") or "DONE"
+        agent_id = self._agent.agent_id() if self._agent is not None else "claude"
+        dock.set_agent(agent_label(agent_id))
+        dock.set_context(
+            self._requirement_id,
+            phase=str(phase),
+            profile=profile,
+        )
+        if self._agent is not None and not self._agent.busy:
+            status = self._agent.dock_status
+            dock.set_status(status if status in ("done", "error") else "idle")
+
+    def _append_agent_event(self, event: dict[str, Any]) -> None:
+        if self._agent is not None:
+            self._agent.append_event(event)
+
+    def _agent_prompt(self, text: str, profile: str, phase: str, next_action: str) -> str:
+        return (
+            f"[HEK requirement {self._requirement_id}] workflow_profile={profile}; "
+            f"next_phase={phase}; next_action={next_action}; project_root={self._root}. "
+            "Use the HEK MCP tools (hek_workflow_profile, hek_requirement_check_phase, "
+            "hek_skill_read) and follow the effective workflow profile before acting. "
+            "End every reply by calling hek_agent_reply once with the complete final answer "
+            "you show the user before finishing your turn. "
+            f"User request: {text}"
+        )
+
+    def _agent_phase_detail(self) -> str:
+        requirement = self._requirement or self.view.current_requirement() or {}
+        if isinstance(requirement, dict):
+            return str(requirement.get("next_phase") or "DONE")
+        return "DONE"
+
+    def _build_agent_prompt(self, text: str) -> str:
+        requirement = self._requirement or self.view.current_requirement() or {}
+        workflow = (
+            requirement.get("workflow")
+            if isinstance(requirement, dict)
+            and isinstance(requirement.get("workflow"), dict)
+            else {}
+        )
+        profile = str(workflow.get("profile") or "legacy")
+        phase = (
+            str(requirement.get("next_phase") or "DONE")
+            if isinstance(requirement, dict)
+            else "DONE"
+        )
+        next_action = (
+            str(requirement.get("next_action") or "")
+            if isinstance(requirement, dict)
+            else ""
+        )
+        return self._agent_prompt(text, profile, phase, next_action)
+
+    # Delegating wrappers kept for existing controller/test call sites.
+    def _agent_send(self, text: str) -> None:
+        if self._agent is not None:
+            self._agent.send(text)
+
+    def _poll_agent_prompts(self) -> None:
+        if self._agent is not None:
+            self._agent.poll_prompts()
+
+    def _stop_agent(self, *, silent: bool = False) -> None:
+        if self._agent is not None:
+            self._agent.stop(silent=silent)
+
+    def _agent_output_text(self) -> str:
+        return self._agent.output_text() if self._agent is not None else ""
+
+    def _on_agent_process_finished(self) -> None:
+        if self._agent is not None:
+            self._agent.on_process_finished()
+
+    def _toggle_agent_terminal(self) -> None:
+        if self._agent is not None:
+            self._agent.toggle_terminal()
+
+    def _on_agent_action(self, action_id: str, payload: object) -> None:
+        if action_id == "open_approval":
+            self._start_approval(self._requirement_id)
+            return
+        prompt_key = {
+            "fix_gates": "workflow.agent.prompt_fix_gates",
+            "open_reflection": "workflow.agent.prompt_open_reflection",
+            "show_diff": "workflow.agent.prompt_show_diff",
+            "open_validate": "workflow.agent.prompt_open_validate",
+            "view_gates": "workflow.agent.prompt_view_gates",
+        }.get(str(action_id))
+        if prompt_key:
+            self._agent_send(tr(prompt_key))
+
     # ── dialog cleanup ────────────────────────────────────────────────────
     def _close_dialogs(self) -> None:
-        dialogs: list[object] = [self._archive_dialog, self._approval_dialog]
+        dialogs: list[object] = [
+            self._archive_dialog,
+            self._approval_dialog,
+            self._upgrade_dialog,
+        ]
         for dialog in dialogs:
             if dialog is None:
                 continue
@@ -898,4 +1215,7 @@ class RequirementDetailController(QObject):
                 pass
         self._archive_dialog = None
         self._approval_dialog = None
+        self._upgrade_dialog = None
         self._approval_busy = False
+        if self._agent is not None:
+            self._agent.shutdown()

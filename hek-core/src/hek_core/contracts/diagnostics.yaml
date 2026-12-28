@@ -32,6 +32,11 @@ onboarding.hooks-invalid: blocked | Claude Code governance hook settings are inv
 onboarding.mcp-missing: blocked | HEK MCP server is not registered in the agent configuration | Call the hek_repair_diagnose/hek_repair_apply MCP tools or run the Desktop upgrade/reinstall wizard to install the HEK MCP configuration
 onboarding.mcp-invalid: blocked | HEK MCP configuration is invalid | Fix the agent configuration file (JSON/TOML) and call the hek_repair_diagnose/hek_repair_apply MCP tools or run the Desktop upgrade/reinstall wizard
 
+# agent management normalization
+agent.drift-changed: blocked | Agent configuration drift changed after the request was generated | Refresh the drift findings and confirm the new normalization request in HEK Desktop
+agent.normalize-failed: blocked | Agent configuration normalization failed and was rolled back | Inspect diagnostics and retry from HEK Desktop
+agent.unsupported: warning | Agent platform is not supported by HEK normalization | Use one of the managed agents: claude, codex, opencode, cursor, gemini
+
 # operation
 plan.changed: blocked | Target files changed after the plan was previewed | Regenerate the plan and confirm again
 operation.conflict: blocked | Another HEK write is running for this repository | Wait for it to finish and retry
@@ -52,13 +57,31 @@ gates.tool-missing: warning | A required tool is missing | Install the required 
 gates.skipped: info | Gate was skipped | No action required
 gates.report-invalid: blocked | Gate report is invalid | Rerun gates to produce a gate-report v1
 gates.report-stale: blocked | Gate report digest does not match current gate configuration | Rerun gates
+gates.tier-below-profile: blocked | Gate report tier is below the workflow profile minimum | Rerun gates at the required tier or higher
 gates.legacy-report-rejected: blocked | Legacy fitness report is not accepted | Run the gate engine instead
 gates.legacy-active: blocked | Legacy fitness files require migration | Run the migration wizard
-gates.governance-change-required: blocked | Source changes have no complete active OpenSpec change | Run openspec-propose and confirm the design before editing source files
+gates.governance-change-required: blocked | Source changes have no complete active OpenSpec change | Create/confirm the requirement in HEK Desktop (or complete the active change with openspec-propose) before editing source files
 gates.archived-change: info | Source changes are covered by an archived OpenSpec change | No action required
 governance.change-incomplete: warning | Active OpenSpec change is missing required artifacts | Complete proposal, specs, design and tasks before implementation
 governance.approval-pending: warning | Active OpenSpec change has no current design approval | Approve the design in the Desktop approval center
 governance.control-path-protected: blocked | Protected HEK approval/control files cannot be edited by agents | Use the Desktop approval center or HEK CLI commands
+
+# workflow profiles / reflection
+workflow.profile-invalid: blocked | Workflow profile pin is invalid or tampered | Fix governance.json through the Desktop create/upgrade flow
+workflow.simple-multi-repo-unsupported: blocked | Simple workflow profile supports single-project requirements only | Choose Standard or Strict for multi-repo requirements
+workflow.phase-inactive: info | Phase is not active for this workflow profile | No action required
+workflow.upgrade-invalid-transition: blocked | Workflow profile upgrade transition is not allowed | Only simple -> standard and standard -> strict are allowed
+workflow.upgrade-legacy-unsupported: blocked | Legacy changes cannot upgrade workflow profile | Create a new requirement with a selected profile
+workflow.upgrade-failed: blocked | Workflow profile upgrade failed | Inspect the plan and retry
+workflow.upgrade-invalid: blocked | Workflow profile upgrade plan is invalid | Regenerate the upgrade plan
+reflection.missing: blocked | Required reflection artifact is missing | Write the reflection using the reflection.v1 contract and bind reviewed_digest
+reflection.invalid: blocked | Reflection artifact is invalid | Fix reflection fields, stage, change_id and unique finding ids
+reflection.stale: blocked | Reflection is stale because reviewed artifacts changed | Regenerate the reflection with the current reviewed_digest
+
+# requirement draft / creation
+requirement.draft-invalid: blocked | Requirement draft is invalid | Provide a valid change_id, description, summary and bounded fields
+requirement.draft-conflict: blocked | Requirement draft conflicts with an existing change or workspace | Choose a different change_id or fix workspace members
+requirement.create-forbidden: blocked | Requirement creation is restricted to the Desktop GUI channel | Confirm the requirement draft in HEK Desktop
 
 # workspace / federation
 workspace.root: blocked | Workspace root cannot be used as a single project | Select a unit repository

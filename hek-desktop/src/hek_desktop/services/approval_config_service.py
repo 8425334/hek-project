@@ -82,6 +82,12 @@ class ApprovalConfigService:
             "path": approval_config.APPROVAL_CONFIG_REL,
         }
 
+    def serialize(self, config: dict[str, Any]) -> str:
+        if self._core is not None and hasattr(self._core, "serialize"):
+            return str(self._core.serialize(config))
+        _approval_config, _plan_store, yaml_mod = _load_modules()
+        return str(yaml_mod.dump_yaml(config))
+
     def plan(
         self,
         project_root: str | Path,

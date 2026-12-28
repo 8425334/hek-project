@@ -29,6 +29,7 @@ from ..i18n import (
 )
 from ..navigation import Navigator, PageKey
 from ..pages.project_detail_page import ProjectDetailPage
+from ..pages.requirement_create_page import RequirementCreatePage
 from ..pages.requirement_detail_page import RequirementDetailPage
 from ..pages.settings_page import SettingsPage
 from ..pages.workspace_overview_page import WorkspaceOverviewPage
@@ -50,6 +51,7 @@ from ..services.membership_service import MembershipService
 from ..services.scope_service import WorkspaceScopeService
 from ..services.workspace_binding_service import WorkspaceBindingService
 from ..services.onboarding_service import OnboardingService
+from ..services.requirement_draft_store import RequirementDraftStore
 from ..services.uninstall_service import UninstallService
 from ..services.upgrade_service import UpgradeService
 from ..services.workspace_service import WorkspaceService
@@ -110,6 +112,7 @@ class MainWindow(QMainWindow):
         approval_config_service: ApprovalConfigService | None = None,
         migration_service: MigrationService | None = None,
         gates_service: GatesService | None = None,
+        requirement_draft_store: RequirementDraftStore | None = None,
     ) -> None:
         super().__init__()
         register_fonts()
@@ -129,6 +132,7 @@ class MainWindow(QMainWindow):
         self._approval_config_service = approval_config_service
         self._migration_service = migration_service
         self._gates_service = gates_service
+        self._requirement_draft_store = requirement_draft_store
         self._terminal_session_factory = terminal_session_factory
         self._settings = settings or QSettings(ORGANIZATION, APPLICATION)
         stored_language = self._settings.value(KEY_LANGUAGE, DEFAULT_LANGUAGE)
@@ -282,6 +286,7 @@ class MainWindow(QMainWindow):
             board_service=self._board_service,
             gates_service=self._gates_service,
             upgrade_service=self._upgrade_service,
+            approval_config_service=self._approval_config_service,
         )
         project_detail = ProjectDetailPage(
             self.navigator,
@@ -296,6 +301,7 @@ class MainWindow(QMainWindow):
             approval_config_service=self._approval_config_service,
             migration_service=self._migration_service,
             gates_service=self._gates_service,
+            desktop_request_service=self._desktop_request_service,
         )
 
         requirement_detail = RequirementDetailPage(
@@ -304,6 +310,17 @@ class MainWindow(QMainWindow):
             lifecycle_service=self._lifecycle_service,
             desktop_request_service=self._desktop_request_service,
             scope_service=scope_service,
+            terminal_session_factory=self._terminal_session_factory,
+            approval_config_service=self._approval_config_service,
+        )
+        requirement_create = RequirementCreatePage(
+            self.navigator,
+            self._service,
+            lifecycle_service=self._lifecycle_service,
+            desktop_request_service=self._desktop_request_service,
+            scope_service=scope_service,
+            terminal_session_factory=self._terminal_session_factory,
+            draft_store=self._requirement_draft_store,
         )
 
         settings_page = SettingsPage(
@@ -317,6 +334,7 @@ class MainWindow(QMainWindow):
             PageKey.PROJECT_DETAIL: project_detail,
             PageKey.SETTINGS: settings_page,
             PageKey.REQUIREMENT_DETAIL: requirement_detail,
+            PageKey.REQUIREMENT_CREATE: requirement_create,
         }
         for key in PageKey:
             self.navigator.register(key, pages[key])
@@ -325,6 +343,7 @@ class MainWindow(QMainWindow):
         self.workspace_overview_page = workspace_overview
         self.project_detail_page = project_detail
         self.requirement_detail_page = requirement_detail
+        self.requirement_create_page = requirement_create
         self.settings_page = settings_page
 
     def _restore_geometry(self) -> None:

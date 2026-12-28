@@ -173,9 +173,17 @@ class AgentRunMonitor(QObject):
         if not self._active or not self._finishing:
             return
         try:
-            screen_text = self._terminal_panel.terminal.screen_text()
+            terminal = self._terminal_panel.terminal
+            pending = bool(terminal.has_pending_output())
+            screen_text = terminal.screen_text()
         except RuntimeError:
+            pending = False
             screen_text = ""
+        if pending:
+            # Output is already queued for rendering; settle only after it has
+            # been painted into the terminal buffer.
+            self._finish_timer.start()
+            return
         if self._finish_snapshot is not None and screen_text != self._finish_snapshot:
             self._finish_snapshot = screen_text
             self._finish_timer.start()

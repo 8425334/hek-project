@@ -239,6 +239,10 @@ Explore → Propose → Apply → Verify → Sync → Archive
 
 OpenSpec 的 `.openspec.yaml`、schema、artifact 图、`tasks.md` 复选框是唯一权威；HEK 不重写任务复选框、不维护并行任务图。
 
+**创建前需求澄清（requirement draft）**：在 OpenSpec 变更实际创建前，Desktop 创建页运行只读讨论会话（`AgentSessionController`，`kind="requirement-draft"`，每轮注入 Desktop 维护的有界对话记录），Agent 仅可通过会话绑定 MCP 工具 `hek_requirement_propose` 提交 `requirement-draft.v1` 结构化草案（`change_id`、`description`、可选 `goal`、`summary`、非绑定档位建议、`member_paths`）。Core `validate_requirement_draft` / `lifecycle.requirement.draft` 只读复用创建校验并返回预览与诊断；`requirement.draft` 请求进入全局队列（`approved/rejected/failed/cancelled`）。用户编辑并确认后仍由 Desktop channel 调用 `create_requirement` 写入 OpenSpec 脚手架与 `governance.json`，随后将确认摘要 handoff 给需求详情 AgentDock；确认前草案仅保存在 Desktop 本地状态（`~/.hek-desktop/v2/requirement-drafts/`），仓库零写入。`lifecycle.requirement.create` 不再向非 Desktop 通道开放，MCP 不暴露 `hek_requirement_create`；创建不预写 OpenSpec 产物，`check_phase`/治理语义保持不变。
+
+**Agent 管理归一化管线（由 MCP 编排）**：稳定覆盖 `claude`/`codex`/`opencode`/`cursor`/`gemini` 五个平台，`workbuddy`/`trae-work` 保留解析兼容但不参与归一化。`adapters/agents/registry.py` 成为 root entry 模板、Skill/command 路径、MCP 适配器、hooks 能力、launch 配方与探测命令的单一数据源，Desktop 消费描述符不再维护重复字面表。新增 `engine/agent_management/` 统一计算规范化漂移模型（findings/actions/fingerprint）与事务化 Plan → Confirm → Apply → Receipt；onboarding/upgrade/reinstall/repair/migration 全部复用；能力矩阵如实标注 hooks（仅 Claude 原生，其余 unsupported 不伪造配置），共享 `AGENTS.md` 去重，无 HEK 标记 root entry 保留，无效配置仅 manual finding。`agent.status`（只读）、`agent.normalize.plan`/`agent.normalize.apply`（仅 Desktop channel，`plan_id` 快照绑定 + `confirm`）与新增诊断码 `agent.drift-changed`/`agent.normalize-failed`/`agent.unsupported`；不新增持久化契约。MCP server 在 `initialize` 与节流后的 `tools/call` 后惰性检测漂移（无后台线程、fail-open、不写项目文件），按 drift fingerprint 去重/取代 pending/同 fingerprint 终态抑制，向全局队列生成项目级 `agent.normalize` 请求；MCP 仅暴露只读 `hek_agent_status`，无归一化写工具。Desktop 请求对话框按 Agent 分组展示 findings 并确认执行，`agent.normalized` 事件触发刷新，Agent 被禁止直接编辑受管理 Agent 配置文件。
+
 #### 2.3.2 `governance.json` 旁路记录
 
 由 `init_governance.py` 在 OpenSpec 创建 change 后挂载：

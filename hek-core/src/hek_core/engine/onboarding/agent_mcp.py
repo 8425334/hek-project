@@ -18,24 +18,40 @@ import json
 from pathlib import Path
 from typing import Any
 
+from ...adapters.agents.registry import find_agent, managed_agents
+
 MCP_SERVER_NAME = "hek"
 MCP_COMMAND = "hek"
 MCP_ARGS = ("mcp",)
 MCP_SERVER_SPEC = {"command": MCP_COMMAND, "args": list(MCP_ARGS)}
 
-CLAUDE_MCP_REL = ".mcp.json"
-CURSOR_MCP_REL = ".cursor/mcp.json"
-GEMINI_MCP_REL = ".gemini/settings.json"
-OPENCODE_MCP_REL = "opencode.json"
-CODEX_MCP_REL = ".codex/config.toml"
+
+def _mcp_path(agent_id: str) -> str:
+    spec = find_agent(agent_id)
+    return str(spec.mcp_path) if spec is not None and spec.mcp_path else ""
+
+
+CLAUDE_MCP_REL = _mcp_path("claude")
+CURSOR_MCP_REL = _mcp_path("cursor")
+GEMINI_MCP_REL = _mcp_path("gemini")
+OPENCODE_MCP_REL = _mcp_path("opencode")
+CODEX_MCP_REL = _mcp_path("codex")
 
 _MCP_JSON_REL = {
-    "claude": CLAUDE_MCP_REL,
-    "cursor": CURSOR_MCP_REL,
-    "gemini": GEMINI_MCP_REL,
+    spec.id: str(spec.mcp_path)
+    for spec in managed_agents()
+    if spec.mcp_mode == "json-mcpServers" and spec.mcp_path
 }
-_MCP_TOML_REL = {"codex": CODEX_MCP_REL}
-_MCP_OPENCODE_REL = {"opencode": OPENCODE_MCP_REL}
+_MCP_TOML_REL = {
+    spec.id: str(spec.mcp_path)
+    for spec in managed_agents()
+    if spec.mcp_mode == "toml-block" and spec.mcp_path
+}
+_MCP_OPENCODE_REL = {
+    spec.id: str(spec.mcp_path)
+    for spec in managed_agents()
+    if spec.mcp_mode == "json-mcp" and spec.mcp_path
+}
 
 _CODEX_BEGIN = "# >>> hek mcp >>>"
 _CODEX_END = "# <<< hek mcp <<<"
@@ -50,6 +66,9 @@ _CODEX_BLOCK = (
 
 def agent_mcp_path(agent: str | None) -> str | None:
     agent_id = str(agent or "")
+    spec = find_agent(agent_id)
+    if spec is not None and spec.managed:
+        return spec.mcp_path
     if agent_id in _MCP_JSON_REL:
         return _MCP_JSON_REL[agent_id]
     if agent_id in _MCP_OPENCODE_REL:

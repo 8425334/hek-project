@@ -9,9 +9,11 @@ integration, rolls the project(s) back to the pre-onboarding backup.
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 from pathlib import Path
+from typing import Any
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QStackedWidget, QVBoxLayout, QWidget
@@ -24,12 +26,15 @@ from ...services.core_i18n import (
     localize_core_text,
     localize_diagnostic,
 )
+from ...services.agent_cli import AGENT_SPECS, agent_argv
 from ...services.agent_language import agent_language_instruction
+from ...services.desktop_request_service import DesktopRequestService
 from ...services.onboarding_service import OnboardingService
 from ...services.project_service import Project
 from ...services.workspace_service import Workspace
 from ...theme import M3
 from ...ui.style import apply_style, make_button, make_label
+from ..desktop_requests import PromptHost
 from ..terminal.widget import SessionFactory
 from .agent_monitor import AgentRunMonitor
 from .complete_step import CompleteStep
@@ -40,15 +45,6 @@ from .review_step import ReviewStep
 from .stepper import OnboardingStepper
 
 _PAGE_CONFIGURE, _PAGE_REVIEW, _PAGE_RESULT = 0, 1, 2
-
-# agent id -> (executable, kind) mirroring the Core agent registry
-_AGENT_SPECS: dict[str, tuple[str, str]] = {
-    "claude": ("claude", "terminal"),
-    "codex": ("codex", "terminal"),
-    "opencode": ("opencode", "terminal"),
-    "cursor": ("cursor", "desktop"),
-    "gemini": ("gemini", "terminal"),
-}
 
 
 def _sanitize_unit_id(name: str) -> str:
@@ -88,6 +84,7 @@ class OnboardingWizard(QDialog):
         initial_tier: int | None = None,
         initial_primary: bool | None = None,
         initial_unit_id: str | None = None,
+        desktop_request_service: Any | None = None,
     ) -> None:
         super().__init__(parent)
         self._workspace = workspace
@@ -99,6 +96,9 @@ class OnboardingWizard(QDialog):
         self._applied_entries: list[tuple[str, str]] = []
         self._service = service
         self._terminal_session_factory = terminal_session_factory
+        self._desktop_request_service = desktop_request_service
+        self._prompt_host: PromptHost | None = None
+        self._prompt_session_id = ""
         self._seq = 0
         self._recheck_seq = 0
         self._rollback_seq = 0
@@ -881,11 +881,11 @@ class OnboardingWizard(QDialog):
         self._agent_id = str(self.configure_step.agent_combo.currentData() or "")
         self._agent_label = self.configure_step.agent_combo.currentText()
         self._agent_argv = []
-        spec = _AGENT_SPECS.get(self._agent_id)
+        spec = AGENT_SPECS.get(self._agent_id)
         if spec is None:
             self._integration_failed([tr("onboarding.agent_no_cli")])
             return
-        command, kind = spec
+        command = spec[0]
         if not shutil.which(command):
             self._integration_failed([tr("onboarding.agent_cli_missing", command=command)])
             return
@@ -893,24 +893,25 @@ class OnboardingWizard(QDialog):
         self._pending_retry_reasons = []
         prompt = self._prompt_text(extra_reasons)
         agent_root = self._agent_root()
-        if kind == "desktop":
-            args = [prompt or agent_root]
-        elif self._agent_id == "opencode":
-            args = ["run", prompt]
-        else:
-            args = [prompt]
-        self._agent_argv = [command, *args]
+        argv = agent_argv(self._agent_id, prompt, agent_root)
+        if not argv:
+            self._integration_failed([tr("onboarding.agent_no_cli")])
+            return
+        self._agent_argv = list(argv)
         self._dispose_terminal()
         multi = len(self._projects) > 1
         title_project = self._workspace.name if multi else self._project.name
         subtitle = self._workspace.path if multi else self._project.path
+        terminal_env = self._start_prompt_session(agent_root)
         started = self._terminal_panel.start(
             self._agent_argv,
             agent_root,
+            env=terminal_env,
             title=f"{self._agent_label} · {title_project}",
             subtitle=subtitle,
         )
         if not started:
+            self._end_prompt_session()
             self._integration_failed([tr("onboarding.agent_start_failed")])
             return
         self._agent_phase = "running"
@@ -919,8 +920,54 @@ class OnboardingWizard(QDialog):
         self._refresh_integrating_ui()
         self._monitor.start()
 
+    def _request_service_obj(self) -> Any:
+        if self._desktop_request_service is None:
+            self._desktop_request_service = DesktopRequestService()
+        return self._desktop_request_service
+
+    def _start_prompt_session(self, root: str) -> dict[str, str] | None:
+        self._end_prompt_session()
+        service = self._request_service_obj()
+        try:
+            record = service.create_session(
+                root,
+                kind="onboarding",
+                workspace_id=getattr(self._workspace, "workspace_id", None),
+            )
+        except Exception:  # noqa: BLE001 - prompt channel is optional best-effort
+            record = {}
+        session_id = str(record.get("session_id") or "") if isinstance(record, dict) else ""
+        session_env = record.get("env") if isinstance(record, dict) and isinstance(record.get("env"), dict) else {}
+        if not session_id:
+            return None
+        self._prompt_session_id = session_id
+        self._prompt_host = PromptHost(
+            self, service, session_id=session_id, project_root=root
+        )
+        self._prompt_host.start()
+        merged = dict(os.environ)
+        merged.update({str(key): str(value) for key, value in session_env.items()})
+        return merged
+
+    def _end_prompt_session(self) -> None:
+        host = self._prompt_host
+        self._prompt_host = None
+        if host is not None:
+            try:
+                host.stop()
+            except Exception:  # noqa: BLE001 - cleanup is best-effort
+                pass
+        session_id = self._prompt_session_id
+        self._prompt_session_id = ""
+        if session_id:
+            try:
+                self._request_service_obj().end_session(session_id)
+            except Exception:  # noqa: BLE001 - cleanup is best-effort
+                pass
+
     def _dispose_terminal(self) -> None:
         self._monitor.stop()
+        self._end_prompt_session()
         try:
             self._terminal_panel.stop()
         except RuntimeError:

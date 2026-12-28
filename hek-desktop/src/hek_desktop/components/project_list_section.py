@@ -7,8 +7,8 @@ from PySide6.QtWidgets import QFrame, QListWidget, QListWidgetItem, QStackedWidg
 
 from ..i18n import tr
 from ..services.project_service import Project
-from ..theme import M3
-from ..ui.style import make_button, make_icon_button
+from ..theme import M3, make_font
+from ..ui.style import make_button, make_icon_button, make_label, repolish
 from ..ui.widgets import FitListWidget
 from .page_header import SectionHeader
 from .project_row import ProjectRow
@@ -20,7 +20,9 @@ class ProjectListSection(QWidget):
     refresh_requested = Signal()
     add_requested = Signal()
     git_requested = Signal(str)
+    approval_config_requested = Signal(str)
     onboard_all_requested = Signal()
+    upgrade_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -31,6 +33,14 @@ class ProjectListSection(QWidget):
         self.header = SectionHeader("", self)
         self._can_add = True
         self._can_onboard = False
+        self._upgrade_hint_available = False
+        self._upgrade_hint_latest = ""
+        self._upgrade_hint_installed = ""
+        self._upgrade_hint_count = 0
+        self.summary_label = make_label(
+            "", "body_small", color=M3["on_surface_variant"], parent=self
+        )
+        self.header.add_meta(self.summary_label)
         self.onboard_all_button = make_button(
             tr("detail.onboard_all"),
             "primary",
@@ -40,6 +50,16 @@ class ProjectListSection(QWidget):
         )
         self.onboard_all_button.setProperty("compact", True)
         self.onboard_all_button.setVisible(False)
+        self.upgrade_hint_button = make_button(
+            "",
+            "ghost",
+            self.upgrade_requested.emit,
+            parent=self,
+            object_name="projectsUpgradeHintButton",
+        )
+        self.upgrade_hint_button.setFont(make_font("label_medium"))
+        self.upgrade_hint_button.setProperty("upgradeHintTone", "success")
+        self.upgrade_hint_button.setVisible(False)
         self.add_button = make_icon_button(
             "add",
             tr("detail.add_project_title"),
@@ -54,7 +74,9 @@ class ProjectListSection(QWidget):
             parent=self,
             object_name="projectsRefreshButton",
         )
+        # The upgrade hint sits directly to the right of the one-click onboard entry.
         self.header.add_action(self.onboard_all_button)
+        self.header.add_action(self.upgrade_hint_button)
         self.header.add_action(self.add_button)
         self.header.add_action(self.refresh_button)
         layout.addWidget(self.header)
@@ -107,6 +129,9 @@ class ProjectListSection(QWidget):
             row = ProjectRow(project, self.list_widget)
             row.open_requested.connect(lambda path=project.path: self.open_requested.emit(path))
             row.git_requested.connect(lambda path=project.path: self.git_requested.emit(path))
+            row.approval_config_requested.connect(
+                lambda path=project.path: self.approval_config_requested.emit(path)
+            )
             self.list_widget.setItemWidget(item, row)
             self._rows.append(row)
         self.list_widget.fit_items()
@@ -123,9 +148,55 @@ class ProjectListSection(QWidget):
         self._can_onboard = bool(can_onboard)
         self.onboard_all_button.setVisible(self._can_onboard)
 
+    def set_upgrade_hint(
+        self,
+        *,
+        available: bool,
+        latest: str = "",
+        installed: str = "",
+        count: int = 0,
+    ) -> None:
+        """Show the one-click update action next to the onboard-all action."""
+        self._upgrade_hint_available = bool(available)
+        self._upgrade_hint_latest = str(latest or "")
+        self._upgrade_hint_installed = str(installed or "")
+        self._upgrade_hint_count = int(count or 0)
+        self._render_upgrade_hint()
+
+    def _render_upgrade_hint(self) -> None:
+        visible = bool(self._upgrade_hint_available and self._upgrade_hint_latest)
+        self.upgrade_hint_button.setVisible(visible)
+        if not visible:
+            return
+        self.upgrade_hint_button.setEnabled(True)
+        self.upgrade_hint_button.setText(tr("detail.upgrade_all"))
+        installed = self._upgrade_hint_installed or self._upgrade_hint_latest
+        tooltip = tr(
+            "detail.projects_upgrade_available_tooltip",
+            count=max(1, self._upgrade_hint_count),
+            installed=installed,
+            latest=self._upgrade_hint_latest,
+        )
+        self.upgrade_hint_button.setToolTip(tooltip)
+        self.upgrade_hint_button.setAccessibleName(self.upgrade_hint_button.text())
+        self.upgrade_hint_button.setProperty("upgradeHintTone", "warning")
+        self.upgrade_hint_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        repolish(self.upgrade_hint_button)
+
     def _update_title(self) -> None:
         self.header.title_label.setText(
             tr("detail.projects_title_count", count=len(self._projects))
+        )
+        connected = sum(1 for project in self._projects if project.hek_version)
+        self.summary_label.setVisible(bool(self._projects))
+        self.summary_label.setText(
+            tr(
+                "detail.projects_connected_summary",
+                connected=connected,
+                total=len(self._projects),
+            )
+            if self._projects
+            else ""
         )
 
     def retranslate(self, *_args: object) -> None:
@@ -138,6 +209,7 @@ class ProjectListSection(QWidget):
         self.refresh_button.setAccessibleName(tr("detail.projects_refresh"))
         self.empty_state.set_title(tr("detail.projects_empty"))
         self.empty_state.set_hint(tr("detail.projects_empty_hint"))
+        self._render_upgrade_hint()
         self._update_title()
         for row in self._rows:
             row.retranslate()

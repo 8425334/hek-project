@@ -45,8 +45,11 @@ SKILL_REQUIRED_FILES: tuple[str, ...] = (
     "references/context.md",
     "references/frontend.md",
     "references/fullstack.md",
+    "references/agent-normalization.md",
     "references/onboarding.md",
+    "references/requirement-draft.md",
     "references/self-repair.md",
+    "references/workflow-profiles.md",
 )
 
 

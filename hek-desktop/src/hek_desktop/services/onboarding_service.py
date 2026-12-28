@@ -15,15 +15,6 @@ class OnboardingError(RuntimeError):
     """HEK Core is unavailable or an onboarding call failed unexpectedly."""
 
 
-_FALLBACK_AGENTS: tuple[tuple[str, str], ...] = (
-    ("claude", "Claude Code"),
-    ("codex", "Codex"),
-    ("opencode", "OpenCode"),
-    ("cursor", "Cursor"),
-    ("gemini", "Gemini CLI"),
-)
-
-
 class OnboardingService:
     def __init__(self, core: Any | None = None) -> None:
         self._core = core
@@ -40,11 +31,11 @@ class OnboardingService:
 
     def list_agents(self) -> list[tuple[str, str]]:
         try:
-            from hek_core.adapters.agents.registry import AGENTS  # type: ignore[import-not-found]
+            from hek_core.adapters.agents.registry import managed_agents  # type: ignore[import-not-found]
 
-            return [(agent.id, agent.label) for agent in AGENTS]
-        except Exception:  # noqa: BLE001 - fallback list for UI/tests
-            return list(_FALLBACK_AGENTS)
+            return [(agent.id, agent.label) for agent in managed_agents()]
+        except Exception:  # noqa: BLE001 - Core descriptors unavailable
+            return []
 
     def detect(self, project_root: str | Path) -> dict[str, Any]:
         return dict(self._load().detect(Path(project_root)))

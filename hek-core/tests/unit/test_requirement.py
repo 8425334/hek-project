@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -357,31 +358,226 @@ class RequirementServiceTests(unittest.TestCase):
             )
             self.assertEqual(duplicate["error_code"], "spec.exists")
 
+    def test_validate_requirement_draft_preview_is_read_only(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, isolated_env():
+            api, web = self._workspace(directory)
+            adapter = _CreateAdapter()
+            single = {
+                "change_id": "draft-single",
+                "description": "single project draft",
+                "goal": "ship draft",
+                "summary": "discussed scope",
+                "profile": "standard",
+            }
+            with patch.object(lifecycle_service, "OpenSpecAdapter", return_value=adapter):
+                preview = lifecycle_service.validate_requirement_draft(api, single)
+            self.assertEqual(preview["status"], "ok", preview.get("errors"))
+            self.assertEqual(preview["change_id"], "draft-single")
+            self.assertEqual(preview["mode"], "single")
+            self.assertEqual(preview["effective_schema"], "harness-engineering")
+            self.assertFalse((api / "openspec" / "changes" / "draft-single").exists())
+
+            multi = {
+                "change_id": "draft-multi",
+                "description": "multi project draft",
+                "summary": "discussed scope across repos",
+                "profile": "strict",
+                "workspace_id": "ws-req",
+                "member_paths": [str(web)],
+            }
+            with patch.object(lifecycle_service, "OpenSpecAdapter", return_value=adapter):
+                multi_preview = lifecycle_service.validate_requirement_draft(api, multi)
+            self.assertEqual(multi_preview["status"], "ok", multi_preview.get("errors"))
+            self.assertEqual(multi_preview["mode"], "multi")
+            self.assertEqual(multi_preview["coordinator"]["change_id"], "draft-multi")
+            self.assertEqual(
+                multi_preview["member_changes"],
+                [
+                    {
+                        "unit_id": "web",
+                        "change_id": "draft-multi-web",
+                        "path": str(web.resolve()),
+                    }
+                ],
+            )
+            self.assertFalse((api / "openspec" / "changes" / "draft-multi").exists())
+            self.assertFalse((web / "openspec" / "changes" / "draft-multi-web").exists())
+
+            invalid_cases = [
+                ({**single, "change_id": "中文需求"}, "requirement.draft-invalid"),
+                ({**single, "change_id": "archive"}, "requirement.draft-invalid"),
+                ({**single, "change_id": "bad..id"}, "requirement.draft-invalid"),
+                ({**single, "profile": "turbo"}, "requirement.draft-invalid"),
+                ({**single, "unknown": 1}, "requirement.draft-invalid"),
+                ({k: v for k, v in single.items() if k != "summary"}, "requirement.draft-invalid"),
+                ({**single, "description": "x" * 2001}, "requirement.draft-invalid"),
+                (
+                    {**single, "profile": "simple", "member_paths": [str(web)]},
+                    "workflow.simple-multi-repo-unsupported",
+                ),
+                (
+                    {
+                        "change_id": "draft-bad-member",
+                        "description": "bad member",
+                        "summary": "scope",
+                        "member_paths": [str(Path(directory) / "missing")],
+                    },
+                    "project.root-missing",
+                ),
+            ]
+            with patch.object(lifecycle_service, "OpenSpecAdapter", return_value=adapter):
+                for draft, expected_code in invalid_cases:
+                    with self.subTest(code=expected_code, draft=draft):
+                        blocked = lifecycle_service.validate_requirement_draft(api, draft)
+                        self.assertEqual(blocked["status"], "blocked")
+                        self.assertEqual(blocked["error_code"], expected_code, blocked.get("errors"))
+
+            conflict_dir = api / "openspec" / "changes" / "taken-draft"
+            conflict_dir.mkdir(parents=True)
+            with patch.object(lifecycle_service, "OpenSpecAdapter", return_value=adapter):
+                conflict = lifecycle_service.validate_requirement_draft(
+                    api,
+                    {
+                        "change_id": "taken-draft",
+                        "description": "conflict",
+                        "summary": "scope",
+                    },
+                )
+            self.assertEqual(conflict["status"], "blocked")
+            self.assertEqual(conflict["error_code"], "requirement.draft-conflict")
+
+            uninitialized = git_repo(Path(directory) / "draft-uninit")
+            with patch.object(lifecycle_service, "OpenSpecAdapter", return_value=adapter):
+                uninit = lifecycle_service.validate_requirement_draft(
+                    uninitialized,
+                    {"change_id": "draft-x", "description": "d", "summary": "s"},
+                )
+            self.assertEqual(uninit["error_code"], "project.not-initialized")
+
+            with patch.object(lifecycle_service, "OpenSpecAdapter", return_value=adapter):
+                response = handle_message(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "lifecycle.requirement.draft",
+                        "params": {"path": str(api), **single},
+                    }
+                )
+            assert response is not None
+            self.assertEqual(response["result"]["status"], "ok", response)
+            self.assertEqual(response["result"]["data"]["change_id"], "draft-single")
+            self.assertFalse((api / "openspec" / "changes" / "draft-single").exists())
+
+            # Goal is forwarded to OpenSpec scaffold creation.
+            create_adapter = _CreateAdapter()
+            with patch.object(lifecycle_service, "OpenSpecAdapter", return_value=create_adapter):
+                created = lifecycle_service.create_requirement(
+                    api, "goal-draft", [], description="desc", goal="goal text"
+                )
+            self.assertEqual(created["status"], "ok", created.get("errors"))
+            self.assertIn("--goal", create_adapter.calls[0])
+            self.assertIn("goal text", create_adapter.calls[0])
+
+    def test_requirement_propose_mcp_tool_and_draft_queue(self) -> None:
+        from hek_core.engine import desktop_requests as dr
+
+        with tempfile.TemporaryDirectory() as directory, isolated_env():
+            api, web = self._workspace(directory)
+            adapter = _CreateAdapter()
+            args = {
+                "path": str(api),
+                "change_id": "mcp-draft",
+                "description": "draft from agent",
+                "summary": "agreed scope",
+                "profile": "standard",
+                "workspace_id": "ws-req",
+                "member_paths": [str(web)],
+            }
+            with patch.object(lifecycle_service, "OpenSpecAdapter", return_value=adapter):
+                with patch.dict(os.environ, {}, clear=False):
+                    os.environ.pop("HEK_DESKTOP_SESSION_ID", None)
+                    os.environ.pop("HEK_DESKTOP_SESSION_TOKEN", None)
+                    denied = call_tool("hek_requirement_propose", args)
+                self.assertEqual(denied["status"], "blocked")
+                self.assertEqual(denied["error_code"], "desktop.channel-unavailable")
+                session = dr.create_desktop_session(api, kind="requirement-draft")
+                env = {
+                    "HEK_DESKTOP_SESSION_ID": session["session_id"],
+                    "HEK_DESKTOP_SESSION_TOKEN": session["token"],
+                }
+                with patch.dict(os.environ, env, clear=False):
+                    proposed = call_tool("hek_requirement_propose", args)
+                    self.assertEqual(proposed["status"], "ok", proposed.get("errors"))
+                    record = proposed["data"]
+                    self.assertEqual(record["operation"], "requirement.draft")
+                    self.assertEqual(record["status"], "pending")
+                    self.assertEqual(record["session_id"], session["session_id"])
+                    self.assertEqual(record["validation"]["mode"], "multi")
+                    duplicate = call_tool("hek_requirement_propose", args)
+                    self.assertEqual(duplicate["status"], "blocked")
+                    self.assertEqual(duplicate["error_code"], "desktop.draft-busy")
+                self.assertFalse((api / "openspec" / "changes" / "mcp-draft").exists())
+                self.assertFalse((web / "openspec" / "changes" / "mcp-draft-web").exists())
+                pending = dr.list_requests(api, status="pending", session_id=session["session_id"])
+                self.assertEqual([item["request_id"] for item in pending], [record["request_id"]])
+                with self.assertRaises(dr.RequestError) as ctx:
+                    dr.decide_request(api, record["request_id"], "approved", result={})
+                self.assertEqual(ctx.exception.code, "request.result-invalid")
+                approved = dr.decide_request(
+                    api,
+                    record["request_id"],
+                    "approved",
+                    result={"requirement_id": "mcp-draft"},
+                )
+                self.assertEqual(approved["status"], "approved")
+                self.assertEqual(dr.list_requests(api, status="pending"), [])
+
     def test_requirement_api_and_mcp_tools(self) -> None:
         tool_names = {item["name"] for item in list_tools()}
         for name in (
             "hek_requirement_overview",
-            "hek_requirement_create",
+            "hek_requirement_propose",
             "hek_requirement_validate",
             "hek_requirement_check_phase",
             "hek_requirement_run_gates",
             "hek_requirement_archive",
         ):
             self.assertIn(name, tool_names)
+        self.assertNotIn("hek_requirement_create", tool_names)
         with tempfile.TemporaryDirectory() as directory, isolated_env():
             api, web = self._workspace(directory)
             with patch.object(
                 lifecycle_service, "OpenSpecAdapter", return_value=_CreateAdapter()
             ):
-                envelope = call_tool(
-                    "hek_requirement_create",
+                denied = handle_message(
                     {
-                        "path": str(api),
-                        "change_id": "add-search",
-                        "member_paths": [str(web)],
-                    },
+                        "jsonrpc": "2.0",
+                        "id": 0,
+                        "method": "lifecycle.requirement.create",
+                        "params": {
+                            "path": str(api),
+                            "change_id": "add-search",
+                            "member_paths": [str(web)],
+                        },
+                    }
                 )
-            self.assertEqual(envelope["status"], "ok", envelope.get("errors"))
+                assert denied is not None
+                self.assertEqual(denied["error"]["code"], -32001)
+                response_create = handle_message(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "lifecycle.requirement.create",
+                        "params": {
+                            "path": str(api),
+                            "change_id": "add-search",
+                            "member_paths": [str(web)],
+                            "channel": "desktop-gui",
+                        },
+                    }
+                )
+                assert response_create is not None
+                self.assertEqual(response_create["result"]["status"], "ok", response_create)
             overview_tool = call_tool("hek_requirement_overview", {"path": str(api)})
             self.assertEqual(overview_tool["status"], "ok")
             self.assertEqual(len(overview_tool["data"]["requirements"]), 1)

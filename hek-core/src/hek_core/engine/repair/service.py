@@ -16,6 +16,7 @@ from ...kernel.operation import Action, Plan, operation_lock
 from ...kernel.paths import PathSafetyError, ensure_safe_target
 from ...kernel.plan_store import delete_plan, load_plan_record, save_plan
 from ...kernel.versioning import read_version, utc_now
+from ..agent_management.service import analyze_agents, render_root_entry
 from ..approval.protection import check_fitness_protection
 from ..gates.config import GATES_CONFIG_REL, resolve_effective
 from ..onboarding.agent_hooks import desired_claude_hook_settings, inspect_claude_hooks
@@ -271,15 +272,33 @@ def diagnose(root: Path | str) -> dict[str, Any]:
                 remedy="Fill project facts in the GUI form or use the Agent handoff prompt",
             )
         )
-    # Root entry missing -> repairable.
+    # Agent-managed assets come from the unified normalization pipeline.
     agent = None
     if (root / ".hek" / "state" / "onboarding.json").is_file():
         try:
             agent = read_json(root / ".hek" / "state" / "onboarding.json").get("agent")
         except (OSError, ValueError):
             agent = None
+    analysis = analyze_agents(
+        root,
+        [str(agent)] if isinstance(agent, str) and agent else [],
+        include_root_entry=True,
+        include_platform_skills=True,
+        include_schema=(root / "openspec" / "config.yaml").is_file(),
+        include_mcp=True,
+        include_hooks=True,
+        include_legacy=True,
+    )
+    # Root entry missing -> repairable (repair only restores missing entries, never rewrites user content).
     root_entry = _root_entry_file(agent)
-    template_values = {"project_name": root.name}
+    root_change = next(
+        (
+            item
+            for item in analysis["files"]
+            if item["category"] == "root_entry" and item["target"] == root_entry and item["kind"] == "create"
+        ),
+        None,
+    )
     if not (root / root_entry).is_file():
         findings.append(
             _finding(
@@ -292,46 +311,43 @@ def diagnose(root: Path | str) -> dict[str, Any]:
                 target=root_entry,
             )
         )
-        content = render_template(_root_entry_template(root_entry), template_values)
-        content = content.rstrip("\n") + f"\n\n{objmarker()}\n"
+        if root_change is not None:
+            content = str(root_change["content"])
+        else:
+            content = render_root_entry(root_entry, {"project_name": root.name}, agent=agent if isinstance(agent, str) else None)
         actions.append(Action(kind="create", target=root_entry, reason="restore root entry", content=content))
-    platform_info = inspect_platform_skills(root, agent)
-    if platform_info.get("applicable") and not platform_info["current"]:
-        stale_only = bool(platform_info.get("present"))
+    platform_finding = next(
+        (item for item in analysis["findings"] if item["category"] == "platform_skills" and item["status"] == "repairable"),
+        None,
+    )
+    if platform_finding is not None:
+        stale_only = platform_finding["code"] == "onboarding.skills-stale"
         finding_id = "platform-skills-stale" if stale_only else "platform-skills-missing"
-        code = "onboarding.skills-stale" if stale_only else "onboarding.skills-missing"
-        detail = (
-            f"{platform_info['stale_count']} drifted"
-            if stale_only
-            else f"{platform_info['missing_count']} missing"
-        )
         findings.append(
             _finding(
                 finding_id,
-                code,
+                str(platform_finding["code"]),
                 "repairable",
                 "skills",
-                f"OpenSpec platform Skills in {platform_info['skill_root']} are incomplete ({detail})",
+                str(platform_finding["message"]),
                 remedy="Restore OpenSpec platform Skills from Core",
-                target=str(platform_info["skill_root"]),
+                target=str(platform_finding["target"]),
             )
         )
-        for relative, data in sorted(platform_skill_files(agent).items()):
-            target_path = root / relative
-            try:
-                if target_path.is_file() and target_path.read_bytes() == data:
-                    continue
-            except OSError:
-                pass
+        for item in analysis["files"]:
+            if item["category"] != "platform_skills":
+                continue
+            if platform_finding.get("agent") and item.get("agent") != platform_finding.get("agent"):
+                continue
             actions.append(
                 Action(
-                    kind="sync" if target_path.is_file() else "create",
-                    target=relative,
+                    kind=str(item["kind"]),
+                    target=str(item["target"]),
                     reason="restore agent platform Skills",
-                    content=data.decode("utf-8", errors="replace"),
+                    content=str(item["content"]),
                 )
             )
-    legacy_skill_dirs = legacy_engineering_skill_dirs(root)
+    legacy_skill_dirs = list(analysis["legacy_dirs"])
     if legacy_skill_dirs:
         findings.append(
             _finding(
@@ -352,19 +368,19 @@ def diagnose(root: Path | str) -> dict[str, Any]:
                     reason="remove legacy engineering Skill copy",
                 )
             )
-    hook_info = inspect_claude_hooks(root, agent)
-    if hook_info.get("applicable") and not hook_info["current"]:
-        hook_update = desired_claude_hook_settings(root, agent)
-        if hook_update.get("error") or hook_update.get("content") is None:
+    hook_finding = next((item for item in analysis["findings"] if item["category"] == "hooks"), None)
+    if hook_finding is not None:
+        hook_path = str(hook_finding["target"])
+        if hook_finding["status"] == "manual":
             findings.append(
                 _finding(
                     "agent-hooks-invalid",
                     "onboarding.hooks-invalid",
                     "manual",
                     "hooks",
-                    f"Claude Code governance hooks cannot be installed: {hook_update.get('error') or hook_info.get('error')}",
-                    remedy=f"Fix JSON in {hook_info['path']} and rerun repair",
-                    target=str(hook_info["path"]),
+                    f"Claude Code governance hooks cannot be installed: {hook_finding['message']}",
+                    remedy=f"Fix JSON in {hook_path} and rerun repair",
+                    target=hook_path,
                 )
             )
         else:
@@ -374,33 +390,34 @@ def diagnose(root: Path | str) -> dict[str, Any]:
                     "onboarding.hooks-missing",
                     "repairable",
                     "hooks",
-                    f"Claude Code governance hooks missing in {hook_info['path']}",
+                    f"Claude Code governance hooks missing in {hook_path}",
                     remedy="Install HEK PreToolUse/Stop governance hooks for Claude Code",
-                    target=str(hook_info["path"]),
+                    target=hook_path,
                 )
             )
-            hook_path = root / hook_info["path"]
-            actions.append(
-                Action(
-                    kind="sync" if hook_path.is_file() else "create",
-                    target=hook_info["path"],
-                    reason="install Claude Code governance hooks",
-                    content=hook_update["content"],
-                )
-            )
-    mcp_info = inspect_agent_mcp(root, agent)
-    if mcp_info.get("applicable") and not mcp_info["current"]:
-        mcp_update = desired_agent_mcp_settings(root, agent)
-        if mcp_update.get("error") or mcp_update.get("content") is None:
+            for item in analysis["files"]:
+                if item["category"] == "hooks":
+                    actions.append(
+                        Action(
+                            kind=str(item["kind"]),
+                            target=str(item["target"]),
+                            reason="install Claude Code governance hooks",
+                            content=str(item["content"]),
+                        )
+                    )
+    mcp_finding = next((item for item in analysis["findings"] if item["category"] == "mcp"), None)
+    if mcp_finding is not None:
+        mcp_path_value = str(mcp_finding["target"])
+        if mcp_finding["status"] == "manual":
             findings.append(
                 _finding(
                     "agent-mcp-invalid",
                     "onboarding.mcp-invalid",
                     "manual",
                     "mcp",
-                    f"HEK MCP configuration cannot be installed: {mcp_update.get('error') or mcp_info.get('error')}",
-                    remedy=f"Fix {mcp_info['path']} and rerun repair",
-                    target=str(mcp_info["path"]),
+                    str(mcp_finding["message"]),
+                    remedy=f"Fix {mcp_path_value} and rerun repair",
+                    target=mcp_path_value,
                 )
             )
         else:
@@ -410,48 +427,42 @@ def diagnose(root: Path | str) -> dict[str, Any]:
                     "onboarding.mcp-missing",
                     "repairable",
                     "mcp",
-                    f"HEK MCP server not registered in {mcp_info['path']}",
+                    f"HEK MCP server not registered in {mcp_path_value}",
                     remedy="Install/refresh HEK MCP server configuration for the agent",
-                    target=str(mcp_info["path"]),
+                    target=mcp_path_value,
                 )
             )
-            mcp_path = root / mcp_info["path"]
-            actions.append(
-                Action(
-                    kind="sync" if mcp_path.is_file() else "create",
-                    target=mcp_info["path"],
-                    reason="install HEK MCP server configuration",
-                    content=mcp_update["content"],
-                )
+            for item in analysis["files"]:
+                if item["category"] == "mcp":
+                    actions.append(
+                        Action(
+                            kind=str(item["kind"]),
+                            target=str(item["target"]),
+                            reason="install HEK MCP server configuration",
+                            content=str(item["content"]),
+                        )
+                    )
+    schema_finding = next((item for item in analysis["findings"] if item["category"] == "openspec_schema"), None)
+    if schema_finding is not None:
+        findings.append(
+            _finding(
+                "openspec-schema-missing",
+                "openspec.schema-missing",
+                "repairable",
+                "openspec",
+                str(schema_finding["message"]),
+                remedy="Restore the bundled OpenSpec schemas (harness-engineering, harness-quick)",
+                target="openspec/schemas/harness-engineering",
             )
-    if (root / "openspec" / "config.yaml").is_file():
-        schema_info = inspect_openspec_schema(root)
-        if not schema_info["current"]:
-            detail = f"{schema_info['missing_count']} missing, {schema_info['stale_count']} drifted"
-            findings.append(
-                _finding(
-                    "openspec-schema-missing",
-                    "openspec.schema-missing",
-                    "repairable",
-                    "openspec",
-                    f"harness-engineering OpenSpec schema is incomplete ({detail})",
-                    remedy="Restore the bundled harness-engineering schema",
-                    target="openspec/schemas/harness-engineering",
-                )
-            )
-            for relative, data in sorted(openspec_schema_files().items()):
-                target_path = root / relative
-                try:
-                    if target_path.is_file() and target_path.read_bytes() == data:
-                        continue
-                except OSError:
-                    pass
+        )
+        for item in analysis["files"]:
+            if item["category"] == "openspec_schema":
                 actions.append(
                     Action(
-                        kind="sync" if target_path.is_file() else "create",
-                        target=relative,
+                        kind=str(item["kind"]),
+                        target=str(item["target"]),
                         reason="restore OpenSpec harness-engineering schema",
-                        content=data.decode("utf-8", errors="replace"),
+                        content=str(item["content"]),
                     )
                 )
     stale_refs = find_stale_references(root)

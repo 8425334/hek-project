@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QObject
+import json
+from typing import Any
+
+from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QWidget
 
 from ..async_task import AsyncTaskSignals, submit
@@ -13,6 +16,9 @@ from ..services.core_i18n import localize_diagnostic
 
 
 class ApprovalConfigController(QObject):
+    applied = Signal()
+    closed = Signal()
+
     def __init__(
         self,
         parent_widget: QWidget,
@@ -72,6 +78,7 @@ class ApprovalConfigController(QObject):
         dialog.apply_requested.connect(self.apply)
         dialog.refresh_requested.connect(self.refresh)
         dialog.cancel_requested.connect(self.cancel)
+        dialog.config_edited.connect(self.config_edited)
         dialog.finished.connect(lambda _result, d=dialog: self._on_dialog_closed(d))
         self._root = str(project_root)
         self._plan_id = ""
@@ -109,6 +116,7 @@ class ApprovalConfigController(QObject):
         self._plan_seq += 1
         self._apply_seq += 1
         dialog.deleteLater()
+        self.closed.emit()
 
     # ── get ───────────────────────────────────────────────────────────────
     def refresh(self) -> None:
@@ -138,6 +146,30 @@ class ApprovalConfigController(QObject):
             return
         self._pending_status = ""
         self._dialog.set_error(str(error) or tr("common.unknown_error"))
+
+    # ── table config ──────────────────────────────────────────────────────
+    @staticmethod
+    def _fallback_serialize(config: dict[str, Any]) -> str:
+        # Flow-style JSON is accepted by Core's YAML subset parser; tests may
+        # inject lightweight service fakes without a ``serialize`` method.
+        return json.dumps(config, ensure_ascii=False, separators=(",", ":"))
+
+    def config_edited(self, config: object) -> None:
+        dialog = self._dialog
+        if dialog is None or not isinstance(config, dict):
+            return
+        try:
+            serialize = getattr(self._service, "serialize", None)
+            text = (
+                str(serialize(config))
+                if callable(serialize)
+                else self._fallback_serialize(config)
+            )
+        except Exception as exc:  # noqa: BLE001 - surface as dialog error
+            dialog.set_error(str(exc) or tr("common.unknown_error"))
+            return
+        self._plan_id = ""
+        dialog.set_yaml_text(text)
 
     # ── plan ──────────────────────────────────────────────────────────────
     def plan(self, yaml_text: str) -> None:
@@ -205,6 +237,7 @@ class ApprovalConfigController(QObject):
             "approval_config.applied", digest=digest, backup_id=backup_id
         )
         self.refresh()
+        self.applied.emit()
 
     def _on_apply_failed(self, seq: int, error: object) -> None:
         if seq != self._apply_seq or self._dialog is None:

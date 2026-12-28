@@ -48,7 +48,9 @@ class LifecycleService:
         *,
         schema: str = "harness-engineering",
         description: str | None = None,
+        goal: str | None = None,
         workspace_id: str | None = None,
+        profile: str | None = None,
     ) -> dict[str, Any]:
         return dict(
             self._load().create_requirement(
@@ -57,6 +59,23 @@ class LifecycleService:
                 [str(path) for path in member_paths],
                 schema=schema,
                 description=description,
+                goal=goal,
+                workspace_id=workspace_id,
+                profile=profile,
+            )
+        )
+
+    def validate_requirement_draft(
+        self,
+        project_root: str | Path,
+        draft: dict[str, Any],
+        *,
+        workspace_id: str | None = None,
+    ) -> dict[str, Any]:
+        return dict(
+            self._load().validate_requirement_draft(
+                Path(project_root),
+                dict(draft),
                 workspace_id=workspace_id,
             )
         )
@@ -74,13 +93,69 @@ class LifecycleService:
             )
         )
 
+    def check_requirement_phase(
+        self,
+        project_root: str | Path,
+        requirement_id: str,
+        phase: str,
+        *,
+        tier: str | None = None,
+        workspace_id: str | None = None,
+    ) -> dict[str, Any]:
+        return dict(
+            self._load().check_requirement_phase(
+                Path(project_root),
+                requirement_id,
+                phase,
+                tier=tier,
+                workspace_id=workspace_id,
+            )
+        )
+
+    def workflow_profile_info(
+        self,
+        project_root: str | Path,
+        *,
+        change_id: str | None = None,
+        workspace_id: str | None = None,
+    ) -> dict[str, Any]:
+        return dict(
+            self._load().workflow_profile_info(
+                Path(project_root),
+                change_id=change_id,
+                workspace_id=workspace_id,
+            )
+        )
+
+    def plan_workflow_upgrade(
+        self,
+        project_root: str | Path,
+        requirement_id: str,
+        target_profile: str,
+        *,
+        workspace_id: str | None = None,
+    ) -> dict[str, Any]:
+        return dict(
+            self._load().plan_workflow_upgrade(
+                Path(project_root),
+                requirement_id,
+                target_profile,
+                workspace_id=workspace_id,
+            )
+        )
+
+    def apply_workflow_upgrade(
+        self, project_root: str | Path, plan_id: str
+    ) -> dict[str, Any]:
+        return dict(self._load().apply_workflow_upgrade(Path(project_root), plan_id))
+
     def run_requirement_gates(
         self,
         project_root: str | Path,
         requirement_id: str,
         *,
         stage: str = "review",
-        tier: str = "normal",
+        tier: str | None = None,
         workspace_id: str | None = None,
     ) -> dict[str, Any]:
         return dict(

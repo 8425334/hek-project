@@ -6,7 +6,7 @@ import getpass
 import threading
 from typing import Any
 
-from PySide6.QtCore import QObject
+from PySide6.QtCore import QObject, Signal
 
 from ..async_task import AsyncTaskSignals, submit, submit_progress
 from ..components.confirm_dialog import ConfirmDialog
@@ -288,6 +288,8 @@ class WorkspaceGatesController(_GatesLayerController):
 class GatesController(QObject):
     """Drives the Project Detail gates dialog (custom gates, overrides, runs)."""
 
+    configure_approvers_requested = Signal(str)
+
     def __init__(
         self,
         parent_widget: Any,
@@ -308,6 +310,7 @@ class GatesController(QObject):
         self._digest = ""
         self._plan_id = ""
         self._approval_dialog: RequestDialog | None = None
+        self._approval_config_pending = False
         self._run_event: threading.Event | None = None
         self._load_seq = 0
         self._quiet_load = False
@@ -371,6 +374,7 @@ class GatesController(QObject):
         dialog = self._dialog
         self._dialog = None
         self._root = ""
+        self._approval_config_pending = False
         self._close_approval()
         if dialog is not None:
             try:
@@ -385,6 +389,7 @@ class GatesController(QObject):
         if self._dialog is dialog:
             self._dialog = None
             self._root = ""
+            self._approval_config_pending = False
             if self._run_event is not None:
                 self._run_event.set()
             self._close_approval()
@@ -522,11 +527,42 @@ class GatesController(QObject):
             dialog.set_preview(preview["preview"])
         else:
             errors = preview.get("errors") if isinstance(preview, dict) else None
-            dialog.set_preview_error("; ".join(str(e) for e in errors or [tr("common.unknown_error")]))
+            error_code = str(preview.get("error_code") or "") if isinstance(preview, dict) else ""
+            dialog.set_preview_error(
+                "; ".join(str(e) for e in errors or [tr("common.unknown_error")]),
+                error_code=error_code,
+            )
         dialog.confirm_requested.connect(lambda d=dialog: self._confirm_approval(d))
+        dialog.configure_approvers_requested.connect(
+            lambda d=dialog: self._configure_approvers(d)
+        )
         dialog.finished.connect(lambda _r, d=dialog: self._on_approval_closed(d))
         self._approval_dialog = dialog
         dialog.open()
+
+    def _configure_approvers(self, dialog: RequestDialog) -> None:
+        if self._approval_dialog is not dialog:
+            return
+        root = self._root
+        if not root:
+            return
+        self._approval_dialog = None
+        self._approval_config_pending = True
+        try:
+            dialog.blockSignals(True)
+            dialog.reject()
+            dialog.blockSignals(False)
+            dialog.deleteLater()
+        except RuntimeError:
+            pass
+        self.configure_approvers_requested.emit(root)
+
+    def resume_approval(self) -> None:
+        if not self._approval_config_pending:
+            return
+        self._approval_config_pending = False
+        if self._dialog is not None and self._root:
+            self.approve()
 
     def _confirm_approval(self, dialog: RequestDialog) -> None:
         if self._dialog is None or not self._root or not self._digest:

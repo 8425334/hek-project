@@ -51,3 +51,7 @@ class SectionHeader(QWidget):
 
     def add_action(self, button: QPushButton) -> None:
         self._layout.addWidget(button, 0, Qt.AlignmentFlag.AlignVCenter)
+
+    def add_meta(self, widget: QWidget) -> None:
+        """Add descriptive text next to the section title, before the stretch."""
+        self._layout.insertWidget(self._layout.count() - 1, widget, 0, Qt.AlignmentFlag.AlignVCenter)

@@ -213,21 +213,30 @@ class _ReaderThread(QThread):
         super().__init__(parent)
         self._session = session
         self._running = True
+        self._pending = 0
 
     def stop(self) -> None:
         self._running = False
 
+    @property
+    def pending(self) -> int:
+        return self._pending
+
     def run(self) -> None:  # pragma: no cover - exercised through the widget
         try:
-            while self._running:
+            # Always attempt one read before honoring stop: buffered PTY output
+            # produced before exit/termination must be drained, not discarded.
+            while True:
                 data = self._session.read(4096)
                 if not data:
-                    if not self._session.is_alive:
+                    if not self._running or not self._session.is_alive:
                         break
                     continue
+                self._pending += 1
                 try:
                     self.data_received.emit(bytes(data))
                 except RuntimeError:
+                    self._pending = max(0, self._pending - 1)
                     break
         finally:
             try:
@@ -312,6 +321,11 @@ class TerminalWidget(QWidget):
     def running(self) -> bool:
         return self._running
 
+    def has_pending_output(self) -> bool:
+        """True while reader output signals are still queued for rendering."""
+        reader = self._reader
+        return bool(reader is not None and reader.pending > 0)
+
     @property
     def argv(self) -> list[str]:
         return list(self._argv)
@@ -344,6 +358,20 @@ class TerminalWidget(QWidget):
 
     def screen_text(self) -> str:
         return "\n".join(self.display_lines())
+
+    def transcript_text(self, *, max_lines: int = 1000) -> str:
+        """Return scrollback + current screen as plain text for live output views."""
+        if self._screen is None:
+            return "\n".join(getattr(self, "_fallback_lines", []))
+        cols = self._screen.columns
+        total = len(self._screen.scrollback) + self._screen.lines
+        start_row = self._screen.history_base + max(0, total - max_lines)
+        lines: list[str] = []
+        for row in range(max(0, total - max_lines), total):
+            lines.append(self._line_text(self._row_at(start_row + row), cols).rstrip())
+        while lines and not lines[-1]:
+            lines.pop()
+        return "\n".join(lines)
 
     def viewport_text(self) -> str:
         """Return the currently visible viewport (history + live screen)."""
@@ -384,6 +412,9 @@ class TerminalWidget(QWidget):
         env: dict[str, str] | None = None,
     ) -> bool:
         self.stop_process()
+        # A new process resets the screen; drop any old reader reference so
+        # stale queued signals cannot leak into the fresh session.
+        self._reader = None
         self._argv = list(argv)
         self._cwd = str(cwd)
         self._reset_screen()
@@ -411,10 +442,9 @@ class TerminalWidget(QWidget):
 
     def stop_process(self) -> None:
         reader = self._reader
-        self._reader = None
         session = self._session
         self._session = None
-        was_running = self._running or session is not None
+        was_running = self._running
         if reader is not None:
             reader.stop()
         if session is not None:
@@ -422,12 +452,18 @@ class TerminalWidget(QWidget):
                 session.terminate()
             except Exception:  # noqa: BLE001
                 pass
+        # Let the reader drain output that was already buffered by the PTY
+        # before closing the session. The reader reference stays in place so
+        # queued data_received signals are still accepted and rendered.
+        if reader is not None and reader.isRunning():
+            reader.wait(800)
+        if session is not None:
             try:
                 session.close()
             except Exception:  # noqa: BLE001
                 pass
         if reader is not None and reader.isRunning():
-            reader.wait(800)
+            reader.wait(300)
         self._running = False
         self._cursor_timer.stop()
         self._cursor_blink_on = True
@@ -687,6 +723,8 @@ class TerminalWidget(QWidget):
         sender = self.sender()
         if sender is not None and sender is not self._reader:
             return
+        if isinstance(sender, _ReaderThread):
+            sender._pending = max(0, sender._pending - 1)
         if isinstance(data, (bytes, bytearray)):
             payload = bytes(data)
         elif isinstance(data, str):

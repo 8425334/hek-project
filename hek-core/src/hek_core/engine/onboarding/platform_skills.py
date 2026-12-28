@@ -21,6 +21,8 @@ from ...config import assets_root
 
 OPENSPEC_SCHEMA_REL = "openspec/schemas/harness-engineering"
 OPENSPEC_SCHEMA_NAME = "harness-engineering"
+OPENSPEC_QUICK_SCHEMA_NAME = "harness-quick"
+OPENSPEC_SCHEMA_NAMES = (OPENSPEC_SCHEMA_NAME, OPENSPEC_QUICK_SCHEMA_NAME)
 OPENSPEC_SKILL_NAMES: tuple[str, ...] = (
     "openspec-explore",
     "openspec-propose",
@@ -55,12 +57,14 @@ def _asset_tree(source: Path) -> dict[str, bytes]:
 
 
 def openspec_schema_files() -> dict[str, bytes]:
-    """Return ``openspec/schemas/harness-engineering/**`` -> bytes."""
-    source = assets_root() / "openspec" / "schema" / OPENSPEC_SCHEMA_NAME
-    return {
-        f"{OPENSPEC_SCHEMA_REL}/{relative}": data
-        for relative, data in _asset_tree(source).items()
-    }
+    """Return bundled OpenSpec schema files (harness-engineering + harness-quick)."""
+    files: dict[str, bytes] = {}
+    for schema_name in OPENSPEC_SCHEMA_NAMES:
+        source = assets_root() / "openspec" / "schema" / schema_name
+        base = f"openspec/schemas/{schema_name}"
+        for relative, data in _asset_tree(source).items():
+            files[f"{base}/{relative}"] = data
+    return files
 
 
 def _openspec_skill_assets() -> dict[str, bytes]:
@@ -83,11 +87,12 @@ def platform_skill_files(agent: str | AgentSpec | None) -> dict[str, bytes]:
         data = openspec_skills.get(f"{name}/SKILL.md")
         if data is not None:
             files[f"{skill_root}/{name}/SKILL.md"] = data
-    if spec.id == "claude":
+    command_root = (spec.command_root or "").rstrip("/")
+    if command_root:
         for name in OPENSPEC_COMMAND_FILES:
             data = _openspec_command_assets().get(name)
             if data is not None:
-                files[f".claude/commands/opsx/{name}"] = data
+                files[f"{command_root}/{name}"] = data
     return files
 
 
@@ -188,6 +193,8 @@ def managed_skill_manifest(agent: str | AgentSpec | None) -> dict[str, str]:
 
 __all__ = [
     "OPENSPEC_COMMAND_FILES",
+    "OPENSPEC_QUICK_SCHEMA_NAME",
+    "OPENSPEC_SCHEMA_NAMES",
     "OPENSPEC_SCHEMA_NAME",
     "OPENSPEC_SCHEMA_REL",
     "OPENSPEC_SKILL_NAMES",

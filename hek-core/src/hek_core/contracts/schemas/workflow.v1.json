@@ -1,0 +1,25 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "HEK v2 Workflow Profile Pin v1",
+  "type": "object",
+  "required": ["profile", "selected_at", "selected_by"],
+  "properties": {
+    "profile": { "type": "string", "enum": ["simple", "standard", "strict"] },
+    "selected_at": { "type": "string", "minLength": 1 },
+    "selected_by": { "type": "string", "enum": ["desktop-gui"] },
+    "history": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["from", "to", "at", "actor"],
+        "properties": {
+          "from": { "type": ["string", "null"], "enum": ["simple", "standard", null] },
+          "to": { "type": "string", "enum": ["simple", "standard", "strict"] },
+          "at": { "type": "string", "minLength": 1 },
+          "actor": { "type": "string", "minLength": 1 },
+          "receipt_id": { "type": "string", "minLength": 1 }
+        }
+      }
+    }
+  }
+}

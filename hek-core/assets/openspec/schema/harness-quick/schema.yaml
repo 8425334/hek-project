@@ -1,0 +1,26 @@
+name: harness-quick
+version: 1
+description: Lightweight OpenSpec change for simple, low-risk code changes (proposal + tasks only)
+artifacts:
+  - id: proposal
+    generates: proposal.md
+    description: Short statement of the change and its intent
+    template: proposal.md
+    instruction: |
+      Briefly explain why the change is needed and what will change. Keep it
+      concise: this schema is for simple, low-risk changes.
+    requires: []
+  - id: tasks
+    generates: tasks.md
+    description: Short implementation checklist for the change
+    template: tasks.md
+    instruction: |
+      List the implementation and verification tasks as `- [ ] X.Y ...`
+      checkboxes. Keep this file as the task progress source.
+    requires: [proposal]
+apply:
+  requires: [tasks]
+  tracks: tasks.md
+  instruction: |
+    Execute the pending tasks in tasks.md, verify each change, then mark the
+    corresponding OpenSpec task complete. Archive through OpenSpec when done.

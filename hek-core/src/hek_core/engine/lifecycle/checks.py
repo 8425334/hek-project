@@ -10,6 +10,8 @@ from ...contracts import validate
 from ..gates.config import resolve_effective
 from ..gates.runner import TIER_RANK, VALID_STAGES, VALID_TIERS
 from ..governance import change_skip_specs
+from ..workflow.profiles import resolve_workflow, workflow_view
+from ..workflow.reflection import validate_reflection
 
 PHASES = ("EXPLORE", "PROPOSE", "DESIGN", "EXECUTE", "REVIEW", "SYNC", "ARCHIVE")
 
@@ -73,6 +75,7 @@ def check_gate_evidence(
     stage: str,
     *,
     tier: str | None = None,
+    min_tier: str | None = None,
     report_path: Path | None = None,
 ) -> dict[str, Any]:
     """Validate that a change carries a current, hard-gate-passing gate-report v1."""
@@ -112,6 +115,17 @@ def check_gate_evidence(
             diagnostics.append(_diag("gates.report-invalid", f"invalid tier: {tier}"))
         elif report.get("tier") != tier:
             diagnostics.append(_diag("gates.report-invalid", f"report tier {report.get('tier')} does not match {tier}"))
+    if min_tier is not None:
+        if min_tier not in VALID_TIERS:
+            diagnostics.append(_diag("gates.report-invalid", f"invalid minimum tier: {min_tier}"))
+        elif TIER_RANK.get(str(report.get("tier")), 2) < TIER_RANK[min_tier]:
+            diagnostics.append(
+                _diag(
+                    "gates.tier-below-profile",
+                    f"gate report tier {report.get('tier')!r} is below the profile minimum {min_tier!r}",
+                    remedy=f"Rerun gates at tier {min_tier} or higher",
+                )
+            )
     effective_resolved = resolve_effective(root)
     if effective_resolved["blocked"]:
         diagnostics.extend(item.to_dict() for item in effective_resolved["diagnostics"] if item.level == "blocked")
@@ -224,19 +238,50 @@ def check_phase(
             "exit_code": 2,
             "diagnostics": [_diag("spec.missing", f"change not found: openspec/changes/{change_id}", area="lifecycle")],
         }
+    resolved = resolve_workflow(change_dir)
+    workflow = workflow_view(resolved)
+    if not resolved["valid"]:
+        return {
+            "ok": False,
+            "phase": phase,
+            "change_id": change_id,
+            "exit_code": 2,
+            "profile": resolved.get("profile"),
+            "workflow": workflow,
+            "diagnostics": list(resolved.get("diagnostics") or []),
+        }
+    rules = resolved["rules"]
+    profile = str(resolved["profile"])
+    active_phases = list(rules["active_phases"])
+    if phase not in active_phases:
+        info = _diag(
+            "workflow.phase-inactive",
+            f"phase {phase} is not active for the {profile} workflow profile",
+            level="info",
+            area="workflow",
+        )
+        return {
+            "ok": True,
+            "phase": phase,
+            "change_id": change_id,
+            "exit_code": 0,
+            "profile": profile,
+            "workflow": workflow,
+            "diagnostics": [info],
+        }
     workspace = _workspace_block(change_dir)
     skip_specs = change_skip_specs(change_dir)
     for required in ("proposal.md", "tasks.md"):
         if not (change_dir / required).is_file():
             diagnostics.append(_diag("spec.missing", f"{required} is missing", area="lifecycle", remedy=f"Create openspec/changes/{change_id}/{required}"))
-    if phase in ("DESIGN", "EXECUTE", "REVIEW", "SYNC", "ARCHIVE"):
+    if phase in ("DESIGN", "EXECUTE", "REVIEW", "SYNC", "ARCHIVE") and rules["requires_design_specs"]:
         if not (change_dir / "design.md").is_file() and not skip_specs:
             diagnostics.append(_diag("spec.missing", "design.md is missing", area="lifecycle", remedy="Create design.md or use a coordinator change"))
         specs_dir = change_dir / "specs"
         spec_files = list(specs_dir.rglob("*.md")) if specs_dir.is_dir() else []
         if not spec_files and not skip_specs:
             diagnostics.append(_diag("spec.missing", "at least one local spec is required under specs/**/*.md", area="lifecycle"))
-    if phase in ("EXECUTE", "REVIEW", "SYNC", "ARCHIVE"):
+    if phase in ("EXECUTE", "REVIEW", "SYNC", "ARCHIVE") and rules["approval_required"]:
         from ..approval.center import verify_approval
 
         scope = "coordinator" if workspace and workspace.get("role") == "coordinator" else "design"
@@ -258,11 +303,43 @@ def check_phase(
             diagnostics.extend(verification["diagnostics"])
     if phase in ("REVIEW", "SYNC"):
         stage = "review" if phase == "REVIEW" else "sync"
-        # A review report may satisfy review-phase checks; sync requires sync evidence.
-        evidence = check_gate_evidence(root, change_id, stage, tier=tier, report_path=gate_report_path)
-        if not evidence["ok"]:
-            diagnostics.extend(evidence["diagnostics"])
+        if stage in rules["gate_stages"]:
+            # A review report may satisfy review-phase checks; sync requires sync evidence.
+            evidence = check_gate_evidence(
+                root,
+                change_id,
+                stage,
+                tier=tier,
+                min_tier=rules.get("gate_min_tier"),
+                report_path=gate_report_path,
+            )
+            if not evidence["ok"]:
+                diagnostics.extend(evidence["diagnostics"])
+    reflection_stages = set(rules["reflection_stages"])
+    reflection_checks: list[str] = []
+    if phase == "DESIGN" and "design" in reflection_stages:
+        reflection_checks.append("design")
+    if phase == "REVIEW" and "review" in reflection_stages:
+        reflection_checks.append("review")
+    if phase == "ARCHIVE" and not rules.get("legacy"):
+        reflection_checks.extend(stage for stage in rules["reflection_stages"] if stage not in reflection_checks)
+    for stage in reflection_checks:
+        checked = validate_reflection(root, change_id, stage)
+        if not checked["ok"]:
+            diagnostics.extend(checked["diagnostics"])
     if phase == "ARCHIVE":
+        if not rules.get("legacy"):
+            for stage in rules["gate_stages"]:
+                evidence = check_gate_evidence(
+                    root,
+                    change_id,
+                    stage,
+                    tier=tier,
+                    min_tier=rules.get("gate_min_tier"),
+                    report_path=gate_report_path if stage == "review" else None,
+                )
+                if not evidence["ok"]:
+                    diagnostics.extend(evidence["diagnostics"])
         from ..federation.coordinator import check_coordinator_archive
 
         member_paths: dict[str, Path] | None = None
@@ -280,5 +357,7 @@ def check_phase(
         "phase": phase,
         "change_id": change_id,
         "exit_code": 0 if ok else 2,
+        "profile": profile,
+        "workflow": workflow,
         "diagnostics": diagnostics,
     }

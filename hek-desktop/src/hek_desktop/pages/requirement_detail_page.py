@@ -9,20 +9,22 @@ overview of projects and requirements.
 
 from __future__ import annotations
 
-from PySide6.QtWidgets import QStackedWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QStackedWidget, QVBoxLayout, QWidget
 
 from ..async_task import AsyncTaskSignals, submit
-from ..components.lifecycle import RequirementDetailView
+from ..components.lifecycle import AgentDock, RequirementDetailView
 from ..components.page_header import PageHeader
 from ..components.state_views import ErrorState, LoadingState
 from ..i18n import tr
 from ..navigation import Navigator, PageKey
+from ..services.approval_config_service import ApprovalConfigService
 from ..services.desktop_request_service import DesktopRequestService
 from ..services.lifecycle_service import LifecycleService
 from ..services.scope_service import WorkspaceScope, WorkspaceScopeService
 from ..services.workspace_service import WorkspaceNotFound, WorkspaceService
 from ..ui.project_events import ProjectEventHub
 from ..ui.style import apply_style, make_icon_button
+from .approval_config_controller import ApprovalConfigController
 from .base_page import Page
 from .lifecycle_controller import RequirementDetailController
 
@@ -38,6 +40,8 @@ class RequirementDetailPage(Page):
         lifecycle_service: LifecycleService | None = None,
         desktop_request_service: DesktopRequestService | None = None,
         scope_service: WorkspaceScopeService | None = None,
+        terminal_session_factory: object | None = None,
+        approval_config_service: ApprovalConfigService | None = None,
     ) -> None:
         super().__init__(navigator)
         self.setObjectName("page")
@@ -47,9 +51,14 @@ class RequirementDetailPage(Page):
         self._desktop_request_service = (
             desktop_request_service or DesktopRequestService()
         )
+        self._approval_config_service = (
+            approval_config_service or ApprovalConfigService()
+        )
+        self._terminal_session_factory = terminal_session_factory
         self._request_seq = 0
         self._workspace_id = ""
         self._requirement_id = ""
+        self._handoff_summary = ""
         self._scope: WorkspaceScope | None = None
         self._state = "loading"
         self._last_error: str | None = None
@@ -62,6 +71,9 @@ class RequirementDetailPage(Page):
         apply_style(self)
 
         self._events = ProjectEventHub(self, self._event_roots)
+        self._approval_config_controller = ApprovalConfigController(
+            self, self._approval_config_service
+        )
         self._controller = RequirementDetailController(
             self,
             self.detail_view,
@@ -70,6 +82,14 @@ class RequirementDetailPage(Page):
             self._requirement_id,
             self._desktop_request_service,
             events=self._events,
+            agent_dock=self.agent_dock,
+            terminal_session_factory=self._terminal_session_factory,
+        )
+        self._controller.configure_approvers_requested.connect(
+            self._open_approval_config
+        )
+        self._approval_config_controller.closed.connect(
+            self._on_approval_config_closed
         )
         self._controller.loaded.connect(self._on_requirement_loaded)
         self._controller.archived.connect(self._on_requirement_archived)
@@ -127,11 +147,13 @@ class RequirementDetailPage(Page):
 
     def _build_ready_state(self) -> QWidget:
         widget = QWidget(self)
-        layout = QVBoxLayout(widget)
+        layout = QHBoxLayout(widget)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(12)
         self.detail_view = RequirementDetailView(widget)
-        layout.addWidget(self.detail_view, 1)
+        self.agent_dock = AgentDock(widget)
+        layout.addWidget(self.detail_view, 3)
+        layout.addWidget(self.agent_dock, 2)
         return widget
 
     # ── accessors ─────────────────────────────────────────────────────────
@@ -156,6 +178,7 @@ class RequirementDetailPage(Page):
         self,
         workspace_id: str | None = None,
         requirement_id: str | None = None,
+        handoff_summary: str | None = None,
         **_kwargs: object,
     ) -> None:
         if not workspace_id:
@@ -165,16 +188,28 @@ class RequirementDetailPage(Page):
         if not requirement_id:
             self.navigator.go(PageKey.WORKSPACE_OVERVIEW, workspace_id=workspace_id)
             return
-        self.set_requirement(str(workspace_id), str(requirement_id))
+        self.set_requirement(
+            str(workspace_id),
+            str(requirement_id),
+            handoff_summary=handoff_summary,
+        )
 
     def on_leave(self) -> None:
         self._clear()
 
-    def set_requirement(self, workspace_id: str, requirement_id: str) -> None:
+    def set_requirement(
+        self,
+        workspace_id: str,
+        requirement_id: str,
+        *,
+        handoff_summary: str | None = None,
+    ) -> None:
         self._workspace_id = str(workspace_id)
         self._requirement_id = str(requirement_id)
         self._clear()
         self._requirement_id = str(requirement_id)
+        self._handoff_summary = str(handoff_summary or "").strip()
+        self._controller.set_handoff(self._handoff_summary)
         self._set_state("loading")
         self._request_seq += 1
         seq = self._request_seq
@@ -183,12 +218,24 @@ class RequirementDetailPage(Page):
     def _load_scope(self, workspace_id: str) -> WorkspaceScope:
         return self._scope_service.load(workspace_id)
 
+    def _open_approval_config(self, project_root: str, project_name: str) -> None:
+        if not project_root:
+            return
+        self._approval_config_controller.open(project_root, project_name)
+
+    def _on_approval_config_closed(self) -> None:
+        if self._state == "ready":
+            self._controller.resume_approval()
+
     def _clear(self) -> None:
         self._request_seq += 1
         self._controller.stop()
+        self._approval_config_controller.close()
         self._events.stop()
         self._scope = None
         self._last_error = None
+        self.agent_dock.clear_events()
+        self.agent_dock.set_status("idle")
         self.header.set_titles(tr("lifecycle.detail.page_title"), "")
         self.error_state.set_message(tr("lifecycle.error_title"))
 
@@ -209,7 +256,11 @@ class RequirementDetailPage(Page):
 
     def _retry(self) -> None:
         if self._workspace_id and self._requirement_id:
-            self.set_requirement(self._workspace_id, self._requirement_id)
+            self.set_requirement(
+                self._workspace_id,
+                self._requirement_id,
+                handoff_summary=self._handoff_summary,
+            )
 
     def _back_to_workspace(self) -> None:
         if self._workspace_id:
@@ -221,6 +272,7 @@ class RequirementDetailPage(Page):
 
     def _on_requirement_loaded(self, requirement_id: str) -> None:
         self.subtitle_label.setText(requirement_id)
+        self.agent_dock.set_context(requirement_id)
 
     def _on_requirement_archived(self, requirement_id: str) -> None:
         workspace_id = self._workspace_id

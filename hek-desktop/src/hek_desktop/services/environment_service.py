@@ -32,14 +32,21 @@ CORE_TOOLS: tuple[tuple[str, str, str], ...] = (
 REQUIRED_RUNTIME_KEYS: tuple[str, ...] = ("python", "node", "openspec", "core")
 CORE_VERSION_KEY = "core"
 
+def _optional_agent_tools() -> tuple[tuple[str, str, str], ...]:
+    """Derive optional agent probes from the Core managed descriptor registry."""
+    try:
+        from hek_core.adapters.agents.registry import managed_agents  # type: ignore[import-not-found]
+
+        return tuple(
+            (spec.id, spec.label, spec.command or spec.id)
+            for spec in managed_agents()
+        )
+    except Exception:  # noqa: BLE001 - Core descriptors unavailable
+        return ()
+
+
 # (key, display name, executable) — shown only when detected.
-OPTIONAL_AGENT_TOOLS: tuple[tuple[str, str, str], ...] = (
-    ("claude", "Claude Code", "claude"),
-    ("codex", "Codex", "codex"),
-    ("opencode", "OpenCode", "opencode"),
-    ("cursor", "Cursor", "cursor"),
-    ("gemini", "Gemini CLI", "gemini"),
-)
+OPTIONAL_AGENT_TOOLS: tuple[tuple[str, str, str], ...] = _optional_agent_tools()
 
 
 @dataclass(frozen=True)

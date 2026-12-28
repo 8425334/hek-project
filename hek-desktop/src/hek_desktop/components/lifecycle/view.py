@@ -184,6 +184,7 @@ class LifecycleView(QWidget):
             target = wanted if wanted in self._by_id else str(self._requirements[0]["requirement_id"])
             self.select_requirement(target)
         self._render_all()
+        self._update_summary()
 
     def set_result(self, text: str, *, error: bool = False) -> None:
         self.result_label.setText(text)
@@ -260,13 +261,16 @@ class LifecycleView(QWidget):
                     )
                 )
 
-    def retranslate(self, *_args: object) -> None:
-        if self._loading:
-            self.loading_label.setText(tr("lifecycle.loading"))
+    def _update_summary(self) -> None:
         count = int(
             self._overview.get("count", len(self._requirements)) or 0
         )
         self.summary_label.setText(tr("lifecycle.summary", count=count))
+
+    def retranslate(self, *_args: object) -> None:
+        if self._loading:
+            self.loading_label.setText(tr("lifecycle.loading"))
+        self._update_summary()
         self._update_filter_text(self.filter_button.isChecked())
         self.refresh_button.setText(tr("lifecycle.refresh"))
         self.create_button.setText(tr("lifecycle.new_change"))

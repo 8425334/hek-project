@@ -87,6 +87,14 @@ def build_snapshot(
         "core_version": effective,
         "kit_version": effective,
         "api_schema_version": API_SCHEMA_VERSION,
+        "kit_storage": "core",
+        "kit_files_are_logical": True,
+        "engineering_skill": {
+            "hosted_by": "hek-core",
+            "resource": "hek://skill/engineering",
+            "tool": "hek_skill_read",
+            "materialized_in_project": False,
+        },
         "source_fingerprint": kit_fingerprint(shipped),
         "assets_fingerprint": source_fingerprint(assets_dir) if assets_dir is not None else source_fingerprint(assets_root()),
         "assets": dict(sorted(assets.items())),
@@ -294,6 +302,10 @@ def build_upgrade_snapshot(
         "changes": changes,
         "release_migrations": migrations,
         "summary": summary,
+        "agent_notes": [
+            "All .hek/kit/** keys in from_snapshot/to_snapshot/changes are logical Core-hosted asset paths, not files materialized in the project; never try to read them from disk.",
+            "Read the engineering Skill only through HEK MCP: call hek_skill_read or read resource hek://skill/engineering (and hek://skill/engineering/<relative path>).",
+        ],
     }
     upgrade["snapshot_digest"] = _snapshot_digest(upgrade)
     return upgrade

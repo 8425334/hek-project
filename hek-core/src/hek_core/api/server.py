@@ -247,18 +247,58 @@ def _environment_agents(params: dict[str, Any], ctx: ServerContext) -> dict[str,
 
     agents = [
         {
-            "id": spec.id,
-            "label": spec.label,
-            "kind": spec.kind,
-            "command": spec.command,
+            **spec.to_dict(),
             "available": bool(spec.command and which(spec.command)),
-            "root_file": spec.root_file,
-            "skill_root": spec.skill_root,
-            "openspec_tool": spec.openspec_tool,
         }
         for spec in AGENTS
     ]
-    return envelope_ok("environment.agents", {"agents": agents, "workspace_mcp": False, "extensions": {}})
+    return envelope_ok(
+        "environment.agents",
+        {"agents": agents, "workspace_mcp": False, "extensions": {}},
+    )
+
+
+@method("agent.status")
+def _agent_status(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
+    from ..engine.agent_management import detect_drift, public_drift
+
+    root = _root_from(params)
+    agents = params.get("agents")
+    if agents is not None and (
+        not isinstance(agents, list) or not all(isinstance(item, str) for item in agents)
+    ):
+        raise RpcError(-32602, "agents must be a list of agent ids")
+    result = public_drift(detect_drift(root, agents))
+    return _envelope("agent.status", result)
+
+
+@method("agent.normalize.plan")
+def _agent_normalize_plan(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
+    from ..engine.agent_management import plan_normalize
+
+    _require_desktop(params, "agent.normalize.plan")
+    root = _root_from(params)
+    agents = params.get("agents")
+    if agents is not None and (
+        not isinstance(agents, list) or not all(isinstance(item, str) for item in agents)
+    ):
+        raise RpcError(-32602, "agents must be a list of agent ids")
+    expected = params.get("expected_fingerprint")
+    if expected is not None and not isinstance(expected, str):
+        raise RpcError(-32602, "expected_fingerprint must be a string")
+    result = plan_normalize(root, agents, expected_fingerprint=expected or None)
+    return _envelope("agent.normalize.plan", result)
+
+
+@method("agent.normalize.apply")
+def _agent_normalize_apply(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
+    from ..engine.agent_management import apply_normalize
+
+    _require_desktop(params, "agent.normalize.apply")
+    root = _root_from(params)
+    plan_id = _require_str(params, "plan_id")
+    result = apply_normalize(root, plan_id, confirm=params.get("confirm") is True)
+    return _envelope("agent.normalize.apply", result)
 
 
 @method("project.inspect")
@@ -1216,24 +1256,100 @@ def _lifecycle_requirement_overview(params: dict[str, Any], ctx: ServerContext) 
     )
 
 
+@method("lifecycle.requirement.draft")
+def _lifecycle_requirement_draft(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
+    from ..engine.lifecycle import service as lifecycle_service
+
+    root = _root_from(params)
+    members = params.get("member_paths")
+    if members is not None and not isinstance(members, list):
+        raise RpcError(-32602, "member_paths must be a list")
+    draft = {
+        key: params[key]
+        for key in (
+            "change_id",
+            "description",
+            "goal",
+            "summary",
+            "profile",
+            "workspace_id",
+            "member_paths",
+        )
+        if key in params and params[key] is not None
+    }
+    result = lifecycle_service.validate_requirement_draft(
+        root,
+        draft,
+        workspace_id=params.get("workspace_id")
+        if isinstance(params.get("workspace_id"), str)
+        else None,
+    )
+    return _envelope("lifecycle.requirement.draft", result)
+
+
 @method("lifecycle.requirement.create")
 def _lifecycle_requirement_create(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
     from ..engine.lifecycle import service as lifecycle_service
 
+    _require_desktop(params, "lifecycle.requirement.create")
     root = _root_from(params)
     change_id = _require_str(params, "change_id")
     members = params.get("member_paths")
     if members is not None and not isinstance(members, list):
         raise RpcError(-32602, "member_paths must be a list")
+    profile = params.get("profile")
     result = lifecycle_service.create_requirement(
         root,
         change_id,
         [str(item) for item in (members or [])],
         schema=str(params.get("schema") or "harness-engineering"),
         description=params.get("description"),
+        goal=params.get("goal") if isinstance(params.get("goal"), str) else None,
         workspace_id=params.get("workspace_id"),
+        profile=profile if isinstance(profile, str) else None,
     )
     return _envelope("lifecycle.requirement.create", result)
+
+
+@method("lifecycle.requirement.workflow-plan")
+def _lifecycle_requirement_workflow_plan(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
+    from ..engine.lifecycle import service as lifecycle_service
+
+    _require_desktop(params, "lifecycle.requirement.workflow-plan")
+    root = _root_from(params)
+    requirement_id = _require_str(params, "requirement_id")
+    target_profile = _require_str(params, "target_profile")
+    result = lifecycle_service.plan_workflow_upgrade(
+        root,
+        requirement_id,
+        target_profile,
+        workspace_id=params.get("workspace_id"),
+    )
+    return _envelope("lifecycle.requirement.workflow-plan", result)
+
+
+@method("lifecycle.requirement.workflow-apply")
+def _lifecycle_requirement_workflow_apply(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
+    from ..engine.lifecycle import service as lifecycle_service
+
+    _require_desktop(params, "lifecycle.requirement.workflow-apply")
+    root = _root_from(params)
+    plan_id = _require_str(params, "plan_id")
+    result = lifecycle_service.apply_workflow_upgrade(root, plan_id)
+    return _envelope("lifecycle.requirement.workflow-apply", result)
+
+
+@method("lifecycle.workflow-profile")
+def _lifecycle_workflow_profile(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
+    from ..engine.lifecycle import service as lifecycle_service
+
+    root = _root_from(params)
+    result = lifecycle_service.workflow_profile_info(
+        root,
+        change_id=params.get("change_id"),
+        workspace_id=params.get("workspace_id"),
+    )
+    return _envelope("lifecycle.workflow-profile", result)
 
 
 @method("lifecycle.requirement.validate")
@@ -1271,11 +1387,12 @@ def _lifecycle_requirement_run_gates(params: dict[str, Any], ctx: ServerContext)
 
     root = _root_from(params)
     requirement_id = _require_str(params, "requirement_id")
+    raw_tier = params.get("tier")
     result = lifecycle_service.run_requirement_gates(
         root,
         requirement_id,
         stage=str(params.get("stage") or "review"),
-        tier=str(params.get("tier") or "normal"),
+        tier=str(raw_tier) if raw_tier not in (None, "") else None,
         workspace_id=params.get("workspace_id"),
     )
     return _envelope("lifecycle.requirement.run-gates", result)

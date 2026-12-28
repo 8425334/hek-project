@@ -19,6 +19,7 @@ import os
 import re
 import secrets
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -28,15 +29,55 @@ from ..kernel.versioning import utc_now
 from .approval.config import SCOPES as APPROVAL_SCOPES
 
 REQUEST_SCHEMA_VERSION = 1
+SESSION_SCHEMA_VERSION = 1
 REQUEST_ID_RE = re.compile(r"^req-[a-z0-9-]{8,80}$")
+SESSION_ID_RE = re.compile(r"^ds-[a-z0-9-]{8,96}$")
+OPTION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _WORKSPACE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,63}$")
 _UNIT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,63}$")
 _CHANGE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 MAX_FACTS_BYTES = 8192
 MAX_REASON = 500
 MAX_REQUEST_FILES = 200
+MAX_PROMPT_TITLE = 200
+MAX_PROMPT_MESSAGE = 2000
+MAX_PROMPT_OPTIONS = 50
+MAX_OPTION_LABEL = 200
+MAX_OPTION_DESCRIPTION = 500
+USER_PROMPT_DEFAULT_TIMEOUT_SECONDS = 600
+USER_PROMPT_MIN_TIMEOUT_SECONDS = 10
+USER_PROMPT_MAX_TIMEOUT_SECONDS = 3600
+MAX_AGENT_REPLY_TEXT = 20000
 
-OPERATIONS = ("onboarding.install", "approval.apply")
+OPERATIONS = (
+    "onboarding.install",
+    "approval.apply",
+    "user.prompt",
+    "requirement.draft",
+    "agent.normalize",
+)
+AGENT_NORMALIZE_CATEGORIES = (
+    "root_entry",
+    "platform_skills",
+    "openspec_schema",
+    "mcp",
+    "hooks",
+    "legacy_skill",
+    "config",
+    "agent",
+)
+AGENT_NORMALIZE_STATUSES = ("repairable", "manual", "info")
+MAX_AGENT_NORMALIZE_FINDINGS = 50
+_FINGERPRINT_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+_AGENT_CODE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
+_AGENT_CATEGORY_RE = re.compile(r"^[a-z][a-z_]{0,39}$")
+USER_PROMPT_KINDS = ("confirm", "single", "multi")
+DRAFT_PROFILES = ("simple", "standard", "strict")
+MAX_DRAFT_DESCRIPTION = 2000
+MAX_DRAFT_SUMMARY = 4000
+MAX_DRAFT_GOAL = 1000
+MAX_DRAFT_MEMBERS = 32
+MAX_DRAFT_PATH = 1024
 
 
 class RequestError(ValueError):
@@ -207,6 +248,325 @@ def _validate_approval_apply(root: Path, params: dict[str, Any]) -> dict[str, An
     }
 
 
+def _bounded_text(value: Any, field: str, limit: int, *, required: bool) -> str | None:
+    if value is None:
+        if required:
+            raise RequestError("request.params-invalid", f"{field} is required")
+        return None
+    if not isinstance(value, str):
+        raise RequestError("request.params-invalid", f"{field} must be a string")
+    text = value.strip()
+    if required and not text:
+        raise RequestError("request.params-invalid", f"{field} must be a non-empty string")
+    if len(text) > limit:
+        raise RequestError("request.params-invalid", f"{field} must be at most {limit} characters")
+    return text or None
+
+
+def _validate_user_prompt_options(params: dict[str, Any], kind: str) -> list[dict[str, Any]]:
+    raw_options = params.get("options")
+    if not isinstance(raw_options, list) or not raw_options:
+        raise RequestError("request.params-invalid", "options must be a non-empty list")
+    if len(raw_options) > MAX_PROMPT_OPTIONS:
+        raise RequestError(
+            "request.params-invalid",
+            f"options must contain at most {MAX_PROMPT_OPTIONS} items",
+        )
+    options: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    default_ids: list[str] = []
+    for index, item in enumerate(raw_options):
+        if not isinstance(item, dict):
+            raise RequestError("request.params-invalid", f"options[{index}] must be an object")
+        unknown = sorted(set(item) - {"id", "label", "description", "default"})
+        if unknown:
+            raise RequestError(
+                "request.params-invalid",
+                f"options[{index}] has unknown field(s): {', '.join(unknown)}",
+            )
+        option_id = item.get("id")
+        if not isinstance(option_id, str) or not OPTION_ID_RE.match(option_id):
+            raise RequestError(
+                "request.params-invalid",
+                f"options[{index}].id must match {OPTION_ID_RE.pattern}",
+            )
+        if option_id in seen:
+            raise RequestError("request.params-invalid", f"duplicate option id: {option_id}")
+        label = _bounded_text(item.get("label"), f"options[{index}].label", MAX_OPTION_LABEL, required=True)
+        description = _bounded_text(
+            item.get("description"),
+            f"options[{index}].description",
+            MAX_OPTION_DESCRIPTION,
+            required=False,
+        )
+        default = item.get("default", False)
+        if not isinstance(default, bool):
+            raise RequestError("request.params-invalid", f"options[{index}].default must be a boolean")
+        if default:
+            default_ids.append(option_id)
+        seen.add(option_id)
+        options.append(
+            {
+                "id": option_id,
+                "label": str(label),
+                "description": description,
+                "default": default,
+            }
+        )
+    if kind == "single" and len(default_ids) > 1:
+        raise RequestError(
+            "request.params-invalid",
+            "single prompt allows at most one default option",
+        )
+    if "min_selected" in params or "max_selected" in params:
+        if kind != "multi":
+            raise RequestError(
+                "request.params-invalid",
+                "min_selected and max_selected only apply to multi prompts",
+            )
+    return options
+
+
+def _validate_user_prompt(root: Path, params: dict[str, Any]) -> dict[str, Any]:
+    kind = params.get("kind")
+    if not isinstance(kind, str) or kind not in USER_PROMPT_KINDS:
+        raise RequestError(
+            "request.params-invalid",
+            f"kind must be one of: {', '.join(USER_PROMPT_KINDS)}",
+        )
+    allowed = {"kind", "title", "message", "timeout_seconds"}
+    if kind in ("single", "multi"):
+        allowed.update({"options", "min_selected", "max_selected"})
+    unknown = sorted(set(params) - allowed)
+    if unknown:
+        raise RequestError("request.params-invalid", f"unknown parameter(s): {', '.join(unknown)}")
+    title = _bounded_text(params.get("title"), "title", MAX_PROMPT_TITLE, required=True)
+    message = _bounded_text(params.get("message"), "message", MAX_PROMPT_MESSAGE, required=False)
+    timeout_seconds = params.get("timeout_seconds", USER_PROMPT_DEFAULT_TIMEOUT_SECONDS)
+    if (
+        isinstance(timeout_seconds, bool)
+        or not isinstance(timeout_seconds, int)
+        or not (USER_PROMPT_MIN_TIMEOUT_SECONDS <= timeout_seconds <= USER_PROMPT_MAX_TIMEOUT_SECONDS)
+    ):
+        raise RequestError(
+            "request.params-invalid",
+            f"timeout_seconds must be an integer between {USER_PROMPT_MIN_TIMEOUT_SECONDS} and {USER_PROMPT_MAX_TIMEOUT_SECONDS}",
+        )
+    cleaned: dict[str, Any] = {
+        "kind": kind,
+        "title": str(title),
+        "message": message,
+        "timeout_seconds": timeout_seconds,
+    }
+    if kind == "confirm":
+        return cleaned
+    options = _validate_user_prompt_options(params, kind)
+    cleaned["options"] = options
+    if kind == "multi":
+        count = len(options)
+        min_selected = params.get("min_selected", 0)
+        max_selected = params.get("max_selected", count)
+        for name, value in (("min_selected", min_selected), ("max_selected", max_selected)):
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise RequestError("request.params-invalid", f"{name} must be an integer")
+        if min_selected < 0 or max_selected > count or min_selected > max_selected:
+            raise RequestError(
+                "request.params-invalid",
+                "min_selected/max_selected must satisfy 0 <= min_selected <= max_selected <= options.length",
+            )
+        defaults = sum(1 for option in options if option.get("default"))
+        if defaults > max_selected:
+            raise RequestError(
+                "request.params-invalid",
+                "default selections exceed max_selected",
+            )
+        cleaned["min_selected"] = min_selected
+        cleaned["max_selected"] = max_selected
+    return cleaned
+
+
+def _validate_requirement_draft(root: Path, params: dict[str, Any]) -> dict[str, Any]:
+    from ..contracts import validate as validate_contract
+
+    allowed = {
+        "change_id",
+        "description",
+        "goal",
+        "summary",
+        "profile",
+        "workspace_id",
+        "member_paths",
+    }
+    unknown = sorted(str(key) for key in params if key not in allowed)
+    if unknown:
+        raise RequestError(
+            "request.params-invalid",
+            f"unknown requirement draft fields: {', '.join(unknown)}",
+        )
+    change_id = _bounded_text(params.get("change_id"), "change_id", 64, required=True)
+    assert change_id is not None
+    if (
+        not _CHANGE_ID_RE.match(change_id)
+        or ".." in change_id
+        or change_id == "archive"
+        or change_id.endswith(".")
+    ):
+        raise RequestError("request.params-invalid", "invalid change_id")
+    description = _bounded_text(
+        params.get("description"), "description", MAX_DRAFT_DESCRIPTION, required=True
+    )
+    summary = _bounded_text(
+        params.get("summary"), "summary", MAX_DRAFT_SUMMARY, required=True
+    )
+    goal = _bounded_text(params.get("goal"), "goal", MAX_DRAFT_GOAL, required=False)
+    profile = params.get("profile")
+    if profile is not None:
+        if not isinstance(profile, str) or profile.strip() not in DRAFT_PROFILES:
+            raise RequestError(
+                "request.params-invalid",
+                "profile must be one of simple, standard or strict",
+            )
+        profile = profile.strip()
+    workspace_id = params.get("workspace_id")
+    if workspace_id is not None:
+        if not isinstance(workspace_id, str) or not _WORKSPACE_ID_RE.match(workspace_id.strip()):
+            raise RequestError(
+                "request.params-invalid",
+                "workspace_id must be 2-64 lowercase letters, digits or hyphens",
+            )
+        workspace_id = workspace_id.strip()
+    raw_members = params.get("member_paths")
+    members: list[str] = []
+    if raw_members is not None:
+        if not isinstance(raw_members, list) or len(raw_members) > MAX_DRAFT_MEMBERS:
+            raise RequestError(
+                "request.params-invalid",
+                f"member_paths must be a list with at most {MAX_DRAFT_MEMBERS} items",
+            )
+        for index, item in enumerate(raw_members):
+            if not isinstance(item, str) or not item.strip():
+                raise RequestError(
+                    "request.params-invalid",
+                    f"member_paths[{index}] must be a non-empty string",
+                )
+            text = item.strip()
+            if len(text) > MAX_DRAFT_PATH:
+                raise RequestError(
+                    "request.params-invalid",
+                    f"member_paths[{index}] must be at most {MAX_DRAFT_PATH} characters",
+                )
+            members.append(text)
+    cleaned: dict[str, Any] = {
+        "change_id": change_id,
+        "description": description,
+        "summary": summary,
+    }
+    if goal is not None:
+        cleaned["goal"] = goal
+    if profile is not None:
+        cleaned["profile"] = profile
+    if workspace_id is not None:
+        cleaned["workspace_id"] = workspace_id
+    if members:
+        cleaned["member_paths"] = members
+    payload = {"schema_version": 1, "kind": "requirement-draft", **cleaned}
+    errors = validate_contract("requirement-draft.v1", payload)
+    if errors:
+        raise RequestError("request.params-invalid", f"requirement draft invalid: {errors[0]}")
+    return cleaned
+
+
+def _validate_agent_normalize(root: Path, params: dict[str, Any]) -> dict[str, Any]:
+    allowed = {"agents", "fingerprint", "findings"}
+    unknown = sorted(set(params) - allowed)
+    if unknown:
+        raise RequestError("request.params-invalid", f"unknown parameter(s): {', '.join(unknown)}")
+    raw_agents = params.get("agents")
+    if not isinstance(raw_agents, list) or not raw_agents:
+        raise RequestError("request.params-invalid", "agents must be a non-empty list")
+    agents: list[str] = []
+    for raw in raw_agents:
+        if not isinstance(raw, str) or not raw.strip():
+            raise RequestError("request.params-invalid", "agents must be non-empty strings")
+        spec = find_agent(raw.strip())
+        if spec is None or not spec.managed:
+            raise RequestError("request.params-invalid", f"unsupported agent: {raw}")
+        if spec.id not in agents:
+            agents.append(spec.id)
+    fingerprint = params.get("fingerprint")
+    if not isinstance(fingerprint, str) or not _FINGERPRINT_RE.match(fingerprint):
+        raise RequestError("request.params-invalid", "fingerprint must be a sha256 digest")
+    raw_findings = params.get("findings")
+    if not isinstance(raw_findings, list):
+        raise RequestError("request.params-invalid", "findings must be a list")
+    if len(raw_findings) > MAX_AGENT_NORMALIZE_FINDINGS:
+        raise RequestError(
+            "request.params-invalid",
+            f"findings must contain at most {MAX_AGENT_NORMALIZE_FINDINGS} items",
+        )
+    findings: list[dict[str, Any]] = []
+    for item in raw_findings:
+        if not isinstance(item, dict):
+            raise RequestError("request.params-invalid", "findings items must be objects")
+        unknown_item = sorted(set(item) - {"agent", "category", "code", "status", "target"})
+        if unknown_item:
+            raise RequestError("request.params-invalid", f"unknown finding field(s): {', '.join(unknown_item)}")
+        agent_value = item.get("agent")
+        if not isinstance(agent_value, str):
+            raise RequestError("request.params-invalid", "finding agent must be a string")
+        agent_value = agent_value.strip()
+        if len(agent_value) > 64 or any(ord(ch) < 32 for ch in agent_value):
+            raise RequestError("request.params-invalid", "finding agent is invalid")
+        category = item.get("category")
+        if not isinstance(category, str) or not _AGENT_CATEGORY_RE.match(category):
+            raise RequestError("request.params-invalid", "finding category is invalid")
+        if category not in AGENT_NORMALIZE_CATEGORIES:
+            raise RequestError("request.params-invalid", f"unsupported finding category: {category}")
+        code = item.get("code")
+        if not isinstance(code, str) or not _AGENT_CODE_RE.match(code):
+            raise RequestError("request.params-invalid", "finding code is invalid")
+        status = item.get("status")
+        if status not in AGENT_NORMALIZE_STATUSES:
+            raise RequestError("request.params-invalid", "finding status is invalid")
+        target = item.get("target", "")
+        if not isinstance(target, str):
+            raise RequestError("request.params-invalid", "finding target must be a string")
+        if len(target) > 512 or any(ord(ch) < 32 for ch in target):
+            raise RequestError("request.params-invalid", "finding target is invalid")
+        findings.append(
+            {
+                "agent": agent_value,
+                "category": category,
+                "code": code,
+                "status": status,
+                "target": target,
+            }
+        )
+    return {"agents": agents, "fingerprint": fingerprint, "findings": findings}
+
+
+def _validate_agent_normalize_result(result: Any) -> None:
+    if not isinstance(result, dict):
+        raise RequestError("request.params-invalid", "agent.normalize approval result must be an object")
+    up_to_date = result.get("up_to_date") is True
+    plan_id = result.get("plan_id")
+    if not up_to_date and (not isinstance(plan_id, str) or not plan_id.strip()):
+        raise RequestError("request.params-invalid", "agent.normalize result requires plan_id")
+    if plan_id is not None and (not isinstance(plan_id, str) or len(plan_id) > 256):
+        raise RequestError("request.params-invalid", "plan_id must be a string")
+    receipt_id = result.get("receipt_id")
+    if receipt_id is not None and (not isinstance(receipt_id, str) or len(receipt_id) > 256):
+        raise RequestError("request.params-invalid", "receipt_id must be a string")
+    agents = result.get("agents")
+    if agents is not None:
+        if not isinstance(agents, list):
+            raise RequestError("request.params-invalid", "agents must be a list")
+        for raw in agents:
+            spec = find_agent(raw) if isinstance(raw, str) else None
+            if spec is None or not spec.managed:
+                raise RequestError("request.params-invalid", f"unsupported agent: {raw}")
+
+
 def _validate_params(root: Path, operation: str, params: Any) -> dict[str, Any]:
     if params is None:
         params = {}
@@ -216,7 +576,223 @@ def _validate_params(root: Path, operation: str, params: Any) -> dict[str, Any]:
         return _validate_onboarding_install(root, params)
     if operation == "approval.apply":
         return _validate_approval_apply(root, params)
+    if operation == "user.prompt":
+        return _validate_user_prompt(root, params)
+    if operation == "requirement.draft":
+        return _validate_requirement_draft(root, params)
+    if operation == "agent.normalize":
+        return _validate_agent_normalize(root, params)
     raise RequestError("request.operation-invalid", f"unsupported operation: {operation}")
+
+
+def _utc_after(seconds: int) -> str:
+    return (datetime.now(timezone.utc) + timedelta(seconds=int(seconds))).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
+    )
+
+
+def _is_expired(record: dict[str, Any]) -> bool:
+    value = record.get("expires_at")
+    if not isinstance(value, str) or not value:
+        return False
+    try:
+        expires = datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return False
+    return datetime.now(timezone.utc) >= expires
+
+
+def sessions_dir() -> Path:
+    return global_dir() / "desktop-sessions"
+
+
+def _session_path(session_id: str) -> Path:
+    if not isinstance(session_id, str) or not SESSION_ID_RE.match(session_id):
+        raise RequestError("desktop.channel-unavailable", "no active HEK Desktop session")
+    return sessions_dir() / f"{session_id}.json"
+
+
+def _read_session(session_id: str) -> dict[str, Any] | None:
+    try:
+        path = _session_path(session_id)
+    except RequestError:
+        return None
+    if not path.is_file():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    if payload.get("schema_version") != SESSION_SCHEMA_VERSION:
+        return None
+    if payload.get("session_id") != session_id:
+        return None
+    token = payload.get("token")
+    project_root = payload.get("project_root")
+    if not isinstance(token, str) or not token:
+        return None
+    if not isinstance(project_root, str) or not project_root:
+        return None
+    return payload
+
+
+def create_desktop_session(
+    root: Path | str,
+    *,
+    kind: str = "terminal",
+    workspace_id: str | None = None,
+) -> dict[str, Any]:
+    """Register a short-lived Desktop terminal session for user prompt gating."""
+    root_path = _norm_root(root)
+    if not root_path.is_dir():
+        raise RequestError("project.root-missing", f"project directory does not exist: {root_path}")
+    session_id = f"ds-{int(time.time() * 1000)}-{secrets.token_hex(4)}"
+    token = secrets.token_urlsafe(24)
+    now = utc_now()
+    record: dict[str, Any] = {
+        "schema_version": SESSION_SCHEMA_VERSION,
+        "session_id": session_id,
+        "token": token,
+        "project_root": str(root_path),
+        "workspace_id": workspace_id,
+        "kind": str(kind or "terminal"),
+        "created_at": now,
+    }
+    path = _session_path(session_id)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temp = path.with_name(path.name + ".tmp")
+        temp.write_text(
+            json.dumps(record, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        os.replace(temp, path)
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+    except OSError as exc:
+        raise RequestError("desktop.session-failed", f"cannot create desktop session: {exc}") from exc
+    return {
+        **record,
+        "env": {
+            "HEK_DESKTOP_SESSION_ID": session_id,
+            "HEK_DESKTOP_SESSION_TOKEN": token,
+        },
+    }
+
+
+def validate_desktop_session(
+    root: Path | str,
+    session_id: str | None,
+    session_token: str | None,
+) -> dict[str, Any]:
+    """Validate active Desktop session and root binding; fail closed when absent."""
+    if not isinstance(session_id, str) or not session_id or not isinstance(session_token, str) or not session_token:
+        raise RequestError(
+            "desktop.channel-unavailable",
+            "HEK Desktop user prompt channel is unavailable (manual CLI sessions are disabled by default)",
+        )
+    record = _read_session(session_id)
+    if record is None:
+        raise RequestError(
+            "desktop.channel-unavailable",
+            "HEK Desktop session is not active",
+        )
+    if not secrets.compare_digest(str(record.get("token") or ""), session_token):
+        raise RequestError(
+            "desktop.channel-unavailable",
+            "HEK Desktop session token is invalid",
+        )
+    if os.path.normcase(str(_norm_root(record["project_root"]))) != os.path.normcase(
+        str(_norm_root(root))
+    ):
+        raise RequestError(
+            "desktop.channel-unavailable",
+            "HEK Desktop session does not match the requested project root",
+        )
+    return record
+
+
+def end_desktop_session(session_id: str, *, error: str = "desktop session ended") -> bool:
+    """Remove a Desktop session and cancel its pending user prompts."""
+    record = _read_session(session_id)
+    if record is None:
+        return False
+    try:
+        path = _session_path(session_id)
+        path.unlink(missing_ok=True)
+    except (OSError, RequestError):
+        pass
+    root_value = record.get("project_root")
+    if isinstance(root_value, str) and root_value:
+        root_path = _norm_root(root_value)
+        if root_path.is_dir():
+            try:
+                for item in list_requests(root_path, status="pending", session_id=session_id):
+                    if item.get("operation") not in ("user.prompt", "requirement.draft"):
+                        continue
+                    try:
+                        decide_request(
+                            root_path,
+                            str(item.get("request_id") or ""),
+                            "cancelled",
+                            error=error,
+                            actor="desktop-session",
+                        )
+                    except RequestError:
+                        continue
+            except RequestError:
+                pass
+    return True
+
+
+def publish_agent_reply(
+    root: Path | str,
+    text: str,
+    *,
+    session_id: str | None = None,
+    session_token: str | None = None,
+    requester: str = "mcp-agent",
+) -> dict[str, Any]:
+    """Publish an agent's final answer to the Desktop conversation feed.
+
+    The reply is an append-only project event bound to the active Desktop
+    terminal session, so only the Desktop-launched agent session that created
+    it can report into its own conversation.
+    """
+    root_path = _norm_root(root)
+    if not root_path.is_dir():
+        raise RequestError(
+            "project.root-missing", f"project directory does not exist: {root_path}"
+        )
+    if not isinstance(text, str) or not text.strip():
+        raise RequestError("request.params-invalid", "text must be a non-empty string")
+    cleaned = text.strip()
+    if len(cleaned) > MAX_AGENT_REPLY_TEXT:
+        raise RequestError(
+            "request.params-invalid",
+            f"text must be at most {MAX_AGENT_REPLY_TEXT} characters",
+        )
+    session = validate_desktop_session(root_path, session_id, session_token)
+    from .events import emit_event
+
+    release = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+    reply_id = f"reply-{release}-{secrets.token_hex(4)}"
+    payload = {
+        "reply_id": reply_id,
+        "session_id": str(session.get("session_id") or ""),
+        "text": cleaned,
+        "requester": str(requester or "mcp-agent"),
+    }
+    event = emit_event(root_path, "agent.reply", payload)
+    return {
+        **payload,
+        "project_root": str(root_path),
+        "recorded_at": str(event.get("at") or ""),
+    }
 
 
 def create_request(
@@ -225,6 +801,8 @@ def create_request(
     params: dict[str, Any] | None = None,
     *,
     requester: str | None = None,
+    session_id: str | None = None,
+    session_token: str | None = None,
 ) -> dict[str, Any]:
     """Create a pending Desktop-confirmation request (never executes anything)."""
     root_path = _norm_root(root)
@@ -233,6 +811,33 @@ def create_request(
     if operation not in OPERATIONS:
         raise RequestError("request.operation-invalid", f"unsupported operation: {operation}")
     cleaned = _validate_params(root_path, operation, params or {})
+    session: dict[str, Any] | None = None
+    if operation == "user.prompt":
+        session = validate_desktop_session(root_path, session_id, session_token)
+        pending = [
+            item
+            for item in list_requests(root_path, status="pending")
+            if item.get("operation") == "user.prompt"
+            and item.get("session_id") == session.get("session_id")
+        ]
+        if pending:
+            raise RequestError(
+                "desktop.prompt-busy",
+                "this Desktop session already has a pending user prompt",
+            )
+    elif operation == "requirement.draft":
+        session = validate_desktop_session(root_path, session_id, session_token)
+        pending = [
+            item
+            for item in list_requests(root_path, status="pending")
+            if item.get("operation") == "requirement.draft"
+            and item.get("session_id") == session.get("session_id")
+        ]
+        if pending:
+            raise RequestError(
+                "desktop.draft-busy",
+                "this Desktop session already has a pending requirement draft",
+            )
     request_id = f"req-{int(time.time() * 1000)}-{secrets.token_hex(4)}"
     now = utc_now()
     record: dict[str, Any] = {
@@ -250,6 +855,11 @@ def create_request(
         "result": None,
         "error": None,
     }
+    if operation == "user.prompt" and session is not None:
+        record["session_id"] = str(session.get("session_id") or session_id or "")
+        record["expires_at"] = _utc_after(int(cleaned.get("timeout_seconds") or USER_PROMPT_DEFAULT_TIMEOUT_SECONDS))
+    elif operation == "requirement.draft" and session is not None:
+        record["session_id"] = str(session.get("session_id") or session_id or "")
     path_dir = requests_dir(root_path)
     if path_dir.is_dir():
         existing = sorted(path_dir.glob("req-*.json"))
@@ -276,7 +886,13 @@ def create_request(
     return record
 
 
-def list_requests(root: Path | str, *, status: str | None = None) -> list[dict[str, Any]]:
+def list_requests(
+    root: Path | str,
+    *,
+    status: str | None = None,
+    session_id: str | None = None,
+    operation: str | None = None,
+) -> list[dict[str, Any]]:
     root_path = _norm_root(root)
     directory = requests_dir(root_path)
     if not directory.is_dir():
@@ -292,18 +908,75 @@ def list_requests(root: Path | str, *, status: str | None = None) -> list[dict[s
             continue
         if os.path.normcase(str(_norm_root(recorded_root))) != expected_root:
             continue
+        if operation is not None and record.get("operation") != operation:
+            continue
+        if record.get("status") == "pending" and record.get("operation") == "user.prompt" and _is_expired(record):
+            try:
+                record = _transition(
+                    root_path,
+                    str(record["request_id"]),
+                    allowed_from=("pending",),
+                    target="expired",
+                    error="prompt expired before user answered",
+                    actor="system",
+                )
+            except RequestError:
+                record = _read_record(path) or record
         if status is not None and record.get("status") != status:
+            continue
+        if session_id is not None and record.get("session_id") != session_id:
             continue
         items.append(record)
     items.sort(key=lambda item: (str(item.get("created_at") or ""), str(item.get("request_id") or "")))
     return items
 
 
-def get_request(root: Path | str, request_id: str) -> dict[str, Any]:
+def find_operator_requests(
+    root: Path | str,
+    operation: str = "agent.normalize",
+    *,
+    fingerprint: str | None = None,
+    status: str | None = None,
+) -> list[dict[str, Any]]:
+    """List requests for an operation, optionally filtered by drift fingerprint/status."""
+    items = list_requests(root, status=status, operation=operation)
+    if fingerprint is None:
+        return items
+    matched: list[dict[str, Any]] = []
+    for item in items:
+        params = item.get("params") if isinstance(item.get("params"), dict) else {}
+        if str(params.get("fingerprint") or "") == fingerprint:
+            matched.append(item)
+    return matched
+
+
+def _load_request(root: Path | str, request_id: str) -> dict[str, Any]:
     path = _request_path(_norm_root(root), request_id)
     record = _read_record(path) if path.is_file() else None
     if record is None:
         raise RequestError("request.not-found", f"request not found: {request_id}")
+    return record
+
+
+def get_request(root: Path | str, request_id: str) -> dict[str, Any]:
+    root_path = _norm_root(root)
+    record = _load_request(root_path, request_id)
+    if (
+        record.get("status") == "pending"
+        and record.get("operation") == "user.prompt"
+        and _is_expired(record)
+    ):
+        try:
+            record = _transition(
+                root_path,
+                request_id,
+                allowed_from=("pending",),
+                target="expired",
+                error="prompt expired before user answered",
+                actor="system",
+            )
+        except RequestError:
+            record = _load_request(root_path, request_id)
     return record
 
 
@@ -318,7 +991,7 @@ def _transition(
     actor: str | None = None,
 ) -> dict[str, Any]:
     root_path = _norm_root(root)
-    record = get_request(root_path, request_id)
+    record = _load_request(root_path, request_id)
     current = str(record.get("status") or "")
     if current not in allowed_from:
         raise RequestError(
@@ -349,6 +1022,58 @@ def _transition(
     return record
 
 
+def _validate_requirement_draft_result(result: Any) -> None:
+    if not isinstance(result, dict):
+        raise RequestError(
+            "request.result-invalid",
+            "approved requirement.draft requires a creation result object",
+        )
+    requirement_id = result.get("requirement_id")
+    change_id = result.get("change_id")
+    if not (
+        (isinstance(requirement_id, str) and requirement_id.strip())
+        or (isinstance(change_id, str) and change_id.strip())
+    ):
+        raise RequestError(
+            "request.result-invalid",
+            "approved requirement.draft result must include requirement_id or change_id",
+        )
+
+
+def _validate_user_prompt_result(record: dict[str, Any], result: Any) -> None:
+    params = record.get("params") if isinstance(record.get("params"), dict) else {}
+    kind = str(params.get("kind") or "")
+    if not isinstance(result, dict):
+        raise RequestError("request.result-invalid", "user.prompt answer requires a result object")
+    if result.get("kind") != kind:
+        raise RequestError("request.result-invalid", "result kind does not match prompt kind")
+    if kind == "confirm":
+        if result.get("confirmed") is not True:
+            raise RequestError("request.result-invalid", "confirm prompt result requires confirmed=true")
+        return
+    selected = result.get("selected")
+    if not isinstance(selected, list) or any(not isinstance(item, str) for item in selected):
+        raise RequestError("request.result-invalid", "selected must be a list of option ids")
+    valid_ids = {
+        str(item.get("id"))
+        for item in (params.get("options") if isinstance(params.get("options"), list) else [])
+        if isinstance(item, dict) and item.get("id")
+    }
+    if any(item not in valid_ids for item in selected) or len(set(selected)) != len(selected):
+        raise RequestError("request.result-invalid", "selected contains unknown or duplicate option ids")
+    if kind == "single":
+        if len(selected) != 1:
+            raise RequestError("request.result-invalid", "single prompt requires exactly one selected option")
+        return
+    min_selected = int(params.get("min_selected", 0) or 0)
+    max_selected = int(params.get("max_selected", len(valid_ids)) or len(valid_ids))
+    if not (min_selected <= len(selected) <= max_selected):
+        raise RequestError(
+            "request.result-invalid",
+            f"selected count must be between {min_selected} and {max_selected}",
+        )
+
+
 def decide_request(
     root: Path | str,
     request_id: str,
@@ -359,10 +1084,30 @@ def decide_request(
     actor: str = "desktop-gui",
 ) -> dict[str, Any]:
     """Record the Desktop decision/result for a pending request."""
-    if status not in ("approved", "rejected", "failed"):
-        raise RequestError("request.status-invalid", f"invalid decision status: {status}")
+    root_path = _norm_root(root)
+    record = get_request(root_path, request_id)
+    operation = str(record.get("operation") or "")
+    if operation == "user.prompt":
+        allowed_statuses = ("answered", "cancelled", "expired", "failed")
+    elif operation == "requirement.draft":
+        allowed_statuses = ("approved", "rejected", "failed", "cancelled")
+    else:
+        allowed_statuses = ("approved", "rejected", "failed")
+    if status not in allowed_statuses:
+        raise RequestError(
+            "request.status-invalid",
+            f"invalid decision status for {operation}: {status}",
+        )
+    if record.get("status") == "expired":
+        raise RequestError("request.expired", f"request {request_id} has expired")
+    if operation == "user.prompt" and status == "answered":
+        _validate_user_prompt_result(record, result)
+    if operation == "requirement.draft" and status == "approved":
+        _validate_requirement_draft_result(result)
+    if operation == "agent.normalize" and status == "approved":
+        _validate_agent_normalize_result(result)
     return _transition(
-        root,
+        root_path,
         request_id,
         allowed_from=("pending",),
         target=status,
@@ -374,8 +1119,12 @@ def decide_request(
 
 def cancel_request(root: Path | str, request_id: str, *, actor: str = "mcp-agent") -> dict[str, Any]:
     """Cancel a pending request from the requesting agent side."""
+    root_path = _norm_root(root)
+    record = get_request(root_path, request_id)
+    if record.get("status") == "expired":
+        raise RequestError("request.expired", f"request {request_id} has expired")
     return _transition(
-        root,
+        root_path,
         request_id,
         allowed_from=("pending",),
         target="cancelled",
@@ -385,14 +1134,23 @@ def cancel_request(root: Path | str, request_id: str, *, actor: str = "mcp-agent
 
 
 __all__ = [
+    "MAX_AGENT_REPLY_TEXT",
     "OPERATIONS",
     "REQUEST_SCHEMA_VERSION",
+    "SESSION_SCHEMA_VERSION",
+    "USER_PROMPT_KINDS",
     "RequestError",
     "cancel_request",
+    "create_desktop_session",
     "create_request",
     "decide_request",
+    "end_desktop_session",
+    "find_operator_requests",
     "get_request",
     "list_requests",
+    "publish_agent_reply",
     "requests_dir",
     "root_key",
+    "sessions_dir",
+    "validate_desktop_session",
 ]

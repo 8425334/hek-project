@@ -1,11 +1,18 @@
-"""Dialog for editing approval.yaml through Core plan → confirm → apply."""
+"""Dialog for editing approval.yaml through Core plan -> confirm -> apply."""
 
 from __future__ import annotations
 
+import copy
 from typing import Any
 
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QDialog, QHBoxLayout, QPlainTextEdit, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QDialog,
+    QHBoxLayout,
+    QPlainTextEdit,
+    QVBoxLayout,
+    QWidget,
+)
 
 from ..i18n import language_manager, tr
 from ..theme import M3
@@ -17,6 +24,8 @@ from ..ui.style import (
     make_progress,
     set_label_color,
 )
+from ..ui.widgets import MaterialComboBox
+from .approval_config_form import APPROVER_SCOPES, ApprovalApproversForm
 
 
 class ApprovalConfigDialog(QDialog):
@@ -24,12 +33,13 @@ class ApprovalConfigDialog(QDialog):
     apply_requested = Signal()
     refresh_requested = Signal()
     cancel_requested = Signal()
+    config_edited = Signal(dict)
 
     def __init__(self, parent: QWidget | None, *, project_name: str = "") -> None:
         super().__init__(parent)
         self.setObjectName("approvalConfigDialog")
         self.setModal(True)
-        self.setMinimumSize(700, 620)
+        self.setMinimumSize(880, 660)
         apply_style(self)
         self._project_name = project_name
         self._loaded: dict[str, Any] = {}
@@ -39,6 +49,9 @@ class ApprovalConfigDialog(QDialog):
         self._status_text = ""
         self._status_error = False
         self._loading_text = False
+        self._base_config: dict[str, Any] | None = None
+        self._source_mode = "raw"
+        self._syncing_form = False
 
         root = QVBoxLayout(self)
         root.setContentsMargins(24, 20, 24, 18)
@@ -68,19 +81,69 @@ class ApprovalConfigDialog(QDialog):
 
         self.current_label = make_label("", "body_small", parent=self, wrap=True)
         root.addWidget(self.current_label)
+        self.editor_label = make_label(
+            "", "body_small", color=M3["on_surface_variant"], parent=self
+        )
+        root.addWidget(self.editor_label)
 
-        editor_row = QHBoxLayout()
-        editor_row.setContentsMargins(0, 0, 0, 0)
-        editor_row.setSpacing(8)
-        self.editor_label = make_label("", "body_small", color=M3["on_surface_variant"], parent=self)
-        editor_row.addWidget(self.editor_label)
-        editor_row.addStretch(1)
-        root.addLayout(editor_row)
-        self.editor = QPlainTextEdit(self)
+        # ── structured approver form ──────────────────────────────────────
+        self.form_section = QWidget(self)
+        form_layout = QVBoxLayout(self.form_section)
+        form_layout.setContentsMargins(0, 0, 0, 0)
+        form_layout.setSpacing(8)
+
+        mode_row = QHBoxLayout()
+        mode_row.setContentsMargins(0, 0, 0, 0)
+        mode_row.setSpacing(8)
+        self.mode_label = make_label(
+            "", "body_small", color=M3["on_surface_variant"], parent=self.form_section
+        )
+        mode_row.addWidget(self.mode_label)
+        self.mode_combo = MaterialComboBox(self.form_section)
+        self.mode_combo.setObjectName("approvalConfigModeCombo")
+        self.mode_combo.currentIndexChanged.connect(self._on_form_edited)
+        mode_row.addWidget(self.mode_combo, 0)
+        mode_row.addStretch(1)
+        form_layout.addLayout(mode_row)
+
+        self.approvers_title_label = make_label(
+            "", "title_small", parent=self.form_section
+        )
+        form_layout.addWidget(self.approvers_title_label)
+        self.approvers_form = ApprovalApproversForm(self.form_section)
+        self.approvers_form.changed.connect(self._on_form_edited)
+        form_layout.addWidget(self.approvers_form, 1)
+        self.add_approver_button = self.approvers_form.add_button
+        self.approvers_hint_label = make_label(
+            "",
+            "label_small",
+            color=M3["on_surface_variant"],
+            parent=self.form_section,
+            wrap=True,
+        )
+        form_layout.addWidget(self.approvers_hint_label)
+        root.addWidget(self.form_section, 1)
+
+        # ── raw YAML fallback (invalid/unparseable files) ─────────────────
+        self.raw_section = QWidget(self)
+        raw_layout = QVBoxLayout(self.raw_section)
+        raw_layout.setContentsMargins(0, 0, 0, 0)
+        raw_layout.setSpacing(6)
+        self.raw_hint_label = make_label(
+            "",
+            "body_small",
+            color=M3["on_surface_variant"],
+            parent=self.raw_section,
+            wrap=True,
+        )
+        raw_layout.addWidget(self.raw_hint_label)
+        self.editor = QPlainTextEdit(self.raw_section)
         self.editor.setObjectName("approvalConfigEditor")
         self.editor.setMinimumHeight(280)
         self.editor.textChanged.connect(self._on_edited)
-        root.addWidget(self.editor, 1)
+        raw_layout.addWidget(self.editor, 1)
+        root.addWidget(self.raw_section, 1)
+        self._set_source_mode("raw")
 
         self.preview_label = make_label("", "body_small", parent=self, wrap=True)
         self.preview_label.setVisible(False)
@@ -126,6 +189,7 @@ class ApprovalConfigDialog(QDialog):
         root.addLayout(actions)
 
         self.retranslate()
+        self._apply_enabled_state()
         self._update_buttons()
         language_manager.language_changed.connect(self.retranslate)
 
@@ -138,6 +202,10 @@ class ApprovalConfigDialog(QDialog):
     def preview_ready(self) -> bool:
         return bool(self._preview and not self._preview.get("unchanged"))
 
+    @property
+    def source_mode(self) -> str:
+        return self._source_mode
+
     def current_text(self) -> str:
         return self.editor.toPlainText()
 
@@ -148,16 +216,9 @@ class ApprovalConfigDialog(QDialog):
         self.cancel_button.setVisible(self._busy)
         self.cancel_button.setEnabled(self._busy)
         self.progress_label.setText(tr(message_key) if self._busy else "")
-        for widget in (
-            self.editor,
-            self.refresh_button,
-            self.close_button,
-            self.plan_button,
-            self.apply_button,
-        ):
-            widget.setEnabled(not self._busy)
         if self._busy:
             self.set_status("")
+        self._apply_enabled_state()
         self._update_buttons()
 
     def set_loaded(
@@ -176,6 +237,14 @@ class ApprovalConfigDialog(QDialog):
         self.preview_label.setVisible(False)
         self.preview_label.setText("")
         text = str(payload.get("raw") or "")
+        config = payload.get("config")
+        if self._is_form_config(config):
+            self._base_config = copy.deepcopy(config)
+            self._populate_form(config)
+            self._set_source_mode("form")
+        else:
+            self._base_config = None
+            self._set_source_mode("raw")
         self._loading_text = True
         self.editor.setPlainText(text)
         self._loading_text = False
@@ -187,16 +256,22 @@ class ApprovalConfigDialog(QDialog):
         self._update_current_label()
         self._update_buttons()
 
+    def set_yaml_text(self, text: str) -> None:
+        self._loading_text = True
+        self.editor.setPlainText(str(text or ""))
+        self._loading_text = False
+        self._preview = None
+        self.preview_label.setVisible(False)
+        self.preview_label.setText("")
+        self._update_buttons()
+
     def set_preview(self, payload: dict[str, Any]) -> None:
         self._busy = False
         self._preview = dict(payload)
         self.progress_bar.setVisible(False)
         self.cancel_button.setVisible(False)
         self.progress_label.setText("")
-        self.editor.setEnabled(True)
-        self.close_button.setEnabled(True)
-        self.refresh_button.setEnabled(True)
-        self.plan_button.setEnabled(True)
+        self._apply_enabled_state()
         self._update_preview_text()
         self.preview_label.setVisible(True)
         self.set_status("")
@@ -207,10 +282,7 @@ class ApprovalConfigDialog(QDialog):
         self.progress_bar.setVisible(False)
         self.cancel_button.setVisible(False)
         self.progress_label.setText("")
-        self.editor.setEnabled(True)
-        self.close_button.setEnabled(True)
-        self.refresh_button.setEnabled(True)
-        self.plan_button.setEnabled(True)
+        self._apply_enabled_state()
         self.set_status(message, error=True)
         self._update_buttons()
 
@@ -228,6 +300,84 @@ class ApprovalConfigDialog(QDialog):
             M3["error"] if error else M3["on_surface_variant"],
         )
 
+    # ── form editing ──────────────────────────────────────────────────────
+    def _is_form_config(self, config: object) -> bool:
+        if not isinstance(config, dict):
+            return False
+        if config.get("schema_version") != 1:
+            return False
+        mode = config.get("approval_mode", "single")
+        if mode not in ("single", "team"):
+            return False
+        approvers = config.get("approvers")
+        if not isinstance(approvers, list) or any(
+            not isinstance(item, dict) for item in approvers
+        ):
+            return False
+        allowed_scopes = set(APPROVER_SCOPES)
+        for item in approvers:
+            scopes = item.get("scopes", [])
+            if not isinstance(scopes, list) or any(
+                str(scope) not in allowed_scopes for scope in scopes
+            ):
+                return False
+            roles = item.get("roles", [])
+            if not isinstance(roles, list):
+                return False
+        return True
+
+    def _set_source_mode(self, mode: str) -> None:
+        self._source_mode = "form" if mode == "form" else "raw"
+        self.form_section.setVisible(self._source_mode == "form")
+        self.raw_section.setVisible(self._source_mode == "raw")
+
+    def _set_mode_options(self, selected: str = "single") -> None:
+        current = str(selected or "single")
+        if current not in ("single", "team"):
+            current = "single"
+        self.mode_combo.blockSignals(True)
+        self.mode_combo.clear()
+        self.mode_combo.addItem(tr("approval_config.mode.single"), "single")
+        self.mode_combo.addItem(tr("approval_config.mode.team"), "team")
+        index = self.mode_combo.findData(current)
+        self.mode_combo.setCurrentIndex(index if index >= 0 else 0)
+        self.mode_combo.blockSignals(False)
+
+    def _populate_form(self, config: dict[str, Any]) -> None:
+        self._syncing_form = True
+        try:
+            self._set_mode_options(str(config.get("approval_mode") or "single"))
+            approvers = config.get("approvers")
+            self.approvers_form.set_approvers(
+                [item for item in approvers if isinstance(item, dict)]
+                if isinstance(approvers, list)
+                else []
+            )
+            self.approvers_form.retranslate()
+        finally:
+            self._syncing_form = False
+
+    def _draft_config(self) -> dict[str, Any] | None:
+        if self._base_config is None or self._source_mode != "form":
+            return None
+        config = copy.deepcopy(self._base_config)
+        config["schema_version"] = config.get("schema_version", 1)
+        config["approval_mode"] = str(self.mode_combo.currentData() or "single")
+        config["approvers"] = self.approvers_form.approvers()
+        return config
+
+    def _on_form_edited(self, *_args: object) -> None:
+        if self._syncing_form or self._busy:
+            return
+        config = self._draft_config()
+        if config is None:
+            return
+        self._preview = None
+        self.preview_label.setVisible(False)
+        self.preview_label.setText("")
+        self.config_edited.emit(config)
+        self._update_buttons()
+
     def _on_edited(self) -> None:
         if self._loading_text:
             return
@@ -236,6 +386,16 @@ class ApprovalConfigDialog(QDialog):
             self.preview_label.setVisible(False)
             self.preview_label.setText("")
         self._update_buttons()
+
+    # ── button state ──────────────────────────────────────────────────────
+    def _apply_enabled_state(self) -> None:
+        enabled = not self._busy
+        form_mode = self._source_mode == "form"
+        self.editor.setEnabled(enabled)
+        self.refresh_button.setEnabled(enabled)
+        self.close_button.setEnabled(enabled)
+        self.mode_combo.setEnabled(enabled and form_mode)
+        self.approvers_form.setEnabled(enabled and form_mode)
 
     def _update_buttons(self) -> None:
         self.plan_button.setEnabled(not self._busy and bool(self.current_text().strip()))
@@ -250,13 +410,6 @@ class ApprovalConfigDialog(QDialog):
             if self._busy and self._busy_key == "approval_config.planning"
             else tr("approval_config.plan")
         )
-
-    def _apply_enabled_state(self) -> None:
-        self.editor.setEnabled(not self._busy)
-        self.refresh_button.setEnabled(not self._busy)
-        self.close_button.setEnabled(not self._busy)
-        self.plan_button.setEnabled(not self._busy and bool(self.current_text().strip()))
-        self.apply_button.setEnabled(not self._busy and self.preview_ready)
 
     def _try_plan(self) -> None:
         if self._busy or not self.current_text().strip():
@@ -273,14 +426,15 @@ class ApprovalConfigDialog(QDialog):
         if not payload:
             self.current_label.setText("")
             return
+        if payload.get("missing"):
+            self.current_label.setText(tr("approval_config.missing"))
+            return
         status = str(payload.get("status") or "")
         if status == "invalid" or not payload.get("valid", False):
             errors = payload.get("errors") if isinstance(payload.get("errors"), list) else []
             self.current_label.setText(
                 tr("approval_config.invalid", errors="; ".join(str(item) for item in errors) or "-")
             )
-        elif payload.get("missing"):
-            self.current_label.setText(tr("approval_config.missing"))
         else:
             self.current_label.setText(
                 tr("approval_config.valid", digest=str(payload.get("digest") or "-"))
@@ -320,6 +474,15 @@ class ApprovalConfigDialog(QDialog):
         self.refresh_button.setToolTip(tr("maintenance.refresh"))
         self.refresh_button.setAccessibleName(tr("maintenance.refresh"))
         self.editor_label.setText(tr("approval_config.editor_label"))
+        self.mode_label.setText(tr("approval_config.mode_label"))
+        self.approvers_title_label.setText(tr("approval_config.approvers_title"))
+        self.approvers_hint_label.setText(tr("approval_config.approvers_hint"))
+        self.raw_hint_label.setText(tr("approval_config.raw_mode_hint"))
+        self.approvers_form.retranslate()
+        if self.mode_combo.count() == 0:
+            self._set_mode_options("single")
+        else:
+            self._set_mode_options(str(self.mode_combo.currentData() or "single"))
         self.cancel_button.setText(tr("common.cancel"))
         self.close_button.setText(tr("common.close"))
         self._update_buttons()

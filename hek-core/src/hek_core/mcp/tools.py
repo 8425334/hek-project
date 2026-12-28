@@ -16,6 +16,7 @@ Trust boundaries are preserved:
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any, Callable
 
@@ -248,6 +249,162 @@ def _request_approval(arguments: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+def _ask_user(arguments: dict[str, Any]) -> dict[str, Any]:
+    from ..engine import desktop_requests
+
+    raw_path = arguments.get("path") or arguments.get("project_root")
+    if not isinstance(raw_path, str) or not raw_path:
+        return envelope_error("desktop.request.user-prompt", "path is required")
+    params = {
+        key: value
+        for key, value in arguments.items()
+        if key
+        in (
+            "kind",
+            "title",
+            "message",
+            "options",
+            "min_selected",
+            "max_selected",
+            "timeout_seconds",
+        )
+    }
+    try:
+        record = desktop_requests.create_request(
+            Path(raw_path),
+            "user.prompt",
+            params,
+            requester=str(arguments.get("requester") or "mcp-agent"),
+            session_id=os.environ.get("HEK_DESKTOP_SESSION_ID"),
+            session_token=os.environ.get("HEK_DESKTOP_SESSION_TOKEN"),
+        )
+    except desktop_requests.RequestError as exc:
+        return _desktop_request_error("desktop.request.user-prompt", exc)
+    except Exception as exc:  # noqa: BLE001
+        return _desktop_request_error("desktop.request.user-prompt", exc)
+    return envelope_ok(
+        "desktop.request.user-prompt",
+        {
+            **record,
+            "next": (
+                "Ask the user to answer this choice in HEK Desktop, then poll "
+                "hek_desktop_request_status with request_id until status is "
+                "answered, cancelled, expired or failed."
+            ),
+        },
+    )
+
+
+def _agent_reply(arguments: dict[str, Any]) -> dict[str, Any]:
+    from ..engine import desktop_requests
+
+    raw_path = arguments.get("path") or arguments.get("project_root")
+    if raw_path is None or (isinstance(raw_path, str) and not raw_path.strip()):
+        raw_path = os.getcwd()
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        return envelope_error("agent.reply", "path is required")
+    text = arguments.get("text")
+    if not isinstance(text, str) or not text.strip():
+        return _desktop_request_error(
+            "agent.reply",
+            desktop_requests.RequestError(
+                "request.params-invalid", "text must be a non-empty string"
+            ),
+        )
+    try:
+        record = desktop_requests.publish_agent_reply(
+            Path(raw_path),
+            text,
+            session_id=os.environ.get("HEK_DESKTOP_SESSION_ID"),
+            session_token=os.environ.get("HEK_DESKTOP_SESSION_TOKEN"),
+            requester=str(arguments.get("requester") or "mcp-agent"),
+        )
+    except desktop_requests.RequestError as exc:
+        return _desktop_request_error("agent.reply", exc)
+    except Exception as exc:  # noqa: BLE001
+        return _desktop_request_error("agent.reply", exc)
+    return envelope_ok(
+        "agent.reply",
+        {
+            **record,
+            "next": (
+                "Final answer delivered to HEK Desktop. Finish your response now; "
+                "call hek_agent_reply once per turn."
+            ),
+        },
+    )
+
+
+def _propose_requirement(arguments: dict[str, Any]) -> dict[str, Any]:
+    from ..engine import desktop_requests
+    from ..engine.lifecycle import service as lifecycle_service
+
+    raw_path = arguments.get("path") or arguments.get("project_root")
+    if not isinstance(raw_path, str) or not raw_path:
+        return envelope_error("requirement.propose", "path is required")
+    draft_keys = (
+        "change_id",
+        "description",
+        "goal",
+        "summary",
+        "profile",
+        "workspace_id",
+        "member_paths",
+    )
+    params = {key: arguments[key] for key in draft_keys if key in arguments and arguments[key] is not None}
+    validated = lifecycle_service.validate_requirement_draft(
+        Path(raw_path),
+        dict(params),
+        workspace_id=params.get("workspace_id")
+        if isinstance(params.get("workspace_id"), str)
+        else None,
+    )
+    if validated.get("status") != "ok":
+        messages = list(validated.get("errors") or [])
+        if not messages:
+            messages = [str(validated.get("error_code") or "requirement draft is blocked")]
+        return envelope_error(
+            "requirement.propose",
+            messages,
+            error_code=str(validated.get("error_code") or "requirement.draft-invalid"),
+            status="blocked",
+            exit_code=2,
+            data=validated,
+        )
+    try:
+        record = desktop_requests.create_request(
+            Path(raw_path),
+            "requirement.draft",
+            params,
+            requester=str(arguments.get("requester") or "mcp-agent"),
+            session_id=os.environ.get("HEK_DESKTOP_SESSION_ID"),
+            session_token=os.environ.get("HEK_DESKTOP_SESSION_TOKEN"),
+        )
+    except desktop_requests.RequestError as exc:
+        return _desktop_request_error("requirement.propose", exc)
+    except Exception as exc:  # noqa: BLE001
+        return _desktop_request_error("requirement.propose", exc)
+    return envelope_ok(
+        "requirement.propose",
+        {
+            **record,
+            "validation": {
+                "change_id": validated.get("change_id"),
+                "mode": validated.get("mode"),
+                "effective_schema": validated.get("effective_schema"),
+                "profile": validated.get("profile"),
+                "coordinator": validated.get("coordinator"),
+                "member_changes": validated.get("member_changes") or [],
+            },
+            "next": (
+                "Draft submitted to HEK Desktop for user confirmation. It is NOT created yet. "
+                "Ask the user to review and confirm the draft in the Desktop creation page, then "
+                "poll hek_desktop_request_status until status is approved, rejected or cancelled."
+            ),
+        },
+    )
+
+
 def _request_status(arguments: dict[str, Any]) -> dict[str, Any]:
     from ..engine import desktop_requests
 
@@ -294,6 +451,53 @@ def _request_cancel(arguments: dict[str, Any]) -> dict[str, Any]:
     except desktop_requests.RequestError as exc:
         return _desktop_request_error("desktop.request.cancel", exc)
     return envelope_ok("desktop.request.cancel", record)
+
+
+def _agent_status(arguments: dict[str, Any]) -> dict[str, Any]:
+    """Read-only normalized agent drift status for a project."""
+    from ..engine.agent_management import detect_drift, public_drift
+    from ..engine.desktop_requests import find_operator_requests
+
+    raw_path = arguments.get("path") or arguments.get("project_root")
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        return envelope_error("agent.status", "path is required")
+    agents = arguments.get("agents")
+    if agents is not None and (
+        not isinstance(agents, list) or not all(isinstance(item, str) for item in agents)
+    ):
+        return envelope_error("agent.status", "agents must be a list of agent ids")
+    root = Path(raw_path).resolve()
+    if not root.is_dir():
+        return envelope_error("agent.status", f"project directory does not exist: {root}")
+    drift = public_drift(detect_drift(root, agents))
+    pending = find_operator_requests(root, "agent.normalize", status="pending")
+    drift["pending_requests"] = [
+        {
+            "request_id": item.get("request_id"),
+            "status": item.get("status"),
+            "fingerprint": (item.get("params") or {}).get("fingerprint")
+            if isinstance(item.get("params"), dict)
+            else None,
+            "agents": (item.get("params") or {}).get("agents", [])
+            if isinstance(item.get("params"), dict)
+            else [],
+            "findings_count": len((item.get("params") or {}).get("findings") or [])
+            if isinstance(item.get("params"), dict)
+            else 0,
+            "requester": item.get("requester"),
+        }
+        for item in pending
+    ]
+    if drift.get("status") == "blocked":
+        return envelope_error(
+            "agent.status",
+            list(drift.get("errors") or ["unsupported agent"]),
+            error_code=str(drift.get("error_code") or "agent.unsupported"),
+            status="blocked",
+            exit_code=2,
+            data=drift,
+        )
+    return envelope_ok("agent.status", drift)
 
 
 def _skill_read(arguments: dict[str, Any]) -> dict[str, Any]:
@@ -391,6 +595,109 @@ _register(
     handler=_request_approval,
 )
 _register(
+    "hek_requirement_propose",
+    (
+        "Propose a structured requirement draft for user confirmation in HEK Desktop before a "
+        "requirement exists (no files are created and no OpenSpec change is scaffolded). Validates "
+        "the draft, then queues a session-bound 'requirement.draft' request for the active Desktop "
+        "session. Only available inside an active Desktop session; manual CLI sessions return "
+        "desktop.channel-unavailable. The user edits/confirms the draft in the Desktop creation page; "
+        "never create requirements or run openspec new change yourself."
+    ),
+    {
+        "path": _PATH,
+        "change_id": {
+            "type": "string",
+            "description": "Proposed ASCII change id (lowercase letters, digits, '.', '_' or '-'; max 64).",
+        },
+        "description": {"type": "string", "description": "Short requirement description (max 2000 chars)."},
+        "goal": {"type": "string", "description": "Optional requirement goal (max 1000 chars)."},
+        "summary": {
+            "type": "string",
+            "description": "Confirmed discussion summary for handoff to the requirement agent (max 4000 chars).",
+        },
+        "profile": {
+            "type": "string",
+            "enum": ["simple", "standard", "strict"],
+            "description": "Non-binding suggested workflow profile; the Desktop user selects the actual profile.",
+        },
+        "workspace_id": {"type": "string", "description": "Optional HEK workspace id."},
+        "member_paths": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Optional absolute paths of other participating projects (max 32).",
+        },
+        "requester": {"type": "string", "description": "Requester label (default: mcp-agent)."},
+    },
+    ["path", "change_id", "description", "summary"],
+    handler=_propose_requirement,
+)
+_register(
+    "hek_ask_user",
+    (
+        "Ask the user a structured question in HEK Desktop from a Desktop-launched Agent terminal "
+        "session (kinds: confirm, single, multi). Only available inside an active Desktop session; "
+        "manual CLI sessions return desktop.channel-unavailable and should fall back to chat/terminal. "
+        "Poll hek_desktop_request_status for the answer. Never use this to replace approvals or "
+        "onboarding apply."
+    ),
+    {
+        "path": _PATH,
+        "kind": {
+            "type": "string",
+            "enum": ["confirm", "single", "multi"],
+            "description": "Prompt kind: confirm, single-select or multi-select.",
+        },
+        "title": {"type": "string", "description": "Short prompt title shown in Desktop."},
+        "message": {"type": "string", "description": "Optional explanatory text."},
+        "options": {
+            "type": "array",
+            "description": "Required for single/multi; each option has id, label, optional description and default.",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string"},
+                    "label": {"type": "string"},
+                    "description": {"type": "string"},
+                    "default": {"type": "boolean"},
+                },
+                "required": ["id", "label"],
+            },
+        },
+        "min_selected": {"type": "integer", "minimum": 0},
+        "max_selected": {"type": "integer", "minimum": 1},
+        "timeout_seconds": {"type": "integer", "minimum": 10, "maximum": 3600},
+        "requester": {"type": "string", "description": "Requester label (default: mcp-agent)."},
+    },
+    ["path", "kind", "title"],
+    handler=_ask_user,
+)
+_register(
+    "hek_agent_reply",
+    (
+        "Publish your final answer for the current turn to HEK Desktop's Agent collaboration "
+        "conversation list from a Desktop-launched Agent terminal session. Call this once at "
+        "the end of every turn with the complete answer you are showing the user, before "
+        "finishing your response. This is the authoritative completion signal that marks the "
+        "Desktop agent turn as done, so the Desktop conversation does not depend on scraping "
+        "the terminal. Only available inside an active Desktop session; manual CLI sessions "
+        "return desktop.channel-unavailable and can ignore this tool."
+    ),
+    {
+        "text": {
+            "type": "string",
+            "description": "Complete final answer shown to the user (1-20000 characters).",
+        },
+        "path": {
+            "type": "string",
+            "description": "Project root (optional; defaults to the current working directory).",
+        },
+        "requester": {"type": "string", "description": "Requester label (default: mcp-agent)."},
+    },
+    ["text"],
+    handler=_agent_reply,
+)
+_register(
     "hek_desktop_request_status",
     "Get the status/result of a Desktop confirmation request created by HEK MCP tools.",
     {
@@ -407,7 +714,15 @@ _register(
         "path": _PATH,
         "status": {
             "type": "string",
-            "enum": ["pending", "approved", "rejected", "failed", "cancelled"],
+            "enum": [
+                "pending",
+                "approved",
+                "rejected",
+                "answered",
+                "failed",
+                "cancelled",
+                "expired",
+            ],
         },
     },
     ["path"],
@@ -425,6 +740,25 @@ _register(
 )
 
 # ── environment / project ───────────────────────────────────────────────────
+_register(
+    "hek_agent_status",
+    (
+        "Read-only normalized agent management status for a project: managed agent descriptors, "
+        "per-agent drift findings, capability matrix summary, drift fingerprint and pending "
+        "agent.normalize Desktop requests. Never writes project files or plans; normalization "
+        "apply is Desktop-GUI only."
+    ),
+    {
+        "path": _PATH,
+        "agents": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Optional managed agent ids to filter (claude, codex, opencode, cursor, gemini).",
+        },
+    },
+    ["path"],
+    handler=_agent_status,
+)
 _register(
     "hek_environment_probe",
     "Probe the local HEK runtime environment (Python, Git, Node, OpenSpec, agent CLIs).",
@@ -715,28 +1049,6 @@ _register(
     operation="lifecycle.requirement.overview",
 )
 _register(
-    "hek_requirement_create",
-    (
-        "Create one multi-repo requirement: coordinator change in the workspace primary repository "
-        "and implementation changes in the selected member projects, with governance.json links and "
-        "governance/v2 workspace binding synced. Provide member_paths (other participating projects)."
-    ),
-    {
-        "path": _PATH,
-        "change_id": {"type": "string", "description": "Coordinator change id (requirement id)."},
-        "member_paths": {
-            "type": "array",
-            "items": {"type": "string"},
-            "description": "Optional absolute paths of other participating projects; omit or leave empty for a single-project requirement.",
-        },
-        "schema": {"type": "string"},
-        "description": {"type": "string"},
-        "workspace_id": {"type": "string"},
-    },
-    ["path", "change_id"],
-    operation="lifecycle.requirement.create",
-)
-_register(
     "hek_requirement_validate",
     "Run OpenSpec strict validation for every active change in a multi-repo requirement.",
     {
@@ -787,6 +1099,22 @@ _register(
     },
     ["path", "requirement_id", "confirm"],
     operation="lifecycle.requirement.archive",
+)
+_register(
+    "hek_workflow_profile",
+    (
+        "Read the effective workflow profile (simple/standard/strict or legacy) for a change, "
+        "including active phases, gate minimum tier, required reflection stages, approval "
+        "requirement and reflection artifact paths. With no change_id, lists the available profiles. "
+        "Read-only: workflow selection and upgrades are Desktop-GUI only."
+    ),
+    {
+        "path": _PATH,
+        "change_id": {"type": "string", "description": "Optional OpenSpec change id."},
+        "workspace_id": {"type": "string", "description": "Optional workspace id for multi-repo requirements."},
+    },
+    ["path"],
+    operation="lifecycle.workflow-profile",
 )
 _register(
     "hek_workspace_status",

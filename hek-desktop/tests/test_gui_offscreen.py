@@ -510,6 +510,7 @@ def _fake_requirement(
     next_phase: str | None = "EXECUTE",
     projects: list[dict] | None = None,
     local: bool = False,
+    profile: str | None = None,
 ) -> dict:
     rows = [dict(item) for item in (projects or [])]
     if not rows:
@@ -589,6 +590,36 @@ def _fake_requirement(
         }
     else:
         result["local"] = False
+    if profile:
+        active = {
+            "simple": ["PROPOSE", "EXECUTE", "ARCHIVE"],
+            "standard": ["EXPLORE", "PROPOSE", "DESIGN", "EXECUTE", "REVIEW", "SYNC", "ARCHIVE"],
+            "strict": ["EXPLORE", "PROPOSE", "DESIGN", "EXECUTE", "REVIEW", "SYNC", "ARCHIVE"],
+        }.get(profile, ["EXPLORE", "PROPOSE", "DESIGN", "EXECUTE", "REVIEW", "SYNC", "ARCHIVE"])
+        result["workflow"] = {
+            "profile": profile,
+            "active_phases": active,
+            "min_gate_tier": None if profile == "simple" else "normal",
+            "reflection_stages": [] if profile == "simple" else ["design", "review"],
+            "approval_required": profile == "strict",
+            "legacy": False,
+        }
+        result["reflections"] = {
+            "design": {
+                "required": profile != "simple",
+                "ok": profile == "simple",
+                "status": "not_required" if profile == "simple" else "missing",
+                "path": None,
+                "diagnostics": [],
+            },
+            "review": {
+                "required": profile != "simple",
+                "ok": profile == "simple",
+                "status": "not_required" if profile == "simple" else "missing",
+                "path": None,
+                "diagnostics": [],
+            },
+        }
     return result
 
 
@@ -599,10 +630,15 @@ class FakeLifecycleService:
         self.calls: list[tuple] = []
         self.create_status = "ok"
         self.validate_status = "ok"
+        self.validate_draft_result: dict | None = None
+        self.last_create_goal = None
         self.gates_status = "ok"
         self.archive_status = "ok"
+        self.upgrade_status = "ok"
         self.workspace_projects: list[dict] = []
         self.requirements: list[dict] = []
+        self._upgrade_requirement_id = ""
+        self._upgrade_target = ""
 
     def _normalize(self, root, requirement: dict) -> dict:
         copy = dict(requirement)
@@ -637,6 +673,45 @@ class FakeLifecycleService:
             "linked_change_ids": [],
         }
 
+    def validate_requirement_draft(self, root, draft, *, workspace_id=None):
+        self.calls.append(
+            (
+                "validate_requirement_draft",
+                str(root),
+                dict(draft),
+                workspace_id,
+            )
+        )
+        if self.validate_draft_result is not None:
+            return dict(self.validate_draft_result)
+        change_id = str(draft.get("change_id") or "")
+        members = [
+            str(item) for item in (draft.get("member_paths") or []) if str(item or "")
+        ]
+        profile = draft.get("profile")
+        return {
+            "status": "ok",
+            "exit_code": 0,
+            "ok": True,
+            "change_id": change_id,
+            "mode": "multi" if members else "single",
+            "effective_schema": (
+                "harness-quick" if profile == "simple" else "harness-engineering"
+            ),
+            "profile": profile,
+            "coordinator": {"change_id": change_id},
+            "member_changes": [
+                {
+                    "unit_id": Path(path).name,
+                    "change_id": f"{change_id}-{Path(path).name}",
+                    "path": path,
+                }
+                for path in members
+            ],
+            "diagnostics": [],
+            "errors": [],
+        }
+
     def create_requirement(
         self,
         root,
@@ -645,8 +720,11 @@ class FakeLifecycleService:
         *,
         schema="harness-engineering",
         description=None,
+        goal=None,
         workspace_id=None,
+        profile=None,
     ):
+        self.last_create_goal = goal
         self.calls.append(
             (
                 "create_requirement",
@@ -655,6 +733,7 @@ class FakeLifecycleService:
                 list(member_paths),
                 schema,
                 description,
+                profile,
             )
         )
         if self.create_status != "ok":
@@ -694,11 +773,13 @@ class FakeLifecycleService:
                 *members,
             ]
             self.requirements.append(
-                _fake_requirement(change_id, projects=projects)
+                _fake_requirement(change_id, projects=projects, profile=profile)
             )
         else:
             self.requirements.append(
-                _fake_requirement(change_id, local=True, next_phase="EXPLORE")
+                _fake_requirement(
+                    change_id, local=True, next_phase="EXPLORE", profile=profile
+                )
             )
         return {
             "status": "ok",
@@ -787,6 +868,105 @@ class FakeLifecycleService:
             ],
         }
 
+    def plan_workflow_upgrade(
+        self, root, requirement_id, target_profile, *, workspace_id=None
+    ):
+        self.calls.append(
+            (
+                "plan_workflow_upgrade",
+                str(root),
+                requirement_id,
+                target_profile,
+            )
+        )
+        if self.upgrade_status != "ok":
+            return {
+                "status": "blocked",
+                "exit_code": 2,
+                "error_code": "workflow.upgrade-invalid-transition",
+                "errors": ["upgrade blocked"],
+                "diagnostics": [
+                    {
+                        "code": "workflow.upgrade-invalid-transition",
+                        "level": "blocked",
+                        "message": "upgrade blocked",
+                    }
+                ],
+            }
+        self._upgrade_requirement_id = requirement_id
+        self._upgrade_target = target_profile
+        current = next(
+            (
+                str((item.get("workflow") or {}).get("profile") or "legacy")
+                for item in self.requirements
+                if item.get("requirement_id") == requirement_id
+            ),
+            "standard",
+        )
+        return {
+            "status": "preview",
+            "exit_code": 0,
+            "blocked": False,
+            "plan_id": f"plan-{requirement_id}",
+            "requirement_id": requirement_id,
+            "from_profile": current,
+            "target_profile": target_profile,
+            "added_requirements": ["approval.design"] if target_profile == "strict" else ["gates.review-sync"],
+        }
+
+    def apply_workflow_upgrade(self, root, plan_id):
+        self.calls.append(("apply_workflow_upgrade", str(root), plan_id))
+        if self.upgrade_status != "ok":
+            return {
+                "status": "blocked",
+                "exit_code": 2,
+                "errors": ["apply failed"],
+                "diagnostics": [
+                    {
+                        "code": "workflow.upgrade-failed",
+                        "level": "blocked",
+                        "message": "apply failed",
+                    }
+                ],
+            }
+        target = self._upgrade_target or "standard"
+        for index, item in enumerate(self.requirements):
+            if item.get("requirement_id") == self._upgrade_requirement_id:
+                workflow = dict(item.get("workflow") or {})
+                workflow["profile"] = target
+                workflow["approval_required"] = target == "strict"
+                workflow["active_phases"] = (
+                    ["PROPOSE", "EXECUTE", "ARCHIVE"]
+                    if target == "simple"
+                    else ["EXPLORE", "PROPOSE", "DESIGN", "EXECUTE", "REVIEW", "SYNC", "ARCHIVE"]
+                )
+                item = dict(item)
+                item["workflow"] = workflow
+                item["reflections"] = {
+                    "design": {
+                        "required": target != "simple",
+                        "ok": target == "simple",
+                        "status": "not_required" if target == "simple" else "missing",
+                        "path": None,
+                        "diagnostics": [],
+                    },
+                    "review": {
+                        "required": target != "simple",
+                        "ok": target == "simple",
+                        "status": "not_required" if target == "simple" else "missing",
+                        "path": None,
+                        "diagnostics": [],
+                    },
+                }
+                self.requirements[index] = item
+        return {
+            "status": "ok",
+            "exit_code": 0,
+            "plan_id": plan_id,
+            "requirement_id": self._upgrade_requirement_id,
+            "target_profile": target,
+        }
+
     def archive_requirement(self, root, requirement_id, *, confirm=True, workspace_id=None):
         self.calls.append(
             ("archive_requirement", str(root), requirement_id, bool(confirm))
@@ -841,6 +1021,10 @@ class FakeDesktopRequestService:
     def __init__(self) -> None:
         self.calls: list[tuple] = []
         self.pending: list[dict] = []
+        self.user_prompts: list[dict] = []
+        self.requirement_drafts: list[dict] = []
+        self.sessions: dict[str, dict] = {}
+        self._session_seq = 0
         self.preview_result: dict = {
             "status": "ok",
             "preview": {
@@ -890,6 +1074,12 @@ class FakeDesktopRequestService:
         self.calls.append(
             ("decide", str(project_root), request_id, status, result, error)
         )
+        for item in self.requirement_drafts:
+            if item.get("request_id") == request_id and item.get("status") == "pending":
+                item["status"] = status
+                item["result"] = result
+                item["error"] = error
+                item["decided_by"] = "desktop-gui"
         self._drop(str(request_id))
         return {"status": status, "request_id": request_id}
 
@@ -905,6 +1095,133 @@ class FakeDesktopRequestService:
             "change_id": change_id,
             "approver_id": approver_id,
         }
+
+    # ── Desktop user prompt session host APIs ─────────────────────────────
+    @staticmethod
+    def _norm_root(root) -> str:
+        return os.path.normcase(str(Path(str(root)).resolve()))
+
+    def create_session(self, project_root, *, kind="terminal", workspace_id=None):
+        self._session_seq += 1
+        session_id = f"ds-fake-{self._session_seq}"
+        token = f"tok-{self._session_seq}"
+        record = {
+            "schema_version": 1,
+            "session_id": session_id,
+            "token": token,
+            "project_root": str(project_root),
+            "workspace_id": workspace_id,
+            "kind": kind,
+            "created_at": "2026-01-01T00:00:00Z",
+            "env": {
+                "HEK_DESKTOP_SESSION_ID": session_id,
+                "HEK_DESKTOP_SESSION_TOKEN": token,
+            },
+        }
+        self.sessions[session_id] = record
+        self.calls.append(("create_session", self._norm_root(project_root), kind))
+        return dict(record)
+
+    def end_session(self, session_id):
+        record = self.sessions.pop(str(session_id), None)
+        if record is None:
+            return False
+        self.calls.append(("end_session", str(session_id)))
+        for prompt in self.user_prompts:
+            if (
+                prompt.get("session_id") == session_id
+                and prompt.get("status") == "pending"
+            ):
+                prompt["status"] = "cancelled"
+                prompt["error"] = "desktop session ended"
+        for draft in self.requirement_drafts:
+            if (
+                draft.get("session_id") == session_id
+                and draft.get("status") == "pending"
+            ):
+                draft["status"] = "cancelled"
+                draft["error"] = "desktop session ended"
+        return True
+
+    def list_user_prompts(self, project_root, *, session_id="", status="pending"):
+        target = self._norm_root(project_root)
+        return [
+            dict(item)
+            for item in self.user_prompts
+            if self._norm_root(item.get("project_root") or "") == target
+            and (not session_id or item.get("session_id") == session_id)
+            and (status is None or item.get("status") == status)
+        ]
+
+    def list_requirement_drafts(self, project_root, *, session_id="", status="pending"):
+        target = self._norm_root(project_root)
+        return [
+            dict(item)
+            for item in self.requirement_drafts
+            if self._norm_root(item.get("project_root") or "") == target
+            and (not session_id or item.get("session_id") == session_id)
+            and (status is None or item.get("status") == status)
+        ]
+
+    def queue_requirement_draft(self, request: dict) -> dict:
+        entry = dict(request)
+        entry.setdefault("operation", "requirement.draft")
+        entry.setdefault("status", "pending")
+        entry.setdefault("project_root", "")
+        entry.setdefault("decided_by", None)
+        entry.setdefault("error", None)
+        entry.setdefault("result", None)
+        self.requirement_drafts.append(entry)
+        return entry
+
+    def queue_user_prompt(self, request: dict) -> dict:
+        entry = dict(request)
+        entry.setdefault("operation", "user.prompt")
+        entry.setdefault("status", "pending")
+        entry.setdefault("project_root", "")
+        entry.setdefault("decided_by", None)
+        entry.setdefault("error", None)
+        entry.setdefault("result", None)
+        self.user_prompts.append(entry)
+        return entry
+
+    def _find_prompt(self, request_id: str) -> dict | None:
+        for item in self.user_prompts:
+            if item.get("request_id") == request_id:
+                return item
+        return None
+
+    def answer_user_prompt(self, project_root, request_id, result):
+        prompt = self._find_prompt(str(request_id))
+        if prompt is None or prompt.get("status") != "pending":
+            return {"status": "error", "error_code": "request.not-pending", "errors": ["not pending"]}
+        prompt["status"] = "answered"
+        prompt["result"] = dict(result or {})
+        prompt["decided_by"] = "desktop-gui"
+        self.calls.append(
+            ("answer_user_prompt", self._norm_root(project_root), str(request_id), dict(result or {}))
+        )
+        return dict(prompt)
+
+    def cancel_user_prompt(self, project_root, request_id, *, error="cancelled by user in HEK Desktop"):
+        prompt = self._find_prompt(str(request_id))
+        if prompt is None or prompt.get("status") != "pending":
+            return {"status": "error", "error_code": "request.not-pending", "errors": ["not pending"]}
+        prompt["status"] = "cancelled"
+        prompt["error"] = error
+        prompt["decided_by"] = "desktop-gui"
+        self.calls.append(("cancel_user_prompt", self._norm_root(project_root), str(request_id)))
+        return dict(prompt)
+
+    def expire_user_prompt(self, project_root, request_id, *, error="prompt expired before user answered"):
+        prompt = self._find_prompt(str(request_id))
+        if prompt is None or prompt.get("status") != "pending":
+            return {"status": "error", "error_code": "request.not-pending", "errors": ["not pending"]}
+        prompt["status"] = "expired"
+        prompt["error"] = error
+        prompt["decided_by"] = "system"
+        self.calls.append(("expire_user_prompt", self._norm_root(project_root), str(request_id)))
+        return dict(prompt)
 
 
 class FailingDeleteService(WorkspaceService):
@@ -988,8 +1305,14 @@ class V2DesktopTests(unittest.TestCase):
         self.settings = QSettings(str(self.settings_path), QSettings.Format.IniFormat)
 
     def _cleanup_window(self, window) -> None:
-        window.close()
-        window.deleteLater()
+        from PySide6.QtCore import QCoreApplication, QEvent
+
+        try:
+            window.close()
+            window.deleteLater()
+        except RuntimeError:
+            pass
+        QCoreApplication.sendPostedEvents(None, int(QEvent.Type.DeferredDelete))
         QApplication.processEvents()
 
     def _make_window(
@@ -1010,9 +1333,15 @@ class V2DesktopTests(unittest.TestCase):
         approval_config_service: object | None = None,
         migration_service: object | None = None,
         gates_service: object | None = None,
+        requirement_draft_store: object | None = None,
     ):
+        from hek_desktop.services.requirement_draft_store import RequirementDraftStore
         from hek_desktop.windows.main_window import MainWindow
 
+        if requirement_draft_store is None:
+            requirement_draft_store = RequirementDraftStore(
+                self.tmp_path / "requirement-drafts"
+            )
         window = MainWindow(
             workspace_service=service or self.service,
             settings=settings or self.settings,
@@ -1030,6 +1359,7 @@ class V2DesktopTests(unittest.TestCase):
             approval_config_service=approval_config_service,
             migration_service=migration_service,
             gates_service=gates_service,
+            requirement_draft_store=requirement_draft_store,
         )
         window.show()
         self.addCleanup(self._cleanup_window, window)
@@ -1050,7 +1380,7 @@ class V2DesktopTests(unittest.TestCase):
 
         window = self._make_window()
         self.assertEqual(window.navigator.current, PageKey.WORKSPACE_LIST)
-        self.assertEqual(window.stack.count(), 5)
+        self.assertEqual(window.stack.count(), 6)
 
         page = window.workspace_list_page
         # Linear glyph keeps the title-bar icons visually consistent (line style).
@@ -1694,9 +2024,14 @@ class V2DesktopTests(unittest.TestCase):
         self.assertEqual(detail.project_list.count(), 2)
         self.assertEqual([p.name for p in detail.projects], ["backend", "frontend"])
         rows = detail.project_rows
-        self.assertEqual(rows[0].status_label.text(), "HEK 2.0.0")
-        self.assertEqual(rows[1].status_label.text(), "Not initialized")
-        self.assertEqual(rows[1].status_label.toolTip(), "")
+        for row in rows:
+            self.assertFalse(hasattr(row, "status_label"))
+        self.assertEqual(detail.projects_summary_label.text(), "1 of 2 projects connected")
+        # With an uninitialized project present, only one-click onboard is offered.
+        onboard = detail.projects_section.onboard_all_button
+        hint = detail.projects_section.upgrade_hint_button
+        self.assertTrue(onboard.isVisible())
+        self.assertFalse(hint.isVisible())
 
         # Refresh picks up a repository added afterwards.
         (root / "tools" / ".git").mkdir(parents=True)
@@ -2707,6 +3042,96 @@ class V2DesktopTests(unittest.TestCase):
         wizard.finish_button.click()
         self.assertTrue(_wait(lambda: detail._wizard is None))
 
+    def test_workspace_overview_upgrade_hint_replaces_row_version_and_guides_upgrade(self) -> None:
+        from hek_desktop.i18n import set_language, tr
+        from hek_desktop.navigation import PageKey
+
+        root = self.tmp_path / "upgrade-hint-ws"
+        old_repo = root / "old"
+        (old_repo / ".git").mkdir(parents=True)
+        (old_repo / ".hek").mkdir()
+        (old_repo / ".hek" / "VERSION").write_text("2.0.0\n", encoding="utf-8")
+        current_repo = root / "current"
+        (current_repo / ".git").mkdir(parents=True)
+        (current_repo / ".hek").mkdir()
+        (current_repo / ".hek" / "VERSION").write_text("2.0.2\n", encoding="utf-8")
+        workspace = self.service.create_workspace("upgrade-hint-ws", str(root))
+        fake = FakeUpgradeService(current="2.0.2", upgrade_available_flag=None)
+        window = self._make_window(
+            upgrade_service=fake,
+            terminal_session_factory=FakeSessionFactory(initial=b"agent ready\r\n"),
+        )
+        window.navigator.go(
+            PageKey.WORKSPACE_OVERVIEW, workspace_id=workspace.workspace_id
+        )
+        overview = window.workspace_overview_page
+        self.assertTrue(_wait(lambda: overview.state == "ready"))
+        section = overview.projects_section
+        for row in overview.project_rows:
+            self.assertFalse(hasattr(row, "status_label"))
+        self.assertEqual(section.summary_label.text(), "2 of 2 projects connected")
+        self.assertFalse(section.onboard_all_button.isVisible())
+
+        hint = section.upgrade_hint_button
+        self.assertTrue(hint.isVisible())
+        self.assertTrue(hint.isEnabled())
+        self.assertEqual(hint.text(), "Update all")
+        self.assertEqual(hint.property("upgradeHintTone"), "warning")
+        self.assertIn("2.0.0", hint.toolTip())
+        self.assertIn("2.0.2", hint.toolTip())
+        layout = section.header._layout
+        self.assertEqual(layout.indexOf(hint), layout.indexOf(section.onboard_all_button) + 1)
+
+        set_language("zh-CN")
+        self.assertEqual(overview.projects_summary_label.text(), "2/2 个工程已接入")
+        self.assertEqual(hint.text(), tr("detail.upgrade_all"))
+        self.assertEqual(hint.text(), "一键更新")
+        self.assertIn("2.0.2", hint.toolTip())
+        set_language("en")
+
+        hint.click()
+        dialog = overview._upgrade_dialog
+        self.assertIsNotNone(dialog)
+        self.assertTrue(_wait(lambda: dialog.plan_result is not None and not dialog._busy))
+        self.assertEqual(dialog.mode, "upgrade")
+        self.assertEqual(dialog._project.path, str(old_repo.resolve()))
+        self.assertIn(("plan", str(old_repo.resolve()), "upgrade"), fake.calls)
+        dialog.reject()
+        self.assertTrue(_wait(lambda: overview._upgrade_dialog is None))
+
+    def test_workspace_overview_upgrade_hint_shows_up_to_date_and_hides_without_initialized(self) -> None:
+        from hek_desktop.navigation import PageKey
+
+        current_root = self.tmp_path / "up-to-date-ws"
+        repo = current_root / "repo"
+        (repo / ".git").mkdir(parents=True)
+        (repo / ".hek").mkdir()
+        (repo / ".hek" / "VERSION").write_text("2.0.2\n", encoding="utf-8")
+        workspace = self.service.create_workspace("up-to-date-ws", str(current_root))
+        window = self._make_window(
+            upgrade_service=FakeUpgradeService(current="2.0.2", upgrade_available_flag=None)
+        )
+        window.navigator.go(
+            PageKey.WORKSPACE_OVERVIEW, workspace_id=workspace.workspace_id
+        )
+        overview = window.workspace_overview_page
+        self.assertTrue(_wait(lambda: overview.state == "ready"))
+        hint = overview.projects_section.upgrade_hint_button
+        self.assertFalse(hint.isVisible())
+        self.assertFalse(overview.projects_section.onboard_all_button.isVisible())
+        self.assertEqual(overview.projects_summary_label.text(), "1 of 1 projects connected")
+
+        empty_root = self.tmp_path / "fresh-only-ws"
+        (empty_root / "fresh" / ".git").mkdir(parents=True)
+        fresh_workspace = self.service.create_workspace("fresh-only-ws", str(empty_root))
+        window.navigator.go(
+            PageKey.WORKSPACE_OVERVIEW, workspace_id=fresh_workspace.workspace_id
+        )
+        self.assertTrue(_wait(lambda: overview.state == "ready"))
+        self.assertFalse(overview.projects_section.upgrade_hint_button.isVisible())
+        self.assertTrue(overview.projects_section.onboard_all_button.isVisible())
+        self.assertEqual(overview.projects_summary_label.text(), "0 of 1 projects connected")
+
     def test_workspace_overview_onboard_all_merges_any_number_of_repos(self) -> None:
         from hek_desktop.navigation import PageKey
 
@@ -3437,7 +3862,349 @@ class V2DesktopTests(unittest.TestCase):
                 "  ? for shortcuts\r\n"
             )
         )
+        # opencode prints turn headers that start with ">" but are output, not
+        # an idle input prompt; they must never trigger early termination.
+        self.assertFalse(
+            is_agent_idle_prompt(
+                "> build · deepseek-v4.1-flash\r\n"
+                "I'll start by reading the snapshot.\r\n"
+                "? for shortcuts\r\n"
+            )
+        )
         self.assertTrue(is_permission_prompt("Do you want to proceed?\r\n❯ 1. Yes"))
+
+    def test_agent_dock_keeps_scroll_when_user_scrolls_up_during_stream(self) -> None:
+        from hek_desktop.components.lifecycle import AgentDock
+
+        dock = AgentDock()
+        dock.resize(360, 260)
+        dock.show()
+        dock.set_messages(
+            [{"type": "activity", "text": f"history {index}"} for index in range(30)]
+        )
+        dock.start_agent_output("Claude Code")
+        dock.set_agent_output("\n".join(f"stream line {index}" for index in range(60)))
+        bar = dock.scroll.verticalScrollBar()
+        self.assertTrue(_wait(lambda: bar.maximum() > 0))
+        self.assertTrue(_wait(lambda: dock._feed_stick_bottom))
+        QApplication.processEvents()
+        self.assertEqual(bar.value(), bar.maximum())
+
+        # User scrolls up while the agent is still streaming: subsequent
+        # output updates must not force the viewport back to the bottom.
+        scroll_up_target = max(10, bar.maximum() // 2)
+        bar.setValue(scroll_up_target)
+        QApplication.processEvents()
+        self.assertFalse(dock._feed_stick_bottom)
+        for step in range(4):
+            dock.set_agent_output(
+                "\n".join(
+                    f"stream line {index} step {step}" for index in range(80)
+                )
+            )
+            QApplication.processEvents()
+        self.assertLess(bar.value(), bar.maximum())
+        self.assertFalse(dock._feed_stick_bottom)
+
+        # Scrolling back to the bottom re-enables streaming auto-follow.
+        bar.setValue(bar.maximum())
+        QApplication.processEvents()
+        self.assertTrue(dock._feed_stick_bottom)
+        dock.set_agent_output(
+            "\n".join(f"stream line {index} final" for index in range(100))
+        )
+        self.assertTrue(_wait(lambda: bar.value() == bar.maximum()))
+        self.assertTrue(dock._feed_stick_bottom)
+        dock.close()
+
+    def test_agent_dock_stream_output_collapses_to_one_line_and_expands(self) -> None:
+        from hek_desktop.components.lifecycle import AgentDock
+
+        dock = AgentDock()
+        dock.resize(360, 300)
+        dock.show()
+        dock.set_messages([])
+        dock.start_agent_output("Claude Code")
+        dock.set_agent_output("first line\nsecond line\nthird line")
+        QApplication.processEvents()
+        event = dock._stream_event
+        self.assertIsNotNone(event)
+        assert event is not None
+        self.assertTrue(event["collapsed"])
+        label = dock._stream_label
+        toggle = dock._stream_toggle_button
+        self.assertIsNotNone(label)
+        self.assertIsNotNone(toggle)
+        assert label is not None and toggle is not None
+        self.assertEqual(label.text(), "third line")
+        self.assertNotIn("\n", label.text())
+        self.assertFalse(label.wordWrap())
+        self.assertEqual(toggle.text(), "expand_more")
+        self.assertEqual(toggle.toolTip(), "Expand agent output")
+
+        # Collapsed output keeps streaming as a single-line preview without a
+        # manual height clamp that would clip the padded label text.
+        dock.set_agent_output("first line\nsecond line\nfourth line")
+        self.assertEqual(label.text(), "fourth line")
+        self.assertGreater(label.maximumHeight(), 22)
+        self.assertGreaterEqual(
+            label.sizeHint().height(), label.fontMetrics().lineSpacing()
+        )
+        self.assertGreaterEqual(label.height(), label.sizeHint().height())
+
+        # Expanding reveals the complete output as before.
+        toggle.click()
+        QApplication.processEvents()
+        self.assertFalse(event["collapsed"])
+        self.assertIn("first line", label.text())
+        self.assertIn("second line", label.text())
+        self.assertIn("fourth line", label.text())
+        self.assertTrue(label.wordWrap())
+        self.assertEqual(toggle.text(), "expand_less")
+        self.assertEqual(toggle.toolTip(), "Collapse agent output")
+
+        # Collapse again shows only the latest output line.
+        toggle.click()
+        QApplication.processEvents()
+        self.assertTrue(event["collapsed"])
+        self.assertEqual(label.text(), "fourth line")
+        self.assertGreater(label.maximumHeight(), 22)
+        dock.close()
+
+    def test_terminal_prompt_parses_multi_agent_choices(self) -> None:
+        from hek_desktop.services.terminal_prompt import parse_terminal_prompt
+
+        opencode = parse_terminal_prompt(
+            '  Field 1/1\r\n'
+            '  Allow the hek MCP server to run tool "hek_skill_read"?\r\n'
+            '  › 1. Allow                   Run the tool and continue\r\n'
+            '    2. Allow for this session  Remember this choice for this session\r\n'
+            '    3. Always allow            Remember this choice for future calls\r\n'
+            '    4. Cancel                  Cancel this tool call\r\n'
+            '  enter to submit | esc to cancel\r\n',
+            agent="opencode",
+        )
+        self.assertIsNotNone(opencode)
+        assert opencode is not None
+        self.assertIn("hek_skill_read", opencode.question)
+        self.assertEqual(opencode.field_hint, "Field 1/1")
+        self.assertEqual(
+            [option.label for option in opencode.options],
+            ["Allow", "Allow for this session", "Always allow", "Cancel"],
+        )
+        self.assertEqual(opencode.options[0].input_text, "\r")
+        self.assertEqual(
+            opencode.options[3].input_text, "\x1b[B\x1b[B\x1b[B\r"
+        )
+
+        claude = parse_terminal_prompt(
+            "╭────────────────────────────────────────╮\r\n"
+            "│ Do you want to proceed?                │\r\n"
+            "│ ❯ 1. Yes                               │\r\n"
+            "│   2. Yes, and don't ask again for ls   │\r\n"
+            "│   3. No, and tell Claude what to do    │\r\n"
+            "│      differently (esc)                 │\r\n"
+            "╰────────────────────────────────────────╯\r\n",
+            agent="claude",
+        )
+        self.assertIsNotNone(claude)
+        assert claude is not None
+        self.assertEqual(claude.question, "Do you want to proceed?")
+        self.assertEqual(claude.options[0].label, "Yes")
+        self.assertTrue(claude.options[0].selected)
+        self.assertTrue(claude.options[1].label.startswith("Yes, and don't ask again"))
+        self.assertTrue(claude.options[2].label.startswith("No, and tell Claude"))
+        self.assertEqual(claude.options[2].input_text, "\x1b[B\x1b[B\r")
+
+        codex = parse_terminal_prompt(
+            "Would you like to run the following command?\r\n"
+            "$ ls -la\r\n"
+            "Yes, proceed (y)\r\n"
+            "No, and tell Codex what to do differently (esc)\r\n",
+            agent="codex",
+        )
+        self.assertIsNotNone(codex)
+        assert codex is not None
+        self.assertEqual(codex.question, "Would you like to run the following command?")
+        self.assertEqual([option.input_text for option in codex.options], ["y", "\x1b"])
+
+        inline = parse_terminal_prompt(
+            "Are you sure you want to continue? [y/N]", agent="gemini"
+        )
+        self.assertIsNotNone(inline)
+        assert inline is not None
+        self.assertEqual([option.label_key for option in inline.options], [
+            "agent_prompt.yes",
+            "agent_prompt.no",
+        ])
+        self.assertEqual([option.input_text for option in inline.options], ["y\r", "n\r"])
+
+        # Ordinary numbered prose must not be mistaken for an interactive menu.
+        self.assertIsNone(
+            parse_terminal_prompt(
+                "Which option should I use?\r\n1. Run tests\r\n2. Build docs\r\n",
+                agent="claude",
+            )
+        )
+
+    def test_agent_output_extracts_final_answer_across_cli_chrome(self) -> None:
+        from hek_desktop.services.agent_output import extract_final_answer
+
+        claude = extract_final_answer(
+            "● I'll inspect the repository.\n"
+            "● Read(README.md)\n"
+            "  ⎿ Read 20 lines\n"
+            "● 这里是最终回答。\n"
+            "  第一点\n"
+            "\n"
+            "  第二段\n"
+            ">\n"
+            "  ? for shortcuts  ⏵⏵ accept edits on (shift+tab to cycle)\n"
+        )
+        self.assertIn("这里是最终回答。", claude)
+        self.assertIn("第一点", claude)
+        self.assertIn("第二段", claude)
+        self.assertNotIn("Read(README.md)", claude)
+        self.assertNotIn("shortcuts", claude)
+
+        opencode = extract_final_answer(
+            "  Field 1/1\n"
+            "  Allow the hek MCP server to run tool?\n"
+            "  › 1. Allow   Run the tool\n"
+            "  enter to submit | esc to cancel\n"
+            "  Done: tests passed.\n"
+            "  - item one\n"
+            "  ┃\n"
+            "  > build · deepseek-v4.1-flash\n"
+            "  ? for shortcuts\n"
+        )
+        self.assertEqual(opencode, "Done: tests passed.\n- item one")
+
+        codex = extract_final_answer(
+            "• Ran ls -la\n"
+            "  └ total 12\n"
+            "  Final answer line one\n"
+            "  line two\n"
+            "? for shortcuts\n"
+        )
+        self.assertEqual(codex, "Final answer line one\nline two")
+
+    def test_requirement_agent_prompt_dialog_answers_pty_for_opencode(self) -> None:
+        from unittest.mock import patch
+
+        from hek_desktop.navigation import PageKey
+
+        fake = FakeLifecycleService()
+        fake.requirements = [
+            _fake_requirement("prompt-req", local=True, profile="standard", next_phase="REVIEW")
+        ]
+        root = self.tmp_path / "agent-prompt-dialog"
+        (root / ".git").mkdir(parents=True)
+        (root / ".hek" / "project").mkdir(parents=True)
+        (root / ".hek" / "VERSION").write_text("2.0.0\n", encoding="utf-8")
+        (root / ".hek" / "project" / "agent-policy.yaml").write_text(
+            "schema_version: 1\nagent: opencode\n", encoding="utf-8"
+        )
+        workspace = self.service.create_workspace("AgentPrompt", str(root))
+        requests = FakeDesktopRequestService()
+        factory = FakeSessionFactory(initial=b"agent ready\r\n")
+        window = self._make_window(
+            lifecycle_service=fake,
+            desktop_request_service=requests,
+            terminal_session_factory=factory,
+        )
+        window.navigator.go(
+            PageKey.WORKSPACE_OVERVIEW, workspace_id=workspace.workspace_id
+        )
+        overview = window.workspace_overview_page
+        self.assertTrue(_wait(lambda: overview.state == "ready"))
+        self.assertTrue(
+            _wait(lambda: overview._lifecycle_controller.state == "ready")
+        )
+        page = self._open_requirement_detail(window, overview, "prompt-req")
+        dock = page.agent_dock
+        controller = page._controller
+        self.assertEqual(dock.agent_name, "OpenCode")
+        with patch(
+            "hek_desktop.pages.lifecycle_controller.shutil.which",
+            return_value="/fake/opencode",
+        ):
+            dock.set_draft("请继续")
+            dock.send_button.click()
+            self.assertTrue(_wait(lambda: len(factory.created) == 1))
+        session = factory.created[0]
+        self.assertEqual(session.argv[:2], ["opencode", "run"])
+        session_id = controller._agent_session_id
+        self.assertTrue(session_id)
+
+        opencode_screen = (
+            '  Field 1/1\r\n'
+            '  Allow the hek MCP server to run tool "hek_skill_read"?\r\n'
+            '  › 1. Allow                   Run the tool and continue\r\n'
+            '    2. Allow for this session  Remember this choice\r\n'
+            '    3. Always allow            Remember for future calls\r\n'
+            '    4. Cancel                  Cancel this tool call\r\n'
+            '  enter to submit | esc to cancel\r\n'
+        )
+        session.push(opencode_screen)
+        self.assertTrue(
+            _wait(
+                lambda: controller._agent_prompt_dialog is not None
+                and controller._agent_prompt_dialog.isVisible()
+            )
+        )
+        dialog = controller._agent_prompt_dialog
+        assert dialog is not None
+        self.assertEqual(dock.status, "waiting")
+        self.assertIn("hek_skill_read", dialog.title_label.text())
+        self.assertEqual(len(dialog.option_buttons), 4)
+        self.assertEqual(dialog.windowTitle(), "Agent needs your confirmation")
+        # Choosing the third option moves the menu cursor twice and confirms.
+        dialog.option_buttons[2].click()
+        self.assertTrue(_wait(lambda: controller._agent_prompt_dialog is None))
+        self.assertEqual(bytes(session.written), b"\x1b[B\x1b[B\r")
+        self.assertEqual(dock.status, "running")
+        self.assertTrue(
+            any(
+                item.get("text") == "Answered agent confirmation"
+                and item.get("detail") == "Always allow"
+                for item in dock.events
+            )
+        )
+        # The same still-visible prompt must not immediately re-open the dialog.
+        session.push("\r\n")
+        self.assertTrue(
+            _wait(lambda: controller._agent_prompt_dialog is None)
+        )
+
+        # After the prompt disappears, a new prompt opens a fresh dialog.
+        session.push("\x1b[2J\x1b[Hworking...\r\n")
+        self.assertTrue(
+            _wait(lambda: controller._agent_terminal_prompt is None)
+        )
+        session.push(
+            "Would you like to run the following command?\r\n"
+            "$ ls -la\r\n"
+            "Yes, proceed (y)\r\n"
+            "No, and tell Codex what to do differently (esc)\r\n"
+        )
+        self.assertTrue(
+            _wait(
+                lambda: controller._agent_prompt_dialog is not None
+                and controller._agent_prompt_dialog.isVisible()
+            )
+        )
+        dialog = controller._agent_prompt_dialog
+        assert dialog is not None
+        self.assertEqual(len(dialog.option_buttons), 2)
+        dialog.terminal_button.click()
+        self.assertTrue(_wait(lambda: controller._agent_prompt_dialog is None))
+        self.assertIsNotNone(controller._agent_terminal_dialog)
+        self.assertTrue(controller._agent_terminal_dialog.isVisible())
+
+        controller._stop_agent()
+        self.assertTrue(_wait(lambda: session.terminated or session.closed))
+        controller.stop()
 
     def test_onboarding_agent_state_machine_ready_and_progress(self) -> None:
         from hek_desktop.navigation import PageKey
@@ -4368,6 +5135,123 @@ class V2DesktopTests(unittest.TestCase):
         dialog.close_button.click()
         self.assertTrue(_wait(lambda: detail._upgrade_dialog is None and detail.state == "ready"))
 
+    def test_upgrade_opencode_turn_headers_do_not_trigger_early_exit(self) -> None:
+        from hek_desktop.navigation import PageKey
+
+        root = self.tmp_path / "upgrade-opencode-headers"
+        (root / ".git").mkdir(parents=True)
+        (root / ".hek").mkdir()
+        (root / ".hek" / "VERSION").write_text("2.0.0\n", encoding="utf-8")
+        workspace = self.service.create_workspace("UpgradeOpenCode", str(root))
+        fake = FakeUpgradeService(current="2.0.2", checks_clean=True)
+        factory = FakeSessionFactory(initial=b"agent start\r\n")
+        window = self._make_window(
+            upgrade_service=fake, terminal_session_factory=factory
+        )
+        window.navigator.go(
+            PageKey.PROJECT_DETAIL,
+            workspace_id=workspace.workspace_id,
+            project_path=str(root),
+        )
+        detail = window.project_detail_page
+        self.assertTrue(_wait(lambda: detail.state == "ready"))
+        detail.action_bar.upgrade_action.trigger()
+        dialog = detail._upgrade_dialog
+        self.assertTrue(_wait(lambda: dialog.plan_result is not None and not dialog._busy))
+        dialog.confirm_check.setChecked(True)
+        with patch(
+            "hek_desktop.components.upgrade.dialog.shutil.which",
+            return_value="/fake/opencode",
+        ):
+            dialog.apply_button.click()
+            self.assertTrue(
+                _wait(
+                    lambda: dialog.agent_phase == "running"
+                    and len(factory.created) == 1
+                )
+            )
+        session = factory.created[0]
+        session.push(
+            "> build · deepseek-v4.1-flash\r\n"
+            "I'll start by reading the upgrade snapshot.\r\n"
+            "⚙ execute {\"code\":\"...\"}\r\n"
+            "? for shortcuts\r\n"
+        )
+        self._pump(1.8)
+        self.assertEqual(fake.check_calls, 0)
+        self.assertEqual(dialog.agent_phase, "running")
+        self.assertTrue(dialog.terminal_panel.terminal.running)
+        self.assertFalse(session.terminated or session.closed)
+
+        session.push(
+            "\x1b[2J\x1b[H已完成 HEK 升级后的验证。\r\n## 变更文件\r\n- .hek/VERSION\r\n"
+        )
+        session.close()
+        self.assertTrue(
+            _wait(
+                lambda: fake.check_calls == 1
+                and dialog.stack.currentIndex() == 2
+                and dialog.result_title.text() == "HEK upgrade completed"
+            )
+        )
+        self.assertIn("## 变更文件", dialog.terminal_panel.terminal.screen_text())
+        dialog.close_button.click()
+        self.assertTrue(_wait(lambda: detail._upgrade_dialog is None))
+
+    def test_upgrade_idle_check_waits_for_streaming_output_before_stopping(self) -> None:
+        from hek_desktop.navigation import PageKey
+
+        root = self.tmp_path / "upgrade-idle-streaming"
+        (root / ".git").mkdir(parents=True)
+        (root / ".hek").mkdir()
+        (root / ".hek" / "VERSION").write_text("2.0.0\n", encoding="utf-8")
+        workspace = self.service.create_workspace("UpgradeStream", str(root))
+        fake = FakeUpgradeService(current="2.0.2", checks_clean=True)
+        factory = FakeSessionFactory(initial=b"agent start\r\n")
+        window = self._make_window(
+            upgrade_service=fake, terminal_session_factory=factory
+        )
+        window.navigator.go(
+            PageKey.PROJECT_DETAIL,
+            workspace_id=workspace.workspace_id,
+            project_path=str(root),
+        )
+        detail = window.project_detail_page
+        self.assertTrue(_wait(lambda: detail.state == "ready"))
+        detail.action_bar.upgrade_action.trigger()
+        dialog = detail._upgrade_dialog
+        self.assertTrue(_wait(lambda: dialog.plan_result is not None and not dialog._busy))
+        dialog.confirm_check.setChecked(True)
+        with patch(
+            "hek_desktop.components.upgrade.dialog.shutil.which",
+            return_value="/fake/claude",
+        ):
+            dialog.apply_button.click()
+            self.assertTrue(
+                _wait(
+                    lambda: dialog.agent_phase == "running"
+                    and len(factory.created) == 1
+                )
+            )
+        session = factory.created[0]
+        session.push("最终结果第一部分\r\n>\r\n  ? for shortcuts\r\n")
+        self.assertTrue(
+            _wait(lambda: fake.check_calls == 1 and dialog.agent_phase == "finishing")
+        )
+        session.push("最终结果第二部分\r\n")
+        self.assertTrue(dialog.terminal_panel.terminal.running)
+        self.assertTrue(
+            _wait(
+                lambda: dialog.stack.currentIndex() == 2
+                and dialog.result_title.text() == "HEK upgrade completed"
+            )
+        )
+        screen = dialog.terminal_panel.terminal.screen_text()
+        self.assertIn("最终结果第一部分", screen)
+        self.assertIn("最终结果第二部分", screen)
+        dialog.close_button.click()
+        self.assertTrue(_wait(lambda: detail._upgrade_dialog is None))
+
     def test_upgrade_idle_prompt_with_failing_check_keeps_terminal_alive(self) -> None:
         from hek_desktop.navigation import PageKey
 
@@ -4671,10 +5555,17 @@ class V2DesktopTests(unittest.TestCase):
         self.assertIn("detail workspace", detail.lifecycle_hint_label.text())
         view = detail.lifecycle_view
         self.assertEqual(view.filter_button.text(), "Show all requirements")
+        self.assertEqual(view.summary_label.text(), "Active changes (1)")
         self.assertEqual(view.change_list.count(), 1)
+        self.assertTrue(view.change_list.item(0).isSelected())
         self.assertIn("feature-a", view.change_list.item(0).text())
         self.assertIn("EXECUTE", view.change_list.item(0).text())
         self.assertIn("1/2", view.change_list.item(0).text())
+        from hek_desktop.ui.style import build_app_qss
+
+        qss = build_app_qss()
+        self.assertIn("QListWidget#lifecycleChangeList::item:selected", qss)
+        self.assertIn("QListWidget#lifecycleChangeList::item {", qss)
 
         page = self._open_requirement_detail(window, detail, "feature-a")
         detail_view = page.detail_view
@@ -4702,6 +5593,7 @@ class V2DesktopTests(unittest.TestCase):
         )
         self.assertEqual(detail.lifecycle_title_label.text(), "需求概况")
         self.assertIn("需求详情工作区", detail.lifecycle_hint_label.text())
+        self.assertEqual(view.summary_label.text(), "进行中的变更（1）")
         self.assertEqual(view.filter_button.text(), "显示全部需求")
         self.assertEqual(view.refresh_button.text(), "刷新")
         self.assertIn("feature-a", view.change_list.item(0).text())
@@ -4771,21 +5663,24 @@ class V2DesktopTests(unittest.TestCase):
         view = detail.lifecycle_view
 
         view.create_button.click()
-        dialog = controller._create_dialog
-        self.assertIsNotNone(dialog)
-        self.assertEqual(dialog.title_label.text(), "New requirement")
-        self.assertFalse(dialog.member_list.isVisible())
-        self.assertFalse(dialog.create_button.isEnabled())
-        dialog.name_field.setText("Bad Name!")
-        self.assertEqual(dialog.change_id, "bad-name")
-        self.assertTrue(dialog.create_button.isEnabled())
-        dialog.name_field.setText("archive")
-        self.assertFalse(dialog.create_button.isEnabled())
-        self.assertIn("must not be 'archive'", dialog.helper_label.text())
-        dialog.name_field.setText("new-change")
-        dialog.description_field.setText("add feature")
-        self.assertTrue(dialog.create_button.isEnabled())
-        dialog.create_button.click()
+        self.assertTrue(
+            _wait(lambda: window.navigator.current == PageKey.REQUIREMENT_CREATE)
+        )
+        create_page = window.requirement_create_page
+        self.assertTrue(_wait(lambda: create_page.state == "ready"))
+        form = create_page.draft_form
+        self.assertFalse(form.member_list.isVisible())
+        self.assertFalse(create_page.create_button.isEnabled())
+        form.name_field.setText("Bad Name!")
+        self.assertEqual(form.change_id, "bad-name")
+        self.assertTrue(create_page.create_button.isEnabled())
+        form.name_field.setText("archive")
+        self.assertFalse(create_page.create_button.isEnabled())
+        self.assertIn("must not be 'archive'", form.helper_label.text())
+        form.name_field.setText("new-change")
+        form.description_field.setPlainText("add feature")
+        self.assertTrue(create_page.create_button.isEnabled())
+        create_page.create_button.click()
         self.assertTrue(
             _wait(
                 lambda: (
@@ -4795,25 +5690,57 @@ class V2DesktopTests(unittest.TestCase):
                     [],
                     "harness-engineering",
                     "add feature",
+                    "standard",
                 )
                 in fake.calls
             )
         )
-        self.assertTrue(_wait(lambda: controller._create_dialog is None))
+        self.assertTrue(
+            _wait(lambda: window.navigator.current == PageKey.REQUIREMENT_DETAIL)
+        )
+        detail_page = window.requirement_detail_page
+        self.assertTrue(
+            _wait(
+                lambda: detail_page.state == "ready"
+                and detail_page._controller.state == "ready"
+                and any(
+                    item.get("text") == "Confirmed requirement draft"
+                    for item in detail_page.agent_dock.events
+                )
+            )
+        )
+        self.assertIn("add feature", detail_page.agent_dock.input_field.text())
+        detail_page.back_button.click()
+        self.assertTrue(
+            _wait(
+                lambda: window.navigator.current == PageKey.WORKSPACE_OVERVIEW
+                and detail.state == "ready"
+            )
+        )
         self.assertTrue(_wait(lambda: view.change_list.count() == 2))
-        self.assertTrue(_wait(lambda: view.current_requirement_id() == "new-change"))
-        self.assertIn("new-change created", view.result_label.text())
 
-        # Failed create keeps the dialog open and shows the server error.
+        # Failed create keeps the creation page open and shows the error.
         fake.create_status = "blocked"
         view.create_button.click()
-        dialog = controller._create_dialog
-        dialog.name_field.setText("feature-a")
-        dialog.create_button.click()
-        self.assertTrue(_wait(lambda: dialog.helper_label.text() == "change already exists"))
-        self.assertTrue(dialog.isVisible())
-        dialog.reject()
-        self.assertTrue(_wait(lambda: controller._create_dialog is None))
+        self.assertTrue(
+            _wait(lambda: window.navigator.current == PageKey.REQUIREMENT_CREATE)
+        )
+        self.assertTrue(_wait(lambda: create_page.state == "ready"))
+        form = create_page.draft_form
+        form.name_field.setText("feature-a")
+        form.description_field.setPlainText("duplicate")
+        create_page.create_button.click()
+        self.assertTrue(
+            _wait(lambda: "change already exists" in create_page.result_label.text())
+        )
+        self.assertEqual(window.navigator.current, PageKey.REQUIREMENT_CREATE)
+        create_page.back_button.click()
+        self.assertTrue(
+            _wait(
+                lambda: window.navigator.current == PageKey.WORKSPACE_OVERVIEW
+                and detail.state == "ready"
+            )
+        )
 
         # Archive lives on the requirement detail page and reports phase
         # failures in the confirmation dialog.
@@ -5044,13 +5971,17 @@ class V2DesktopTests(unittest.TestCase):
         view = detail.lifecycle_view
         controller = detail._lifecycle_controller
 
-        # New requirement dialog lists other projects unchecked by default;
+        # The creation page lists other projects unchecked by default;
         # checking a member creates a linked multi-repo requirement.
         view.create_button.click()
-        dialog = controller._create_dialog
-        self.assertIsNotNone(dialog)
-        self.assertTrue(dialog.member_list.isVisible())
-        self.assertEqual(dialog.member_list.count(), 1)
+        self.assertTrue(
+            _wait(lambda: window.navigator.current == PageKey.REQUIREMENT_CREATE)
+        )
+        create_page = window.requirement_create_page
+        self.assertTrue(_wait(lambda: create_page.state == "ready"))
+        form = create_page.draft_form
+        self.assertTrue(form.member_list.isVisible())
+        self.assertEqual(form.member_list.count(), 1)
         qss = QApplication.instance().styleSheet()
         self.assertIn("QListWidget::indicator {", qss)
         self.assertIn("width: 14px;", qss)
@@ -5059,13 +5990,13 @@ class V2DesktopTests(unittest.TestCase):
         self.assertIn("QListWidget::indicator:hover {", qss)
         self.assertIn("QListWidget::indicator:checked {", qss)
         self.assertIn("QListWidget::indicator:disabled {", qss)
-        self.assertEqual(dialog.member_list.item(0).text(), "web")
-        self.assertEqual(dialog.selected_member_projects(), [])
-        dialog.member_list.item(0).setCheckState(Qt.CheckState.Checked)
-        self.assertEqual(dialog.selected_member_projects(), [str(web.resolve())])
-        dialog.name_field.setText("new-req")
-        dialog.description_field.setText("new requirement")
-        dialog.create_button.click()
+        self.assertEqual(form.member_list.item(0).text(), "web")
+        self.assertEqual(form.selected_member_projects(), [])
+        form.member_list.item(0).setCheckState(Qt.CheckState.Checked)
+        self.assertEqual(form.selected_member_projects(), [str(web.resolve())])
+        form.name_field.setText("new-req")
+        form.description_field.setPlainText("new requirement")
+        create_page.create_button.click()
         self.assertTrue(
             _wait(
                 lambda: (
@@ -5075,20 +6006,36 @@ class V2DesktopTests(unittest.TestCase):
                     [str(web.resolve())],
                     "harness-engineering",
                     "new requirement",
+                    "standard",
                 )
                 in fake.calls
             )
         )
-        self.assertTrue(_wait(lambda: controller._create_dialog is None))
-        self.assertTrue(_wait(lambda: view.current_requirement_id() == "new-req"))
-        self.assertIn("new-req created", view.result_label.text())
-        self.assertTrue(_wait(lambda: controller.state == "ready"))
+        self.assertTrue(
+            _wait(lambda: window.navigator.current == PageKey.REQUIREMENT_DETAIL)
+        )
+        self.assertTrue(_wait(lambda: window.requirement_detail_page.state == "ready"))
+        window.requirement_detail_page.back_button.click()
+        self.assertTrue(
+            _wait(
+                lambda: window.navigator.current == PageKey.WORKSPACE_OVERVIEW
+                and detail._lifecycle_controller.state == "ready"
+                and any(
+                    item.get("requirement_id") == "new-req"
+                    for item in detail.lifecycle_view.requirements
+                )
+            )
+        )
 
         # Unchecked members create a single-project requirement.
         view.create_button.click()
-        dialog = controller._create_dialog
-        dialog.name_field.setText("local-change")
-        dialog.create_button.click()
+        self.assertTrue(
+            _wait(lambda: window.navigator.current == PageKey.REQUIREMENT_CREATE)
+        )
+        self.assertTrue(_wait(lambda: create_page.state == "ready"))
+        form = create_page.draft_form
+        form.name_field.setText("local-change")
+        create_page.create_button.click()
         self.assertTrue(
             _wait(
                 lambda: (
@@ -5098,13 +6045,26 @@ class V2DesktopTests(unittest.TestCase):
                     [],
                     "harness-engineering",
                     None,
+                    "standard",
                 )
                 in fake.calls
             )
         )
-        self.assertTrue(_wait(lambda: controller._create_dialog is None))
-        self.assertTrue(_wait(lambda: view.current_requirement_id() == "local-change"))
-        self.assertTrue(_wait(lambda: controller.state == "ready"))
+        self.assertTrue(
+            _wait(lambda: window.navigator.current == PageKey.REQUIREMENT_DETAIL)
+        )
+        self.assertTrue(_wait(lambda: window.requirement_detail_page.state == "ready"))
+        window.requirement_detail_page.back_button.click()
+        self.assertTrue(
+            _wait(
+                lambda: window.navigator.current == PageKey.WORKSPACE_OVERVIEW
+                and detail._lifecycle_controller.state == "ready"
+                and any(
+                    item.get("requirement_id") == "local-change"
+                    for item in detail.lifecycle_view.requirements
+                )
+            )
+        )
 
         archive_page = self._open_requirement_detail(window, detail, "add-search")
         archive_controller = archive_page._controller
@@ -5527,6 +6487,405 @@ class V2DesktopTests(unittest.TestCase):
         ]
         self.assertGreaterEqual(len(overview_calls), 2)
 
+    def test_desktop_user_prompt_dialog_confirm_single_multi_and_extension(self) -> None:
+        from hek_desktop.components.desktop_requests import ChoiceDialog
+        from hek_desktop.i18n import set_language
+
+        dialog = ChoiceDialog()
+        self.addCleanup(dialog.deleteLater)
+        results: list[dict] = []
+        dialog.answer_submitted.connect(results.append)
+
+        dialog.set_request(
+            {
+                "params": {
+                    "kind": "confirm",
+                    "title": "Proceed with onboarding?",
+                    "message": "This writes HEK-managed files.",
+                }
+            }
+        )
+        self.assertEqual(dialog.title_label.text(), "Proceed with onboarding?")
+        self.assertFalse(dialog.message_label.isHidden())
+        self.assertTrue(dialog.confirm_button.isEnabled())
+        self.assertEqual(dialog.confirm_button.text(), "Confirm")
+        dialog.confirm_button.click()
+        self.assertEqual(results[-1], {"kind": "confirm", "confirmed": True})
+
+        dialog.set_request(
+            {
+                "params": {
+                    "kind": "single",
+                    "title": "Choose repository",
+                    "options": [
+                        {"id": "api", "label": "api", "description": "Backend"},
+                        {"id": "web", "label": "web"},
+                    ],
+                }
+            }
+        )
+        self.assertEqual(len(dialog.option_controls), 2)
+        self.assertFalse(dialog.option_controls[0].isChecked())
+        self.assertFalse(dialog.confirm_button.isEnabled())
+        dialog.option_controls[1].setChecked(True)
+        self.assertTrue(dialog.confirm_button.isEnabled())
+        dialog.confirm_button.click()
+        self.assertEqual(results[-1], {"kind": "single", "selected": ["web"]})
+
+        dialog.set_request(
+            {
+                "params": {
+                    "kind": "multi",
+                    "title": "Select targets",
+                    "options": [
+                        {"id": "a", "label": "A"},
+                        {"id": "b", "label": "B"},
+                        {"id": "c", "label": "C"},
+                    ],
+                    "min_selected": 1,
+                    "max_selected": 2,
+                }
+            }
+        )
+        self.assertFalse(dialog.confirm_button.isEnabled())
+        dialog.option_controls[0].setChecked(True)
+        self.assertTrue(dialog.confirm_button.isEnabled())
+        dialog.option_controls[1].setChecked(True)
+        self.assertTrue(dialog.confirm_button.isEnabled())
+        dialog.option_controls[2].setChecked(True)
+        self.assertFalse(dialog.confirm_button.isEnabled())
+        self.assertIn("3 selected", dialog.helper_label.text())
+        dialog.option_controls[1].setChecked(False)
+        self.assertTrue(dialog.confirm_button.isEnabled())
+        dialog.confirm_button.click()
+        self.assertEqual(results[-1], {"kind": "multi", "selected": ["a", "c"]})
+
+        dialog.set_request({"params": {"kind": "future_form", "title": "Future"}})
+        self.assertFalse(dialog.confirm_button.isEnabled())
+        self.assertIn("Unsupported prompt type", dialog.helper_label.text())
+
+        set_language("zh-CN")
+        dialog.set_request({"params": {"kind": "confirm", "title": "继续？"}})
+        self.assertEqual(dialog.confirm_button.text(), "确认")
+        self.assertEqual(dialog.cancel_button.text(), "取消")
+        set_language("en")
+
+    def test_desktop_user_prompt_host_answers_cancels_and_expires(self) -> None:
+        from PySide6.QtWidgets import QWidget
+
+        from hek_desktop.components.desktop_requests import PromptHost
+
+        root = self.tmp_path / "prompt-host"
+        root.mkdir()
+        fake = FakeDesktopRequestService()
+        session = fake.create_session(root, kind="onboarding")
+        parent = QWidget()
+        self.addCleanup(parent.deleteLater)
+        host = PromptHost(
+            parent,
+            fake,
+            session_id=session["session_id"],
+            project_root=str(root),
+        )
+        host.start()
+
+        q1 = f"req-00000001-{uuid.uuid4().hex[:4]}"
+        fake.queue_user_prompt(
+            {
+                "request_id": q1,
+                "session_id": session["session_id"],
+                "project_root": str(root),
+                "params": {
+                    "kind": "single",
+                    "title": "Choose target",
+                    "options": [
+                        {"id": "api", "label": "api"},
+                        {"id": "web", "label": "web"},
+                    ],
+                },
+                "expires_at": "9999-01-01T00:00:00Z",
+            }
+        )
+        host.poll()
+        self.assertTrue(_wait(lambda: host.dialog is not None))
+        dialog = host.dialog
+        self.assertEqual(dialog.title_label.text(), "Choose target")
+        dialog.option_controls[0].setChecked(True)
+        dialog.confirm_button.click()
+        self.assertTrue(_wait(lambda: host.dialog is None))
+        self.assertTrue(
+            _wait(lambda: fake._find_prompt(q1)["status"] == "answered")
+        )
+        self.assertEqual(fake._find_prompt(q1)["result"], {"kind": "single", "selected": ["api"]})
+        self.assertTrue(
+            any(call[0] == "answer_user_prompt" for call in fake.calls)
+        )
+
+        q2 = f"req-00000002-{uuid.uuid4().hex[:4]}"
+        fake.queue_user_prompt(
+            {
+                "request_id": q2,
+                "session_id": session["session_id"],
+                "project_root": str(root),
+                "params": {
+                    "kind": "multi",
+                    "title": "Select many",
+                    "options": [
+                        {"id": "a", "label": "A"},
+                        {"id": "b", "label": "B"},
+                    ],
+                    "min_selected": 1,
+                    "max_selected": 2,
+                },
+                "expires_at": "9999-01-01T00:00:00Z",
+            }
+        )
+        host.poll()
+        self.assertTrue(_wait(lambda: host.dialog is not None))
+        host.dialog.cancel_button.click()
+        self.assertTrue(_wait(lambda: host.dialog is None))
+        self.assertTrue(_wait(lambda: fake._find_prompt(q2)["status"] == "cancelled"))
+        self.assertTrue(
+            any(call[0] == "cancel_user_prompt" for call in fake.calls)
+        )
+
+        q3 = f"req-00000003-{uuid.uuid4().hex[:4]}"
+        fake.queue_user_prompt(
+            {
+                "request_id": q3,
+                "session_id": session["session_id"],
+                "project_root": str(root),
+                "params": {"kind": "confirm", "title": "Expire me"},
+                "expires_at": "2000-01-01T00:00:00Z",
+            }
+        )
+        host.poll()
+        self.assertTrue(_wait(lambda: fake._find_prompt(q3)["status"] == "expired"))
+        self.assertTrue(_wait(lambda: host.dialog is None))
+        host.stop()
+
+    def test_desktop_user_prompt_onboarding_and_upgrade_sessions(self) -> None:
+        from hek_desktop.navigation import PageKey
+
+        # Onboarding wizard terminal session.
+        root = self.tmp_path / "prompt-onboarding"
+        (root / ".git").mkdir(parents=True)
+        workspace = self.service.create_workspace("PromptOnboard", str(root))
+        onboarding = FakeOnboardingService()
+        factory = FakeSessionFactory(initial=b"agent ready\r\n")
+        requests = FakeDesktopRequestService()
+        window = self._make_window(
+            onboarding_service=onboarding,
+            terminal_session_factory=factory,
+            desktop_request_service=requests,
+        )
+        window.navigator.go(
+            PageKey.PROJECT_DETAIL,
+            workspace_id=workspace.workspace_id,
+            project_path=str(root),
+        )
+        detail = window.project_detail_page
+        self.assertTrue(_wait(lambda: detail.state == "ready"))
+        detail.action_bar.onboarding_button.click()
+        wizard = detail._wizard
+        self.assertIsNotNone(wizard)
+        self.assertTrue(_wait(lambda: wizard.current_step == 0 and wizard.next_button.isEnabled()))
+        wizard.next_button.click()
+        self.assertTrue(
+            _wait(
+                lambda: wizard.current_step == 1
+                and wizard.review_step._plan_result is not None
+                and wizard.apply_button.isEnabled()
+            )
+        )
+        with patch(
+            "hek_desktop.components.onboarding.wizard.shutil.which",
+            return_value="/fake/claude",
+        ):
+            wizard.apply_button.click()
+            self.assertTrue(
+                _wait(lambda: wizard._agent_phase == "running" and len(factory.created) == 1)
+            )
+        self.assertEqual(len(requests.sessions), 1)
+        session = next(iter(requests.sessions.values()))
+        env = factory.created[0].env or {}
+        self.assertEqual(env.get("HEK_DESKTOP_SESSION_ID"), session["session_id"])
+        self.assertEqual(env.get("HEK_DESKTOP_SESSION_TOKEN"), session["token"])
+        prompt_id = f"req-00000010-{uuid.uuid4().hex[:4]}"
+        requests.queue_user_prompt(
+            {
+                "request_id": prompt_id,
+                "session_id": session["session_id"],
+                "project_root": str(root),
+                "params": {
+                    "kind": "confirm",
+                    "title": "Run onboarding?",
+                },
+                "expires_at": "9999-01-01T00:00:00Z",
+            }
+        )
+        wizard._prompt_host.poll()
+        self.assertTrue(_wait(lambda: wizard._prompt_host.dialog is not None))
+        wizard._prompt_host.dialog.confirm_button.click()
+        self.assertTrue(
+            _wait(lambda: requests._find_prompt(prompt_id)["status"] == "answered")
+        )
+        wizard._dispose_terminal()
+        self.assertEqual(requests.sessions, {})
+        self.assertIn(("end_session", session["session_id"]), requests.calls)
+
+        # Upgrade dialog terminal session.
+        root2 = self.tmp_path / "prompt-upgrade"
+        (root2 / ".git").mkdir(parents=True)
+        (root2 / ".hek").mkdir()
+        (root2 / ".hek" / "VERSION").write_text("2.0.0\n", encoding="utf-8")
+        workspace2 = self.service.create_workspace("PromptUpgrade", str(root2))
+        upgrade = FakeUpgradeService(current="2.0.2", upgrade_available_flag=True)
+        factory2 = FakeSessionFactory(initial=b"agent ready\r\n")
+        requests2 = FakeDesktopRequestService()
+        window2 = self._make_window(
+            upgrade_service=upgrade,
+            terminal_session_factory=factory2,
+            desktop_request_service=requests2,
+        )
+        window2.navigator.go(
+            PageKey.PROJECT_DETAIL,
+            workspace_id=workspace2.workspace_id,
+            project_path=str(root2),
+        )
+        detail2 = window2.project_detail_page
+        self.assertTrue(_wait(lambda: detail2.state == "ready"))
+        detail2.action_bar.upgrade_action.trigger()
+        dialog = detail2._upgrade_dialog
+        self.assertIsNotNone(dialog)
+        self.assertTrue(_wait(lambda: dialog.plan_result is not None and not dialog._busy))
+        dialog.confirm_check.setChecked(True)
+        with patch(
+            "hek_desktop.components.upgrade.dialog.shutil.which",
+            return_value="/fake/claude",
+        ):
+            dialog.apply_button.click()
+            self.assertTrue(
+                _wait(lambda: dialog.agent_phase == "running" and len(factory2.created) == 1)
+            )
+        self.assertEqual(len(requests2.sessions), 1)
+        session2 = next(iter(requests2.sessions.values()))
+        env2 = factory2.created[0].env or {}
+        self.assertEqual(env2.get("HEK_DESKTOP_SESSION_ID"), session2["session_id"])
+        prompt2 = f"req-00000011-{uuid.uuid4().hex[:4]}"
+        requests2.queue_user_prompt(
+            {
+                "request_id": prompt2,
+                "session_id": session2["session_id"],
+                "project_root": str(root2),
+                "params": {
+                    "kind": "single",
+                    "title": "Choose verification mode",
+                    "options": [
+                        {"id": "quick", "label": "Quick"},
+                        {"id": "deep", "label": "Deep"},
+                    ],
+                },
+                "expires_at": "9999-01-01T00:00:00Z",
+            }
+        )
+        dialog._prompt_host.poll()
+        self.assertTrue(_wait(lambda: dialog._prompt_host.dialog is not None))
+        dialog._prompt_host.dialog.option_controls[1].setChecked(True)
+        dialog._prompt_host.dialog.confirm_button.click()
+        self.assertTrue(
+            _wait(lambda: requests2._find_prompt(prompt2)["status"] == "answered")
+        )
+        self.assertEqual(
+            requests2._find_prompt(prompt2)["result"],
+            {"kind": "single", "selected": ["deep"]},
+        )
+        dialog._dispose_terminal()
+        self.assertEqual(requests2.sessions, {})
+
+    def test_desktop_request_service_user_prompt_wrappers(self) -> None:
+        from hek_desktop.services.desktop_request_service import DesktopRequestService
+
+        calls: list[tuple] = []
+
+        class FakeCore:
+            def create_desktop_session(self, root, *, kind="terminal", workspace_id=None):
+                calls.append(("create", str(root), kind, workspace_id))
+                return {
+                    "session_id": "ds-1",
+                    "token": "tok",
+                    "env": {
+                        "HEK_DESKTOP_SESSION_ID": "ds-1",
+                        "HEK_DESKTOP_SESSION_TOKEN": "tok",
+                    },
+                }
+
+            def end_desktop_session(self, session_id):
+                calls.append(("end", session_id))
+                return True
+
+            def list_requests(self, root, *, status=None, session_id=None):
+                calls.append(("list", str(root), status, session_id))
+                return [
+                    {
+                        "operation": "user.prompt",
+                        "request_id": "req-1",
+                        "session_id": session_id,
+                        "status": status,
+                    },
+                    {"operation": "approval.apply", "request_id": "req-2"},
+                ]
+
+            def decide_request(self, root, request_id, status, *, result=None, error=None, actor="desktop-gui"):
+                calls.append(("decide", str(root), request_id, status, result, error))
+                return {"status": status, "request_id": request_id, "result": result, "error": error}
+
+        root = self.tmp_path / "service-fake"
+        root.mkdir()
+        service = DesktopRequestService(requests=FakeCore())
+        session = service.create_session(root, kind="onboarding", workspace_id="ws-1")
+        self.assertEqual(session["session_id"], "ds-1")
+        self.assertTrue(service.end_session("ds-1"))
+        prompts = service.list_user_prompts(root, session_id="ds-1")
+        self.assertEqual([item["request_id"] for item in prompts], ["req-1"])
+        self.assertEqual(
+            service.answer_user_prompt(
+                root, "req-1", {"kind": "confirm", "confirmed": True}
+            )["status"],
+            "answered",
+        )
+        self.assertEqual(service.cancel_user_prompt(root, "req-1")["status"], "cancelled")
+        self.assertEqual(service.expire_user_prompt(root, "req-1")["status"], "expired")
+        self.assertIn(("create", str(root), "onboarding", "ws-1"), calls)
+        self.assertIn(("end", "ds-1"), calls)
+
+    def test_workspace_request_flow_ignores_session_user_prompts(self) -> None:
+        from hek_desktop.navigation import PageKey
+
+        root = self._request_project("prompt-flow-filter")
+        workspace = self.service.create_workspace("PromptFilter", str(root))
+        requests = FakeDesktopRequestService()
+        requests.pending.append(
+            {
+                "schema_version": 1,
+                "request_id": "req-00000020-filter",
+                "operation": "user.prompt",
+                "status": "pending",
+                "project_root": str(root),
+                "session_id": "ds-fake-1",
+                "params": {"kind": "confirm", "title": "Host handled"},
+            }
+        )
+        window = self._make_window(desktop_request_service=requests)
+        window.navigator.go(
+            PageKey.WORKSPACE_OVERVIEW,
+            workspace_id=workspace.workspace_id,
+        )
+        overview = window.workspace_overview_page
+        self.assertTrue(_wait(lambda: overview.state == "ready"))
+        self._pump(0.3)
+        self.assertIsNone(overview._request_flow.dialog)
+
     def test_project_event_watcher_delivers_appended_events(self) -> None:
         import os
         from unittest.mock import patch as mock_patch
@@ -5848,6 +7207,26 @@ class V2DesktopTests(unittest.TestCase):
         self.assertFalse(widget.running)
         self.assertTrue(session.terminated)
         self.assertTrue(session.closed)
+
+    def test_terminal_stop_process_drains_buffered_and_queued_output(self) -> None:
+        from hek_desktop.components.terminal.widget import TerminalWidget
+
+        factory = FakeSessionFactory(initial=b"start\r\n")
+        widget = TerminalWidget(session_factory=factory)
+        widget.resize(640, 320)
+        widget.show()
+        self.addCleanup(widget.stop_process)
+        self.addCleanup(widget.close)
+        self.assertTrue(widget.start_process(["fake-agent"], str(self.tmp_path)))
+        self.assertTrue(_wait(lambda: "start" in widget.screen_text()))
+        session = factory.created[0]
+        # Queue final output and stop immediately before the event loop can
+        # render it; shutdown must drain the PTY buffer instead of dropping it.
+        session.push("final tail before exit\r\n")
+        widget.stop_process()
+        self.assertFalse(widget.running)
+        self.assertTrue(session.terminated or session.closed)
+        self.assertTrue(_wait(lambda: "final tail before exit" in widget.screen_text()))
 
     def test_terminal_selection_copy_and_double_click(self) -> None:
         from PySide6.QtCore import QEvent, QPointF
@@ -6545,9 +7924,855 @@ class V2DesktopTests(unittest.TestCase):
         self.assertTrue(second.try_acquire([]))
 
     # ── structural constraints ────────────────────────────────────────────
+    def test_workflow_profile_create_dialog_and_detail_views(self) -> None:
+        from hek_desktop.components.lifecycle import RequirementDraftForm
+
+        form = RequirementDraftForm()
+        form.set_members([("D:/work/api", "api"), ("D:/work/web", "web")])
+        form.name_field.setText("profile-demo")
+        self.assertEqual(form.selected_profile, "standard")
+        self.assertTrue(form.member_list.isEnabled())
+        form.profile_selector.set_selected_profile("simple")
+        self.assertEqual(form.selected_profile, "simple")
+        self.assertFalse(form.member_list.isEnabled())
+        self.assertIn("single-project", form.members_hint.text())
+        self.assertIn("harness-quick", form.helper_label.text())
+        form.profile_selector.set_selected_profile("standard")
+        self.assertTrue(form.member_list.isEnabled())
+        self.assertIn("harness-engineering", form.helper_label.text())
+        form.deleteLater()
+
+        fake = FakeLifecycleService()
+        fake.requirements = [
+            _fake_requirement("simple-req", local=True, profile="simple", next_phase="EXECUTE")
+        ]
+        _root, window, overview = self._open_lifecycle_section(fake, "profiles-simple")
+        page = self._open_requirement_detail(window, overview, "simple-req")
+        view = page.detail_view
+        self.assertEqual(view.profile_badge.profile, "simple")
+        self.assertTrue(view.rules_card.isVisible())
+        self.assertFalse(view.reflection_panel.isVisible())
+        self.assertFalse(view.approve_button.isVisible())
+        self.assertFalse(view.review_gates_button.isVisible())
+        self.assertTrue(view.upgrade_button.isVisible())
+        self.assertEqual(
+            [step["phase"] for step in view.stage_stepper.steps],
+            ["PROPOSE", "EXECUTE", "ARCHIVE"],
+        )
+        page.back_button.click()
+        self.assertTrue(
+            _wait(
+                lambda: window.navigator.current
+                == __import__("hek_desktop.navigation", fromlist=["PageKey"]).PageKey.WORKSPACE_OVERVIEW
+                and overview.state == "ready"
+            )
+        )
+
+        fake.requirements = [
+            _fake_requirement("standard-req", local=True, profile="standard", next_phase="REVIEW")
+        ]
+        overview._lifecycle_controller.reload()
+        self.assertTrue(_wait(lambda: overview._lifecycle_controller.state == "ready"))
+        page = self._open_requirement_detail(window, overview, "standard-req")
+        view = page.detail_view
+        self.assertEqual(view.profile_badge.profile, "standard")
+        self.assertTrue(view.reflection_panel.isVisible())
+        self.assertFalse(view.rules_card.isVisible())
+        self.assertFalse(view.approve_button.isVisible())
+        self.assertTrue(view.review_gates_button.isVisible())
+        self.assertTrue(view.upgrade_button.isVisible())
+        self.assertEqual(view.reflection_panel.design_row.title_label.text(), "Design reflection")
+        page.back_button.click()
+        self.assertTrue(
+            _wait(
+                lambda: window.navigator.current
+                == __import__("hek_desktop.navigation", fromlist=["PageKey"]).PageKey.WORKSPACE_OVERVIEW
+                and overview.state == "ready"
+            )
+        )
+
+        fake.requirements = [
+            _fake_requirement("strict-req", local=True, profile="strict", next_phase="EXECUTE")
+        ]
+        overview._lifecycle_controller.reload()
+        self.assertTrue(_wait(lambda: overview._lifecycle_controller.state == "ready"))
+        page = self._open_requirement_detail(window, overview, "strict-req")
+        view = page.detail_view
+        self.assertEqual(view.profile_badge.profile, "strict")
+        self.assertTrue(view.approve_button.isVisible())
+        self.assertFalse(view.upgrade_button.isVisible())
+        self.assertTrue(view.reflection_panel.isVisible())
+
+    def test_upgrade_profile_dialog_applies_and_updates_detail(self) -> None:
+        fake = FakeLifecycleService()
+        fake.requirements = [
+            _fake_requirement("upgrade-req", local=True, profile="simple", next_phase="EXECUTE")
+        ]
+        _root, window, overview = self._open_lifecycle_section(fake, "profile-upgrade")
+        page = self._open_requirement_detail(window, overview, "upgrade-req")
+        view = page.detail_view
+        controller = page._controller
+        view.upgrade_button.click()
+        dialog = controller._upgrade_dialog
+        self.assertIsNotNone(dialog)
+        self.assertEqual(dialog.current_profile, "simple")
+        self.assertEqual(dialog.target_profile, "standard")
+        dialog.confirm_button.click()
+        self.assertTrue(
+            _wait(
+                lambda: (
+                    "apply_workflow_upgrade",
+                    str((self.tmp_path / "profile-upgrade").resolve()),
+                    "plan-upgrade-req",
+                )
+                in fake.calls
+            )
+        )
+        self.assertTrue(_wait(lambda: controller._upgrade_dialog is None))
+        self.assertTrue(_wait(lambda: view.profile_badge.profile == "standard"))
+        self.assertIn("upgraded", view.result_label.text())
+        self.assertTrue(view.reflection_panel.isVisible())
+        self.assertTrue(view.review_gates_button.isVisible())
+        self.assertTrue(
+            _wait(
+                lambda: next(
+                    (
+                        item
+                        for item in fake.requirements
+                        if item.get("requirement_id") == "upgrade-req"
+                    ),
+                    {},
+                ).get("workflow", {}).get("profile")
+                == "standard"
+            )
+        )
+
+        # Failed plan keeps the dialog open with an error and does not change profile.
+        fake.upgrade_status = "blocked"
+        view.upgrade_button.click()
+        dialog = controller._upgrade_dialog
+        self.assertIsNotNone(dialog)
+        dialog.confirm_button.click()
+        self.assertTrue(_wait(lambda: "upgrade blocked" in dialog.helper_label.text()))
+        self.assertTrue(dialog.isVisible())
+        self.assertEqual(view.profile_badge.profile, "standard")
+        dialog.reject()
+        self.assertTrue(_wait(lambda: controller._upgrade_dialog is None))
+
+    def test_agent_dock_launches_agent_and_answers_prompt(self) -> None:
+        from unittest.mock import patch
+
+        from hek_desktop.navigation import PageKey
+
+        fake = FakeLifecycleService()
+        fake.requirements = [
+            _fake_requirement("agent-req", local=True, profile="standard", next_phase="REVIEW")
+        ]
+        root = self.tmp_path / "agent-dock"
+        (root / ".git").mkdir(parents=True)
+        (root / ".hek" / "project").mkdir(parents=True)
+        (root / ".hek" / "VERSION").write_text("2.0.0\n", encoding="utf-8")
+        (root / ".hek" / "project" / "agent-policy.yaml").write_text(
+            "schema_version: 1\nagent: claude\n", encoding="utf-8"
+        )
+        workspace = self.service.create_workspace("AgentDock", str(root))
+        requests = FakeDesktopRequestService()
+        factory = FakeSessionFactory(initial=b"agent ready\r\n")
+        window = self._make_window(
+            lifecycle_service=fake,
+            desktop_request_service=requests,
+            terminal_session_factory=factory,
+        )
+        window.navigator.go(
+            PageKey.WORKSPACE_OVERVIEW, workspace_id=workspace.workspace_id
+        )
+        overview = window.workspace_overview_page
+        self.assertTrue(_wait(lambda: overview.state == "ready"))
+        self.assertTrue(
+            _wait(lambda: overview._lifecycle_controller.state == "ready")
+        )
+        page = self._open_requirement_detail(window, overview, "agent-req")
+        dock = page.agent_dock
+        controller = page._controller
+        self.assertEqual(dock.agent_name, "Claude Code")
+        self.assertIn("agent-req", dock.context_label.text())
+        with patch(
+            "hek_desktop.pages.lifecycle_controller.shutil.which",
+            return_value="/fake/claude",
+        ):
+            dock.set_draft("请生成 review 反思")
+            dock.send_button.click()
+            self.assertTrue(_wait(lambda: len(factory.created) == 1))
+        session = factory.created[0]
+        self.assertEqual(session.argv[0], "claude")
+        self.assertTrue(any("agent-req" in item for item in session.argv))
+        self.assertEqual(dock.status, "running")
+        self.assertEqual(dock.events[0]["type"], "user")
+        self.assertTrue(any(item.get("type") == "stream" for item in dock.events))
+        self.assertTrue(any(item.get("type") == "activity" for item in dock.events))
+        self.assertTrue(controller._agent_busy)
+        session.push("streaming agent output line\r\n")
+        self.assertTrue(
+            _wait(
+                lambda: any(
+                    item.get("type") == "stream"
+                    and "streaming agent output line" in str(item.get("text") or "")
+                    for item in dock.events
+                )
+            )
+        )
+        self.assertIsNotNone(dock._stream_label)
+        self.assertIn("streaming agent output line", dock._stream_label.text())
+
+        session_id = controller._agent_session_id
+        self.assertTrue(session_id)
+        requests.queue_user_prompt(
+            {
+                "request_id": "req-agent-1",
+                "session_id": session_id,
+                "project_root": str(root.resolve()),
+                "params": {
+                    "kind": "single",
+                    "title": "确认方案",
+                    "message": "请选择实现方案",
+                    "options": [
+                        {"id": "a", "label": "方案 A"},
+                        {"id": "b", "label": "方案 B"},
+                    ],
+                },
+            }
+        )
+        controller._poll_agent_prompts()
+        self.assertEqual(dock.status, "waiting")
+        question = next(item for item in dock.events if item.get("type") == "question")
+        self.assertEqual(question["id"], "req-agent-1")
+        dock.option_selected.emit("req-agent-1", "a")
+        self.assertIn(
+            (
+                "answer_user_prompt",
+                os.path.normcase(str(root.resolve())),
+                "req-agent-1",
+                {"kind": "single", "selected": ["a"]},
+            ),
+            requests.calls,
+        )
+        self.assertEqual(dock.status, "running")
+
+        controller._stop_agent()
+        self.assertTrue(_wait(lambda: session.terminated or session.closed))
+        self.assertEqual(dock.status, "idle")
+        self.assertTrue(any(item.get("text") == "Agent session stopped" for item in dock.events))
+        controller.stop()
+
+    def test_agent_dock_shows_final_answer_as_agent_message(self) -> None:
+        from unittest.mock import patch
+
+        from hek_desktop.navigation import PageKey
+
+        fake = FakeLifecycleService()
+        fake.requirements = [
+            _fake_requirement("final-req", local=True, profile="standard", next_phase="REVIEW")
+        ]
+        root = self.tmp_path / "agent-final-answer"
+        (root / ".git").mkdir(parents=True)
+        (root / ".hek" / "project").mkdir(parents=True)
+        (root / ".hek" / "VERSION").write_text("2.0.0\n", encoding="utf-8")
+        (root / ".hek" / "project" / "agent-policy.yaml").write_text(
+            "schema_version: 1\nagent: claude\n", encoding="utf-8"
+        )
+        workspace = self.service.create_workspace("AgentFinal", str(root))
+        requests = FakeDesktopRequestService()
+        factory = FakeSessionFactory(initial=b"agent ready\r\n")
+        window = self._make_window(
+            lifecycle_service=fake,
+            desktop_request_service=requests,
+            terminal_session_factory=factory,
+        )
+        window.navigator.go(
+            PageKey.WORKSPACE_OVERVIEW, workspace_id=workspace.workspace_id
+        )
+        overview = window.workspace_overview_page
+        self.assertTrue(_wait(lambda: overview.state == "ready"))
+        self.assertTrue(
+            _wait(lambda: overview._lifecycle_controller.state == "ready")
+        )
+        page = self._open_requirement_detail(window, overview, "final-req")
+        dock = page.agent_dock
+        controller = page._controller
+        with patch(
+            "hek_desktop.pages.lifecycle_controller.shutil.which",
+            return_value="/fake/claude",
+        ):
+            dock.set_draft("请给出结论")
+            dock.send_button.click()
+            self.assertTrue(_wait(lambda: len(factory.created) == 1))
+        session = factory.created[0]
+        session.push(
+            "● Read(README.md)\r\n"
+            "  ⎿ Read 20 lines\r\n"
+            "● 最终回答：改动已完成，测试全部通过。\r\n"
+            ">\r\n"
+            "  ? for shortcuts  ⏵⏵ accept edits on (shift+tab to cycle)\r\n"
+        )
+        self.assertTrue(
+            _wait(
+                lambda: "最终回答" in controller._agent_output_text()
+            )
+        )
+        controller._on_agent_process_finished()
+        self.assertTrue(
+            _wait(
+                lambda: any(
+                    item.get("type") == "agent"
+                    and "最终回答：改动已完成" in str(item.get("text") or "")
+                    for item in dock.events
+                )
+            )
+        )
+        reply = next(item for item in dock.events if item.get("type") == "agent")
+        self.assertEqual(reply.get("agent"), "Claude Code")
+        self.assertNotIn("Read(README.md)", str(reply.get("text") or ""))
+        self.assertNotIn("shortcuts", str(reply.get("text") or ""))
+        self.assertEqual(dock.status, "done")
+        controller.stop()
+
+    def test_agent_dock_syncs_mcp_reply_and_marks_turn_done(self) -> None:
+        from unittest.mock import patch
+
+        from hek_desktop.navigation import PageKey
+
+        fake = FakeLifecycleService()
+        fake.requirements = [
+            _fake_requirement("mcp-reply-req", local=True, profile="standard", next_phase="EXPLORE")
+        ]
+        root = self.tmp_path / "agent-mcp-reply"
+        (root / ".git").mkdir(parents=True)
+        (root / ".hek" / "project").mkdir(parents=True)
+        (root / ".hek" / "VERSION").write_text("2.0.0\n", encoding="utf-8")
+        (root / ".hek" / "project" / "agent-policy.yaml").write_text(
+            "schema_version: 1\nagent: codex\n", encoding="utf-8"
+        )
+        workspace = self.service.create_workspace("AgentMcpReply", str(root))
+        requests = FakeDesktopRequestService()
+        factory = FakeSessionFactory(initial=b"codex running\r\n")
+        window = self._make_window(
+            lifecycle_service=fake,
+            desktop_request_service=requests,
+            terminal_session_factory=factory,
+        )
+        window.navigator.go(
+            PageKey.WORKSPACE_OVERVIEW, workspace_id=workspace.workspace_id
+        )
+        overview = window.workspace_overview_page
+        self.assertTrue(_wait(lambda: overview.state == "ready"))
+        self.assertTrue(
+            _wait(lambda: overview._lifecycle_controller.state == "ready")
+        )
+        page = self._open_requirement_detail(window, overview, "mcp-reply-req")
+        dock = page.agent_dock
+        controller = page._controller
+        with patch(
+            "hek_desktop.pages.lifecycle_controller.shutil.which",
+            return_value="/fake/codex",
+        ):
+            dock.set_draft("下一步做什么")
+            dock.send_button.click()
+            self.assertTrue(_wait(lambda: len(factory.created) == 1))
+        session = factory.created[0]
+        session_id = controller._agent_session_id
+        self.assertTrue(session_id)
+        # The prompt binds the project root and instructs the MCP reply sync.
+        self.assertIn("hek_agent_reply", session.argv[1])
+        self.assertIn("project_root=", session.argv[1])
+        self.assertIn(root.name, session.argv[1])
+        self.assertEqual(dock.status, "running")
+        event = {
+            "type": "agent.reply",
+            "project_root": str(root.resolve()),
+            "at": "2026-01-01T00:00:01Z",
+            "data": {
+                "reply_id": "reply-sync-1",
+                "session_id": session_id,
+                "text": "MCP 同步的最终回答：下一步进入 EXPLORE。",
+            },
+        }
+        controller.on_events([event])
+        self.assertEqual(dock.status, "done")
+        self.assertFalse(controller._agent_busy)
+        self.assertTrue(session.terminated or session.closed)
+        self.assertEqual(controller._agent_session_id, "")
+        replies = [item for item in dock.events if item.get("type") == "agent"]
+        self.assertEqual(len(replies), 1)
+        self.assertEqual(replies[0]["agent"], "Codex")
+        self.assertIn("MCP 同步的最终回答", replies[0]["text"])
+        # Duplicate events and a later process-finished fallback do not duplicate.
+        controller.on_events([event])
+        controller._on_agent_process_finished()
+        replies = [item for item in dock.events if item.get("type") == "agent"]
+        self.assertEqual(len(replies), 1)
+        controller.stop()
+
+    def _draft_workspace(self, name: str):
+        from hek_desktop.navigation import PageKey
+
+        root = self.tmp_path / name
+        (root / ".git").mkdir(parents=True)
+        (root / ".hek" / "project").mkdir(parents=True)
+        (root / ".hek" / "VERSION").write_text("2.0.0\n", encoding="utf-8")
+        (root / ".hek" / "project" / "agent-policy.yaml").write_text(
+            "schema_version: 1\nagent: claude\n", encoding="utf-8"
+        )
+        workspace = self.service.create_workspace(name, str(root))
+        return root, workspace, PageKey
+
+    def test_requirement_create_page_discussion_multi_turn_and_local_draft(self) -> None:
+        from unittest.mock import patch
+
+        from hek_desktop.services.requirement_draft_store import RequirementDraftStore
+
+        root, workspace, PageKey = self._draft_workspace("draft-discuss")
+        fake = FakeLifecycleService()
+        requests = FakeDesktopRequestService()
+        factory = FakeSessionFactory(initial=b"agent ready\r\n")
+        store = RequirementDraftStore(self.tmp_path / "draft-discuss-store")
+        window = self._make_window(
+            lifecycle_service=fake,
+            desktop_request_service=requests,
+            terminal_session_factory=factory,
+            requirement_draft_store=store,
+        )
+        window.navigator.go(PageKey.WORKSPACE_OVERVIEW, workspace_id=workspace.workspace_id)
+        overview = window.workspace_overview_page
+        self.assertTrue(_wait(lambda: overview.state == "ready"))
+        self.assertTrue(
+            _wait(lambda: overview._lifecycle_controller.state == "ready")
+        )
+        before_files = sorted(str(path.relative_to(root)) for path in root.rglob("*"))
+        overview.lifecycle_view.create_button.click()
+        self.assertTrue(
+            _wait(lambda: window.navigator.current == PageKey.REQUIREMENT_CREATE)
+        )
+        page = window.requirement_create_page
+        self.assertTrue(_wait(lambda: page.state == "ready"))
+        controller = page._controller
+        dock = page.agent_dock
+        self.assertEqual(dock._title_key, "lifecycle.discuss.agent_title")
+        self.assertEqual(dock.agent_name, "Claude Code")
+        self.assertEqual(dock._empty_key, "lifecycle.discuss.agent_empty")
+
+        with patch(
+            "hek_desktop.pages.agent_session_controller.shutil.which",
+            return_value="/fake/claude",
+        ):
+            dock.set_draft("我想增加登录功能")
+            dock.send_button.click()
+            self.assertTrue(_wait(lambda: len(factory.created) == 1))
+        first = factory.created[0]
+        prompt = first.argv[1]
+        self.assertIn("read-only exploration", prompt)
+        self.assertIn("hek_requirement_propose", prompt)
+        self.assertIn("我想增加登录功能", prompt)
+        session_id = controller.agent.session_id
+        self.assertTrue(session_id)
+        self.assertEqual(first.env.get("HEK_DESKTOP_SESSION_ID"), session_id)
+        self.assertTrue(
+            any(
+                call[0] == "create_session"
+                and call[1] == os.path.normcase(str(root.resolve()))
+                and call[2] == "requirement-draft"
+                for call in requests.calls
+            )
+        )
+        # Busy guard ignores concurrent sends.
+        controller.agent.send("并发发送应被忽略")
+        self.assertEqual(len(factory.created), 1)
+        first.push("可以直接做；建议先确认影响范围。\r\n")
+        self.assertTrue(
+            _wait(
+                lambda: any(
+                    item.get("type") == "stream"
+                    and "建议先确认影响范围" in str(item.get("text") or "")
+                    for item in dock.events
+                )
+            )
+        )
+        controller.agent.on_process_finished()
+        self.assertTrue(_wait(lambda: dock.status == "done"))
+        self.assertIn(session_id, requests.sessions)
+
+        with patch(
+            "hek_desktop.pages.agent_session_controller.shutil.which",
+            return_value="/fake/claude",
+        ):
+            dock.set_draft("主要影响哪些项目？")
+            dock.send_button.click()
+            self.assertTrue(_wait(lambda: len(factory.created) == 2))
+        second = factory.created[1]
+        second_prompt = second.argv[1]
+        self.assertIn("我想增加登录功能", second_prompt)
+        self.assertIn("建议先确认影响范围", second_prompt)
+        self.assertIn("主要影响哪些项目？", second_prompt)
+        self.assertEqual(second.env.get("HEK_DESKTOP_SESSION_ID"), session_id)
+        self.assertEqual(
+            len(
+                [
+                    call
+                    for call in requests.calls
+                    if call[0] == "create_session" and call[2] == "requirement-draft"
+                ]
+            ),
+            1,
+        )
+        second.push("主要影响 web 项目。\r\n")
+        controller.agent.on_process_finished()
+        self.assertTrue(_wait(lambda: dock.status == "done"))
+
+        # Local draft persists form and events; repository is untouched.
+        form = page.draft_form
+        form.name_field.setText("login-flow")
+        form.description_field.setPlainText("add login")
+        key = controller.draft_key
+        page.back_button.click()
+        self.assertTrue(
+            _wait(lambda: window.navigator.current == PageKey.WORKSPACE_OVERVIEW)
+        )
+        saved = store.load(key)
+        self.assertIsNotNone(saved)
+        self.assertEqual(saved["form"]["change_id"], "login-flow")
+        self.assertTrue(any(item.get("type") == "user" for item in saved["events"]))
+        after_files = sorted(str(path.relative_to(root)) for path in root.rglob("*"))
+        self.assertEqual(before_files, after_files)
+        self.assertFalse((root / "openspec" / "changes").exists())
+
+        overview.lifecycle_view.create_button.click()
+        self.assertTrue(
+            _wait(lambda: window.navigator.current == PageKey.REQUIREMENT_CREATE)
+        )
+        self.assertTrue(_wait(lambda: page.state == "ready"))
+        self.assertEqual(page.draft_form.change_id, "login-flow")
+        self.assertTrue(
+            any(
+                item.get("type") == "user" and "登录功能" in str(item.get("text"))
+                for item in page.agent_dock.events
+            )
+        )
+        page.back_button.click()
+        self.assertTrue(
+            _wait(lambda: window.navigator.current == PageKey.WORKSPACE_OVERVIEW)
+        )
+
+    def test_requirement_create_page_proposal_edit_create_and_handoff(self) -> None:
+        from unittest.mock import patch
+
+        from hek_desktop.navigation import PageKey
+        from hek_desktop.services.requirement_draft_store import RequirementDraftStore
+
+        root, workspace, _ = self._draft_workspace("draft-proposal")
+        fake = FakeLifecycleService()
+        requests = FakeDesktopRequestService()
+        factory = FakeSessionFactory(initial=b"agent ready\r\n")
+        store = RequirementDraftStore(self.tmp_path / "draft-proposal-store")
+        window = self._make_window(
+            lifecycle_service=fake,
+            desktop_request_service=requests,
+            terminal_session_factory=factory,
+            requirement_draft_store=store,
+        )
+        window.navigator.go(PageKey.WORKSPACE_OVERVIEW, workspace_id=workspace.workspace_id)
+        overview = window.workspace_overview_page
+        self.assertTrue(_wait(lambda: overview.state == "ready"))
+        self.assertTrue(
+            _wait(lambda: overview._lifecycle_controller.state == "ready")
+        )
+        overview.lifecycle_view.create_button.click()
+        self.assertTrue(
+            _wait(lambda: window.navigator.current == PageKey.REQUIREMENT_CREATE)
+        )
+        page = window.requirement_create_page
+        self.assertTrue(_wait(lambda: page.state == "ready"))
+        controller = page._controller
+        dock = page.agent_dock
+        with patch(
+            "hek_desktop.pages.agent_session_controller.shutil.which",
+            return_value="/fake/claude",
+        ):
+            dock.set_draft("讨论登录")
+            dock.send_button.click()
+            self.assertTrue(_wait(lambda: len(factory.created) == 1))
+        session_id = controller.agent.session_id
+        controller.agent.on_process_finished()
+        self.assertTrue(_wait(lambda: dock.status == "done"))
+
+        requests.queue_requirement_draft(
+            {
+                "request_id": "req-draft-1",
+                "operation": "requirement.draft",
+                "status": "pending",
+                "session_id": session_id,
+                "project_root": str(root.resolve()),
+                "params": {
+                    "change_id": "login-flow",
+                    "description": "add login",
+                    "goal": "secure login",
+                    "summary": "discussed login scope",
+                    "profile": "strict",
+                    "workspace_id": "ws-draft",
+                    "member_paths": [],
+                },
+            }
+        )
+        controller.poll_drafts()
+        form = page.draft_form
+        draft_key = controller.draft_key
+        self.assertTrue(page.proposal_card.isVisible())
+        self.assertEqual(form.change_id, "login-flow")
+        self.assertEqual(form.description, "add login")
+        self.assertEqual(form.summary, "discussed login scope")
+        self.assertEqual(form.selected_profile, "strict")
+
+        # User edits are kept and passed through confirmation.
+        form.name_field.setText("login-flow-v2")
+        form.description_field.setPlainText("add login flow")
+        page.create_button.click()
+        self.assertTrue(
+            _wait(
+                lambda: any(
+                    call[0] == "validate_requirement_draft" for call in fake.calls
+                )
+            )
+        )
+        self.assertTrue(
+            _wait(
+                lambda: (
+                    "create_requirement",
+                    str(root.resolve()),
+                    "login-flow-v2",
+                    [],
+                    "harness-engineering",
+                    "add login flow",
+                    "strict",
+                )
+                in fake.calls
+            )
+        )
+        self.assertEqual(fake.last_create_goal, "secure login")
+        validate_call = next(
+            call for call in fake.calls if call[0] == "validate_requirement_draft"
+        )
+        self.assertEqual(validate_call[2]["change_id"], "login-flow-v2")
+        self.assertEqual(validate_call[2]["goal"], "secure login")
+        self.assertTrue(
+            _wait(
+                lambda: any(
+                    call[0] == "decide"
+                    and call[2] == "req-draft-1"
+                    and call[3] == "approved"
+                    and isinstance(call[4], dict)
+                    and call[4].get("requirement_id") == "login-flow-v2"
+                    for call in requests.calls
+                )
+            )
+        )
+        self.assertTrue(
+            _wait(lambda: window.navigator.current == PageKey.REQUIREMENT_DETAIL)
+        )
+        detail = window.requirement_detail_page
+        self.assertTrue(
+            _wait(
+                lambda: detail.state == "ready"
+                and detail._controller.state == "ready"
+                and any(
+                    item.get("text") == "Confirmed requirement draft"
+                    for item in detail.agent_dock.events
+                )
+            )
+        )
+        self.assertIn("discussed login scope", detail.agent_dock.input_field.text())
+        self.assertIsNone(store.load(draft_key))
+
+    def test_requirement_create_page_failure_discard_and_direct_create(self) -> None:
+        from unittest.mock import patch
+
+        from hek_desktop.navigation import PageKey
+        from hek_desktop.services.requirement_draft_store import RequirementDraftStore
+
+        root, workspace, _ = self._draft_workspace("draft-failure")
+        fake = FakeLifecycleService()
+        requests = FakeDesktopRequestService()
+        factory = FakeSessionFactory(initial=b"agent ready\r\n")
+        store = RequirementDraftStore(self.tmp_path / "draft-failure-store")
+        window = self._make_window(
+            lifecycle_service=fake,
+            desktop_request_service=requests,
+            terminal_session_factory=factory,
+            requirement_draft_store=store,
+        )
+        window.navigator.go(PageKey.WORKSPACE_OVERVIEW, workspace_id=workspace.workspace_id)
+        overview = window.workspace_overview_page
+        self.assertTrue(_wait(lambda: overview.state == "ready"))
+        self.assertTrue(
+            _wait(lambda: overview._lifecycle_controller.state == "ready")
+        )
+        overview.lifecycle_view.create_button.click()
+        self.assertTrue(
+            _wait(lambda: window.navigator.current == PageKey.REQUIREMENT_CREATE)
+        )
+        page = window.requirement_create_page
+        self.assertTrue(_wait(lambda: page.state == "ready"))
+        controller = page._controller
+        form = page.draft_form
+
+        # Agent CLI missing: form still creates directly.
+        with patch(
+            "hek_desktop.pages.agent_session_controller.shutil.which",
+            return_value=None,
+        ):
+            page.agent_dock.set_draft("hello")
+            page.agent_dock.send_button.click()
+            self.assertTrue(
+                _wait(
+                    lambda: any(
+                        item.get("type") == "error"
+                        and "Agent CLI is not installed" in str(item.get("text"))
+                        for item in page.agent_dock.events
+                    )
+                )
+            )
+        form.name_field.setText("direct-req")
+        form.description_field.setPlainText("direct description")
+        fake.validate_draft_result = {
+            "status": "blocked",
+            "error_code": "requirement.draft-conflict",
+            "errors": ["change already exists"],
+            "diagnostics": [
+                {
+                    "code": "requirement.draft-conflict",
+                    "level": "blocked",
+                    "message": "change already exists",
+                }
+            ],
+        }
+        page.create_button.click()
+        self.assertTrue(
+            _wait(lambda: "change already exists" in page.result_label.text())
+        )
+        self.assertEqual(window.navigator.current, PageKey.REQUIREMENT_CREATE)
+        self.assertTrue(form.name_field.isEnabled())
+        self.assertIsNotNone(store.load(controller.draft_key))
+
+        # Creation failure keeps draft and pending request; discard rejects it.
+        fake.validate_draft_result = None
+        fake.create_status = "blocked"
+        page.create_button.click()
+        self.assertTrue(
+            _wait(lambda: "change already exists" in page.result_label.text())
+        )
+        self.assertEqual(
+            [call for call in requests.calls if call[0] == "decide"],
+            [],
+        )
+        fake.create_status = "ok"
+        page.create_button.click()
+        self.assertTrue(
+            _wait(lambda: window.navigator.current == PageKey.REQUIREMENT_DETAIL)
+        )
+
+        # Discard flow on a fresh page clears local draft and rejects pending proposal.
+        window.navigator.go(
+            PageKey.WORKSPACE_OVERVIEW, workspace_id=workspace.workspace_id
+        )
+        self.assertTrue(
+            _wait(lambda: window.navigator.current == PageKey.WORKSPACE_OVERVIEW)
+        )
+        overview.lifecycle_view.create_button.click()
+        self.assertTrue(
+            _wait(lambda: window.navigator.current == PageKey.REQUIREMENT_CREATE)
+        )
+        self.assertTrue(_wait(lambda: page.state == "ready"))
+        controller = page._controller
+        form = page.draft_form
+        form.name_field.setText("discard-me")
+        form.description_field.setPlainText("discard description")
+        with patch(
+            "hek_desktop.pages.agent_session_controller.shutil.which",
+            return_value="/fake/claude",
+        ):
+            page.agent_dock.set_draft("讨论后丢弃")
+            page.agent_dock.send_button.click()
+            self.assertTrue(_wait(lambda: len(factory.created) == 1))
+        session_id = controller.agent.session_id
+        controller.agent.on_process_finished()
+        self.assertTrue(_wait(lambda: page.agent_dock.status == "done"))
+        requests.queue_requirement_draft(
+            {
+                "request_id": "req-draft-discard",
+                "operation": "requirement.draft",
+                "status": "pending",
+                "session_id": session_id,
+                "project_root": str(root.resolve()),
+                "params": {
+                    "change_id": "discard-me",
+                    "description": "discard description",
+                    "summary": "discard summary",
+                    "profile": "standard",
+                },
+            }
+        )
+        controller.poll_drafts()
+        self.assertTrue(page.proposal_card.isVisible())
+        discard_key = controller.draft_key
+        page.discard_button.click()
+        dialog = page._discard_dialog
+        self.assertIsNotNone(dialog)
+        dialog.confirm_button.click()
+        self.assertTrue(
+            _wait(lambda: window.navigator.current == PageKey.WORKSPACE_OVERVIEW)
+        )
+        self.assertTrue(
+            any(
+                call[0] == "decide"
+                and call[2] == "req-draft-discard"
+                and call[3] == "rejected"
+                for call in requests.calls
+            )
+        )
+        self.assertIsNone(store.load(discard_key))
+
+    def test_requirement_draft_store_bounds_and_clear(self) -> None:
+        from hek_desktop.services.requirement_draft_store import (
+            RequirementDraftStore,
+            draft_key,
+        )
+
+        store = RequirementDraftStore(self.tmp_path / "store-unit")
+        key = draft_key("ws-store", self.tmp_path)
+        self.assertIsNone(store.load(key))
+        events = [{"type": "user", "text": "x" * 9000} for _ in range(200)]
+        path = store.save(
+            key,
+            {
+                "workspace_id": "ws-store",
+                "primary_root": str(self.tmp_path),
+                "events": events,
+                "form": {"change_id": "draft-unit", "description": "d"},
+            },
+        )
+        self.assertTrue(path.is_file())
+        loaded = store.load(key)
+        assert loaded is not None
+        self.assertEqual(loaded["version"], 1)
+        self.assertLessEqual(len(loaded["events"]), 160)
+        self.assertLessEqual(len(loaded["events"][-1]["text"]), 8000)
+        self.assertEqual(loaded["form"]["change_id"], "draft-unit")
+        self.assertTrue(store.clear(key))
+        self.assertFalse(path.exists())
+        self.assertIsNone(store.load(key))
+
     def test_pages_do_not_import_each_other(self) -> None:
         from hek_desktop.pages import (
             project_detail_page,
+            requirement_create_page,
+            requirement_detail_page,
             workspace_overview_page,
             workspace_list_page,
         )
@@ -6556,11 +8781,40 @@ class V2DesktopTests(unittest.TestCase):
             "workspace_list_page": inspect.getsource(workspace_list_page),
             "workspace_overview_page": inspect.getsource(workspace_overview_page),
             "project_detail_page": inspect.getsource(project_detail_page),
+            "requirement_create_page": inspect.getsource(requirement_create_page),
+            "requirement_detail_page": inspect.getsource(requirement_detail_page),
         }
         forbidden = {
-            "workspace_list_page": ("workspace_overview_page", "project_detail_page"),
-            "workspace_overview_page": ("workspace_list_page", "project_detail_page"),
-            "project_detail_page": ("workspace_list_page", "workspace_overview_page"),
+            "workspace_list_page": (
+                "workspace_overview_page",
+                "project_detail_page",
+                "requirement_create_page",
+                "requirement_detail_page",
+            ),
+            "workspace_overview_page": (
+                "workspace_list_page",
+                "project_detail_page",
+                "requirement_create_page",
+                "requirement_detail_page",
+            ),
+            "project_detail_page": (
+                "workspace_list_page",
+                "workspace_overview_page",
+                "requirement_create_page",
+                "requirement_detail_page",
+            ),
+            "requirement_create_page": (
+                "workspace_list_page",
+                "workspace_overview_page",
+                "project_detail_page",
+                "requirement_detail_page",
+            ),
+            "requirement_detail_page": (
+                "workspace_list_page",
+                "workspace_overview_page",
+                "project_detail_page",
+                "requirement_create_page",
+            ),
         }
         for name, targets in forbidden.items():
             for target in targets:
@@ -6572,6 +8826,7 @@ class V2DesktopTests(unittest.TestCase):
 
         from hek_desktop.pages import (
             project_detail_page,
+            requirement_create_page,
             requirement_detail_page,
             workspace_overview_page,
             workspace_list_page,
@@ -6582,6 +8837,7 @@ class V2DesktopTests(unittest.TestCase):
             workspace_overview_page,
             project_detail_page,
             requirement_detail_page,
+            requirement_create_page,
         ):
             tree = ast.parse(inspect.getsource(module))
             for node in tree.body:
@@ -6615,9 +8871,15 @@ class V2DesktopTests(unittest.TestCase):
                 *,
                 schema="harness-engineering",
                 description=None,
+                goal=None,
                 workspace_id=None,
+                profile=None,
             ):
                 calls.append(("create", str(root), change_id, list(member_paths), workspace_id))
+                return {}
+
+            def validate_requirement_draft(self, root, draft, *, workspace_id=None):
+                calls.append(("draft", str(root), dict(draft), workspace_id))
                 return {}
 
             def validate_requirement(self, root, requirement_id, *, workspace_id=None):
@@ -6640,12 +8902,13 @@ class V2DesktopTests(unittest.TestCase):
         root = self.tmp_path / "lifecycle-forward"
         service.requirement_overview(root, workspace_id="ws-forward")
         service.create_requirement(root, "c1", ["/member"], workspace_id="ws-forward")
+        service.validate_requirement_draft(root, {"change_id": "c1"}, workspace_id="ws-forward")
         service.validate_requirement(root, "c1", workspace_id="ws-forward")
         service.run_requirement_gates(root, "c1", workspace_id="ws-forward")
         service.archive_requirement(root, "c1", workspace_id="ws-forward")
         self.assertEqual(
             [call[0] for call in calls],
-            ["overview", "create", "validate", "gates", "archive"],
+            ["overview", "create", "draft", "validate", "gates", "archive"],
         )
         self.assertTrue(all(call[-1] == "ws-forward" for call in calls), calls)
 
@@ -8317,6 +10580,247 @@ class V2DesktopTests(unittest.TestCase):
         )
         self.assertIn("approvers: []", dialog.current_text())
         dialog.close_button.click()
+        self.assertTrue(
+            _wait(lambda: detail._approval_config_controller.dialog is None)
+        )
+
+    def test_pending_approval_config_button_opens_approval_config_dialog(self) -> None:
+        from hek_desktop.i18n import set_language
+        from hek_desktop.navigation import PageKey
+
+        root = self._request_project("request-config-missing")
+        workspace = self.service.create_workspace("ReqConfig", str(root))
+        requests = FakeDesktopRequestService()
+        requests.preview_result = {
+            "status": "blocked",
+            "error_code": "approval.config-missing",
+            "errors": [
+                "approval.yaml is not configured; configure approvers in Desktop"
+            ],
+        }
+        self._queue_approval_request(requests, "req-config-1")
+
+        class FakeApprovalConfigService:
+            def __init__(self) -> None:
+                self.get_calls: list[str] = []
+
+            def get(self, project_root):
+                self.get_calls.append(str(project_root))
+                return {
+                    "status": "ok",
+                    "raw": "schema_version: 1\napproval_mode: single\napprovers: []\n",
+                    "missing": True,
+                    "valid": True,
+                    "errors": [],
+                    "digest": None,
+                    "path": ".hek/project/approval.yaml",
+                }
+
+        config_service = FakeApprovalConfigService()
+        window = self._make_window(
+            desktop_request_service=requests,
+            approval_config_service=config_service,
+        )
+        window.navigator.go(
+            PageKey.WORKSPACE_OVERVIEW,
+            workspace_id=workspace.workspace_id,
+        )
+        detail = window.workspace_overview_page
+        self.assertTrue(_wait(lambda: detail.state == "ready"))
+        self.assertTrue(_wait(lambda: detail._request_flow.dialog is not None))
+        dialog = detail._request_flow.dialog
+        self.assertIn(
+            "approval.yaml is not configured", dialog.helper_label.text()
+        )
+        self.assertFalse(dialog.configure_button.isHidden())
+        self.assertEqual(dialog.configure_button.text(), "Configure approvers…")
+        self.assertFalse(dialog.confirm_button.isEnabled())
+
+        set_language("zh-CN")
+        self.assertEqual(dialog.configure_button.text(), "配置审批人…")
+        set_language("en")
+
+        dialog.configure_button.click()
+        self.assertTrue(
+            _wait(lambda: detail._request_flow.dialog is None)
+        )
+        self.assertTrue(
+            _wait(lambda: detail._approval_config_controller.dialog is not None)
+        )
+        config_dialog = detail._approval_config_controller.dialog
+        self.assertTrue(
+            _wait(lambda: bool(config_service.get_calls))
+        )
+        self.assertEqual(
+            str(Path(config_service.get_calls[0]).resolve()), str(root.resolve())
+        )
+        # The pending request stays undecided while approval.yaml is configured.
+        self.assertFalse(any(call[0] == "reject" for call in requests.calls))
+        self.assertEqual(len(requests.pending), 1)
+
+        requests.preview_result = {
+            "status": "ok",
+            "preview": {
+                "scope": "design",
+                "digest": "sha256:abc123",
+                "approval_mode": "single",
+                "candidates": [{"id": "alice", "name": "Alice Zhang"}],
+            },
+        }
+        config_dialog.close_button.click()
+        self.assertTrue(
+            _wait(lambda: detail._approval_config_controller.dialog is None)
+        )
+        self.assertTrue(_wait(lambda: detail._request_flow.dialog is not None))
+        reopened = detail._request_flow.dialog
+        self.assertEqual(reopened.approver_combo.count(), 1)
+        self.assertTrue(reopened.configure_button.isHidden())
+        reopened.decline_button.click()
+        self.assertTrue(_wait(lambda: detail._request_flow.dialog is None))
+
+    def test_requirement_approval_missing_config_opens_config_dialog(self) -> None:
+        from hek_desktop.navigation import PageKey
+
+        root = self._request_project("requirement-config-missing")
+        workspace = self.service.create_workspace("ReqConfigLocal", str(root))
+        lifecycle = FakeLifecycleService()
+        lifecycle.workspace_projects = [
+            {
+                "unit_id": "api",
+                "project_name": "api",
+                "project_path": str(root.resolve()),
+                "primary": True,
+            }
+        ]
+        lifecycle.requirements = [
+            _fake_requirement(
+                "fix-config",
+                projects=lifecycle.workspace_projects,
+                local=True,
+            )
+        ]
+        requests = FakeDesktopRequestService()
+        requests.preview_result = {
+            "status": "blocked",
+            "error_code": "approval.config-missing",
+            "errors": [
+                "approval.yaml is not configured; configure approvers in Desktop"
+            ],
+        }
+
+        class FakeApprovalConfigService:
+            def __init__(self) -> None:
+                self.get_calls: list[str] = []
+
+            def get(self, project_root):
+                self.get_calls.append(str(project_root))
+                return {
+                    "status": "ok",
+                    "raw": "schema_version: 1\napproval_mode: single\napprovers: []\n",
+                    "missing": True,
+                    "valid": True,
+                    "errors": [],
+                    "digest": None,
+                    "path": ".hek/project/approval.yaml",
+                }
+
+        config_service = FakeApprovalConfigService()
+        window = self._make_window(
+            lifecycle_service=lifecycle,
+            desktop_request_service=requests,
+            approval_config_service=config_service,
+        )
+        window.navigator.go(
+            PageKey.WORKSPACE_OVERVIEW,
+            workspace_id=workspace.workspace_id,
+        )
+        detail = window.workspace_overview_page
+        self.assertTrue(_wait(lambda: detail.state == "ready"))
+        self.assertTrue(
+            _wait(lambda: detail._lifecycle_controller.state == "ready")
+        )
+        page = self._open_requirement_detail(window, detail, "fix-config")
+        controller = page._controller
+        view = page.detail_view
+        self.assertTrue(view.approve_button.isEnabled())
+        view.approve_button.click()
+        self.assertTrue(_wait(lambda: controller._approval_dialog is not None))
+        dialog = controller._approval_dialog
+        self.assertFalse(dialog.configure_button.isHidden())
+        dialog.configure_button.click()
+        self.assertTrue(_wait(lambda: controller._approval_dialog is None))
+        self.assertTrue(
+            _wait(lambda: page._approval_config_controller.dialog is not None)
+        )
+        config_dialog = page._approval_config_controller.dialog
+        self.assertTrue(_wait(lambda: bool(config_service.get_calls)))
+        self.assertEqual(
+            str(Path(config_service.get_calls[0]).resolve()), str(root.resolve())
+        )
+
+        requests.preview_result = {
+            "status": "ok",
+            "preview": {
+                "scope": "design",
+                "digest": "sha256:abc123",
+                "approval_mode": "single",
+                "candidates": [{"id": "alice", "name": "Alice Zhang"}],
+            },
+        }
+        config_dialog.close_button.click()
+        self.assertTrue(
+            _wait(lambda: page._approval_config_controller.dialog is None)
+        )
+        self.assertTrue(_wait(lambda: controller._approval_dialog is not None))
+        reopened = controller._approval_dialog
+        self.assertEqual(reopened.approver_combo.count(), 1)
+        self.assertTrue(reopened.configure_button.isHidden())
+        reopened.decline_button.click()
+        self.assertTrue(_wait(lambda: controller._approval_dialog is None))
+
+    def test_workspace_project_row_has_approval_config_entry(self) -> None:
+        from hek_desktop.navigation import PageKey
+
+        root = self._request_project("row-approval-config")
+        workspace = self.service.create_workspace("RowCfg", str(root))
+
+        class FakeApprovalConfigService:
+            def __init__(self) -> None:
+                self.get_calls: list[str] = []
+
+            def get(self, project_root):
+                self.get_calls.append(str(project_root))
+                return {
+                    "status": "ok",
+                    "raw": "schema_version: 1\napproval_mode: single\napprovers: []\n",
+                    "missing": True,
+                    "valid": True,
+                    "errors": [],
+                    "digest": None,
+                    "path": ".hek/project/approval.yaml",
+                }
+
+        config_service = FakeApprovalConfigService()
+        window = self._make_window(approval_config_service=config_service)
+        window.navigator.go(
+            PageKey.WORKSPACE_OVERVIEW,
+            workspace_id=workspace.workspace_id,
+        )
+        detail = window.workspace_overview_page
+        self.assertTrue(_wait(lambda: detail.state == "ready"))
+        row = detail.project_rows[0]
+        self.assertEqual(
+            row.approval_config_button.toolTip(), "Approval configuration"
+        )
+        row.approval_config_button.click()
+        self.assertTrue(
+            _wait(lambda: detail._approval_config_controller.dialog is not None)
+        )
+        self.assertTrue(_wait(lambda: bool(config_service.get_calls)))
+        self.assertEqual(
+            str(Path(config_service.get_calls[0]).resolve()), str(root.resolve())
+        )
+        detail._approval_config_controller.dialog.close_button.click()
         self.assertTrue(
             _wait(lambda: detail._approval_config_controller.dialog is None)
         )

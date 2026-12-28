@@ -24,7 +24,14 @@ import json
 from pathlib import Path
 from typing import Any
 
-CLAUDE_SETTINGS_REL = ".claude/settings.json"
+from ...adapters.agents.registry import find_agent
+
+_claude_spec = find_agent("claude")
+CLAUDE_SETTINGS_REL = (
+    _claude_spec.hooks_path
+    if _claude_spec is not None and _claude_spec.hooks_path
+    else ".claude/settings.json"
+)
 CLAUDE_PRE_TOOL_COMMAND = "hek hook claude-pre-tool"
 CLAUDE_STOP_COMMAND = "hek hook claude-stop"
 CLAUDE_HOOK_PREFIX = "hek hook claude"

@@ -7,9 +7,9 @@ CLI command: hek (Python Core CLI, non-initialization commands only)
 
 from __future__ import annotations
 
-__version__ = "2.0.85"
+__version__ = "2.0.91"
 API_SCHEMA_VERSION = 1
-KIT_VERSION = "2.0.85"
+KIT_VERSION = "2.0.91"
 
 
 def project_root() -> "object":

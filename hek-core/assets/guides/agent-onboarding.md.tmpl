@@ -14,13 +14,17 @@
 5. 不要修改 `.hek/state/kit-identity.json`、`.hek/VERSION` 或 `.hek/state/onboarding.json`（由 HEK GUI/Core 管理）。
 6. 不要手工编写或编辑 `.hek/state/agent-onboarding.json`。所有进度必须通过 MCP 工具 `hek_onboarding_state_begin` / `hek_onboarding_state_set` 写入，HEK GUI 依赖它正确识别接入状态并给出正确性引导。
 7. 每次只修复 `hek_project_check` 实际报告的问题；检查通过后不要做额外“优化”改动。
+8. 在 Desktop 启动的终端会话中需要用户确认或选择（单选/多选）时，调用 HEK MCP `hek_ask_user` 并用 `hek_desktop_request_status` 轮询结果；若返回 `desktop.channel-unavailable`（例如手动终端启动的 CLI），回退到普通对话/终端交互，不要等待。不得用 `hek_ask_user` 替代审批、初始化 apply 等受保护操作。
+9. 处理需求前通过 MCP `hek_workflow_profile` / `hek_lifecycle_change` 查询当前流程档位（simple / standard / strict / legacy）、激活阶段、门禁最低 tier、反思要求与下一步动作，并读取 engineering Skill 的 `references/workflow-profiles.md`；不得自行选择或修改档位，档位选择与升级只能在 Desktop GUI 中完成。标准/严格档需在设计与 review 阶段写入 `reflection.v1` 结构化反思并绑定 `reviewed_digest`。
+10. 需求不存在时不得自行创建需求，也不要运行 `openspec new change` / `openspec-propose` 或写 `openspec/changes/**`、`governance.json`：先只读讨论澄清需求，再在 Desktop 启动的终端会话中调用 MCP `hek_requirement_propose` 提交结构化需求草案，由用户在 Desktop 创建页确认后才真正创建；读取 engineering Skill 的 `references/requirement-draft.md` 了解字段与规则。
+11. 不要直接编辑 HEK 管理的 Agent 配置文件（`.mcp.json`、`.cursor/mcp.json`、`.gemini/settings.json`、`opencode.json`、`.codex/config.toml`、`.claude/settings.json`、受管理的根入口内容、受管理的 OpenSpec Skill/schema 文件）。Agent 配置漂移由 HEK MCP Server 自动发现并向 HEK Desktop 生成确认请求；可用 MCP 工具 `hek_agent_status` 只读查看状态，读取 engineering Skill 的 `references/agent-normalization.md`，不要绕过 Desktop 确认。
 
 ## 工程变更 Skill（engineering）与 OpenSpec 原生 Skill
 
 接入完成后，执行非平凡代码变更（功能实现、修复、重构、API/数据库/UI 变更、OpenSpec 工作流）前，必须先通过 HEK MCP 读取并遵循由 HEK Core 托管的 engineering Skill：
 
 - 读取方式：调用 MCP 工具 `hek_skill_read`（默认 `SKILL.md`，可按 `path` 读取 `profiles/`、`references/`），或读取 MCP 资源 `hek://skill/engineering`（子文件为 `hek://skill/engineering/<相对路径>`）。
-- engineering Skill 及其 `references/`、`profiles/` 只由 HEK Core 托管，**不会**写入项目级 Skill 目录（`.claude/skills/engineering` 等）或全局目录（`~/.hek-desktop/skills/engineering/`）；如果项目中仍存在旧的 `engineering` Skill 副本，`hek_project_check` 会报告 `skill-copies` / `onboarding.legacy-skill-copy`，请通过修复或升级流程移除，不要手工创建或复制新副本。
+- engineering Skill 及其 `references/`、`profiles/` 只由 HEK Core 托管，**不会**写入项目级 Skill 目录（`.claude/skills/engineering` 等）或全局目录（`~/.hek-desktop/skills/engineering/`）；`kit-identity.json`、版本快照等清单中的 `.hek/kit/**` 条目只是 Core 托管资产的逻辑路径，不是项目文件，**不要尝试从项目读取 `.hek/kit/**`**；如果项目中仍存在旧的 `engineering` Skill 副本，`hek_project_check` 会报告 `skill-copies` / `onboarding.legacy-skill-copy`，请通过修复或升级流程移除，不要手工创建或复制新副本。
 - 接入计划只把 7 个 `openspec-*` 原生 Skill 与 Claude `/opsx` 命令同步到所选 Agent 的项目级 Skill 目录（Claude Code 为 `.claude/skills/` 与 `.claude/commands/opsx/`）。项目内不要创建或复制 `.hek/kit/**`。
 - 执行任何写操作前，先确认 `hek_skill_read`（或 `hek://skill/engineering` 资源）可读取，并确认当前会话的可用 Skill 列表里确实出现 `openspec-*`。如果它们不可用（例如 OpenSpec 缺失、`openspec-*` Skill 未同步或 MCP 资产缺失），必须把结果上报为 `blocked` 并停止生命周期工作，不得跳过治理流程直接写代码。
 - `openspec/schemas/harness-engineering/` 与 `openspec/config.yaml` 由接入/升级/修复流程维护；如果 OpenSpec 侧看不到 `harness-engineering` schema，同样按缺失依赖处理并调用 `hek_repair_diagnose` 或提示用户在 Desktop 升级向导处理。

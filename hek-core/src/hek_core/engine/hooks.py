@@ -50,7 +50,9 @@ def _block_message(outcome: dict[str, Any]) -> str:
         if remedy:
             line += f" | remedy: {remedy}"
         lines.append(line)
-    lines.append("Read the engineering Skill via HEK MCP (resource hek://skill/engineering or tool hek_skill_read): openspec-explore -> openspec-propose -> design confirmation -> openspec-apply-change.")
+    lines.append(
+        "Read the engineering Skill via HEK MCP (resource hek://skill/engineering or tool hek_skill_read) and query the effective workflow profile via hek_workflow_profile/hek_lifecycle_change: before a requirement exists discuss read-only and submit a draft with hek_requirement_propose for Desktop confirmation; after creation follow openspec-explore -> openspec-propose -> design confirmation -> openspec-apply-change. Never directly edit HEK-managed agent configuration files; inspect agent drift read-only with hek_agent_status and wait for Desktop confirmation."
+    )
     return "\n".join(lines) + "\n"
 
 

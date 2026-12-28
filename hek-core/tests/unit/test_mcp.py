@@ -130,7 +130,7 @@ class McpToolTests(unittest.TestCase):
             "hek_lifecycle_evidence",
             "hek_lifecycle_check_phase",
             "hek_requirement_overview",
-            "hek_requirement_create",
+            "hek_requirement_propose",
             "hek_requirement_validate",
             "hek_requirement_check_phase",
             "hek_requirement_run_gates",
@@ -138,6 +138,8 @@ class McpToolTests(unittest.TestCase):
             "hek_workspace_status",
             "hek_workspace_board",
             "hek_workspace_guard",
+            "hek_ask_user",
+            "hek_agent_reply",
             "hek_desktop_request_install",
             "hek_desktop_request_approval",
             "hek_desktop_request_status",
@@ -151,6 +153,7 @@ class McpToolTests(unittest.TestCase):
         # Desktop-GUI-only write operations must never be exposed as tools.
         self.assertNotIn("hek_onboarding_apply", names)
         self.assertNotIn("hek_approval_apply", names)
+        self.assertNotIn("hek_requirement_create", names)
         for tool in tools:
             self.assertEqual(tool["inputSchema"]["type"], "object")
             self.assertTrue(tool["description"])
@@ -214,7 +217,7 @@ class McpToolTests(unittest.TestCase):
             data = entry["data"]
             self.assertEqual(data["skill"], "engineering")
             self.assertEqual(data["path"], "SKILL.md")
-            self.assertEqual(data["version"], "2.1.0")
+            self.assertEqual(data["version"], "2.2.0")
             self.assertEqual(set(data["files"]), set(engineering_skill_files()))
             self.assertIn("hek_skill_read", data["content"])
             reference = call_tool("hek_skill_read", {"path": "references/backend.md"})

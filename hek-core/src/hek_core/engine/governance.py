@@ -109,7 +109,11 @@ def is_agent_protected_control_path(relative: str) -> bool:
         return True
     if normalized == ".hek/fitness" or normalized.startswith(".hek/fitness/"):
         return True
-    if len(parts) >= 4 and parts[0] == "openspec" and parts[1] == "changes" and parts[-1] == "approval.json":
+    if len(parts) >= 4 and parts[0] == "openspec" and parts[1] == "changes" and parts[-1] in (
+        "approval.json",
+        "governance.json",
+        ".openspec.yaml",
+    ):
         return True
     return False
 
@@ -212,14 +216,22 @@ def inspect_changes(root: Path | str) -> list[dict[str, Any]]:
             continue
         required_missing = [name for name in ("proposal.md", "tasks.md") if not (change / name).is_file()]
         skip_specs = change_skip_specs(change)
+        from .workflow.profiles import resolve_workflow
+
+        resolved = resolve_workflow(change)
+        rules = resolved.get("rules") if isinstance(resolved.get("rules"), dict) else {}
+        requires_design_specs = bool(rules.get("requires_design_specs", True)) if resolved.get("valid") else True
+        approval_required = bool(rules.get("approval_required", True)) if resolved.get("valid") else True
         incomplete: list[str] = []
-        if not skip_specs:
+        if requires_design_specs and not skip_specs:
             if not (change / "design.md").is_file():
                 incomplete.append("design.md")
             specs_dir = change / "specs"
             spec_files = list(specs_dir.rglob("*.md")) if specs_dir.is_dir() else []
             if not spec_files:
                 incomplete.append("specs/**/*.md")
+        if not resolved.get("valid"):
+            incomplete.append("valid workflow profile")
         governance_file = change / "governance.json"
         if governance_file.is_file():
             try:
@@ -236,6 +248,9 @@ def inspect_changes(root: Path | str) -> list[dict[str, Any]]:
                 "incomplete": incomplete,
                 "skip_specs": skip_specs,
                 "scope": _change_scope(change),
+                "workflow": resolved.get("profile"),
+                "workflow_valid": bool(resolved.get("valid")),
+                "approval_required": approval_required,
                 "ready": not required_missing and not incomplete,
             }
         )
@@ -305,6 +320,16 @@ def evaluate_requirement_governance(
     changes = inspect_changes(root)
 
     for change in changes:
+        if not change.get("workflow_valid", True):
+            diagnostics.append(
+                _diag(
+                    "workflow.profile-invalid",
+                    "blocked",
+                    f"{change['id']}: invalid workflow profile in governance.json",
+                    remedy="Fix governance.json workflow.profile through the Desktop flow",
+                    file=f"{change['path']}/governance.json",
+                )
+            )
         for missing in change["required_missing"]:
             diagnostics.append(
                 _diag(
@@ -334,25 +359,46 @@ def evaluate_requirement_governance(
     merged.sort()
 
     ready = [change for change in changes if change["ready"]]
-    approved_ready = ready
+    approved_ready: list[dict[str, Any]] = []
     approval_configured = (root / APPROVAL_CONFIG_REL).is_file()
     approval_missing_required = False
     approval_config_invalid: str | None = None
     archive_covered = False
+    needs_approval_changes = [change for change in ready if change.get("approval_required", True)]
+    auto_changes = [change for change in ready if not change.get("approval_required", True)]
+    approved_required: list[dict[str, Any]] = []
 
-    if merged and ready and require_approval:
-        if not approval_configured:
-            approval_missing_required = True
-            approved_ready = []
-            diagnostics.append(
-                _diag(
-                    "approval.config-missing",
-                    "blocked",
-                    "approval.yaml is missing; configure approvers in the Desktop approval center before editing source files",
-                    remedy="Configure approvers in the Desktop approval center",
+    if merged and ready and needs_approval_changes:
+        if require_approval:
+            if not approval_configured:
+                approval_missing_required = True
+                diagnostics.append(
+                    _diag(
+                        "approval.config-missing",
+                        "blocked",
+                        "approval.yaml is missing; configure approvers in the Desktop approval center before editing source files",
+                        remedy="Configure approvers in the Desktop approval center",
+                    )
                 )
-            )
-        else:
+            else:
+                from .approval.config import load_approval_config, validate_approval_config
+
+                try:
+                    config = load_approval_config(root)
+                    errors = validate_approval_config(config) if isinstance(config, dict) else ["approval.yaml must be a mapping"]
+                except ValueError as exc:
+                    errors = [str(exc)]
+                if errors:
+                    approval_config_invalid = "; ".join(errors)
+                    diagnostics.append(
+                        _diag(
+                            "approval.config-invalid",
+                            "blocked",
+                            f"approval.yaml is invalid: {approval_config_invalid}",
+                            remedy="Fix the approval configuration in the Desktop approval center",
+                        )
+                    )
+        elif approval_configured:
             from .approval.config import load_approval_config, validate_approval_config
 
             try:
@@ -360,24 +406,26 @@ def evaluate_requirement_governance(
                 errors = validate_approval_config(config) if isinstance(config, dict) else ["approval.yaml must be a mapping"]
             except ValueError as exc:
                 errors = [str(exc)]
-            if errors:
-                approval_config_invalid = "; ".join(errors)
-                approved_ready = []
-                diagnostics.append(
-                    _diag(
-                        "approval.config-invalid",
-                        "blocked",
-                        f"approval.yaml is invalid: {approval_config_invalid}",
-                        remedy="Fix the approval configuration in the Desktop approval center",
-                    )
-                )
+            if not errors:
+                approved_required = [
+                    change for change in needs_approval_changes
+                    if _approval_ok(root, change["id"], change["scope"])
+                ]
+
+    if merged and ready and require_approval and not approval_missing_required and not approval_config_invalid:
+        if needs_approval_changes and approval_configured:
+            approved_required = [
+                change for change in needs_approval_changes
+                if _approval_ok(root, change["id"], change["scope"])
+            ]
+    approved_ready = list(auto_changes) + list(approved_required)
+    if merged and ready and not needs_approval_changes:
+        approved_ready = list(ready)
 
     if merged:
-        if ready and approval_configured and not approval_missing_required and not approval_config_invalid:
-            approved_ready = [change for change in ready if _approval_ok(root, change["id"], change["scope"])]
-        if ready and (approval_missing_required or approval_config_invalid):
+        if ready and needs_approval_changes and (approval_missing_required or approval_config_invalid):
             pass  # The blocked approval config diagnostic above already explains the failure.
-        elif ready and (not approval_configured or approved_ready):
+        elif ready and (approved_ready or not approval_configured):
             pass
         elif ready and not approved_ready:
             ids = ", ".join(change["id"] for change in ready)
@@ -415,7 +463,7 @@ def evaluate_requirement_governance(
                     "gates.governance-change-required",
                     "blocked",
                     f"source changes without a complete active OpenSpec change: {listed}",
-                    remedy="Create the change first with openspec-propose (engineering Skill via HEK MCP hek_skill_read: explore -> propose -> confirm -> apply), then implement with openspec-apply-change",
+                    remedy="Create the requirement in HEK Desktop first (discuss read-only and submit a draft with hek_requirement_propose, then confirm in Desktop), or complete the existing change with openspec-propose, then implement with openspec-apply-change",
                 )
             )
 

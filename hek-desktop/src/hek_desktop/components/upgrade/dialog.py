@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import shutil
+from typing import Any
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
@@ -20,6 +22,7 @@ from ...async_task import AsyncTaskSignals, submit
 from ...i18n import language_manager, tr
 from ...services.agent_cli import AGENT_SPECS, agent_argv, agent_label
 from ...services.agent_language import append_agent_language_instruction
+from ...services.desktop_request_service import DesktopRequestService
 from ...services.core_i18n import (
     localize_action_kind,
     localize_action_reason,
@@ -34,6 +37,7 @@ from ...services.upgrade_service import UpgradeService
 from ...theme import M3
 from ...ui.spinner import RingSpinner
 from ...ui.style import apply_style, make_button, make_label, make_notice, set_label_color
+from ..desktop_requests import PromptHost
 from ..onboarding.agent_monitor import AgentRunMonitor
 from ..terminal.panel import TerminalPanel
 from ..terminal.widget import SessionFactory
@@ -86,12 +90,18 @@ class UpgradeDialog(QDialog):
         mode: str = "upgrade",
         terminal_session_factory: SessionFactory | None = None,
         workspace_language: str = "",
+        desktop_request_service: Any | None = None,
+        workspace_id: str = "",
     ) -> None:
         super().__init__(parent)
         self._project = project
         self._service = service
         self._terminal_session_factory = terminal_session_factory
         self._workspace_language = str(workspace_language or "")
+        self._desktop_request_service = desktop_request_service
+        self._workspace_id = str(workspace_id or "")
+        self._prompt_host: PromptHost | None = None
+        self._prompt_session_id = ""
         self.mode = mode if mode in ("upgrade", "reinstall") else "upgrade"
         self._seq = 0
         self._check_seq = 0
@@ -583,13 +593,16 @@ class UpgradeDialog(QDialog):
             self._finish_without_agent()
             return
         self._dispose_terminal()
+        terminal_env = self._start_prompt_session(self._project.path)
         started = self.terminal_panel.start(
             argv,
             self._project.path,
+            env=terminal_env,
             title=f"{agent_label(agent_id)} · {self._project.name}",
             subtitle=self._project.path,
         )
         if not started:
+            self._end_prompt_session()
             self._agent_failed([tr("onboarding.agent_start_failed")])
             return
         self._agent_phase = "running"
@@ -749,6 +762,12 @@ class UpgradeDialog(QDialog):
                 # its current turn/summary before stopping the terminal.
                 self._begin_finishing()
                 return
+            if self._terminal_alive():
+                # Idle-triggered verification can succeed while the agent is
+                # still streaming its final summary; settle on a stable screen
+                # before stopping the terminal so output is not truncated.
+                self._begin_finishing()
+                return
             self._agent_success()
             return
         reasons = self._failure_reasons(payload)
@@ -821,13 +840,9 @@ class UpgradeDialog(QDialog):
         self._update_buttons()
 
     def _agent_failed(self, reasons: list[str]) -> None:
-        self._monitor.stop()
+        self._dispose_terminal()
         self._agent_phase = "failure"
         self._agent_failure_reasons = list(dict.fromkeys(reasons)) or [tr("common.unknown_error")]
-        try:
-            self.terminal_panel.stop()
-        except RuntimeError:
-            pass
         self._set_agent_spinner(False)
         self._set_agent_status(tr("upgrade.agent_failed"), M3["error"])
         self.agent_failure_label.setText(
@@ -845,8 +860,54 @@ class UpgradeDialog(QDialog):
         self._agent_failure_reasons = []
         self._start_agent_guidance(reasons=reasons)
 
+    def _request_service_obj(self) -> Any:
+        if self._desktop_request_service is None:
+            self._desktop_request_service = DesktopRequestService()
+        return self._desktop_request_service
+
+    def _start_prompt_session(self, root: str) -> dict[str, str] | None:
+        self._end_prompt_session()
+        service = self._request_service_obj()
+        try:
+            record = service.create_session(
+                root,
+                kind=str(self.mode or "upgrade"),
+                workspace_id=self._workspace_id or None,
+            )
+        except Exception:  # noqa: BLE001 - prompt channel is optional best-effort
+            record = {}
+        session_id = str(record.get("session_id") or "") if isinstance(record, dict) else ""
+        session_env = record.get("env") if isinstance(record, dict) and isinstance(record.get("env"), dict) else {}
+        if not session_id:
+            return None
+        self._prompt_session_id = session_id
+        self._prompt_host = PromptHost(
+            self, service, session_id=session_id, project_root=root
+        )
+        self._prompt_host.start()
+        merged = dict(os.environ)
+        merged.update({str(key): str(value) for key, value in session_env.items()})
+        return merged
+
+    def _end_prompt_session(self) -> None:
+        host = self._prompt_host
+        self._prompt_host = None
+        if host is not None:
+            try:
+                host.stop()
+            except Exception:  # noqa: BLE001 - cleanup is best-effort
+                pass
+        session_id = self._prompt_session_id
+        self._prompt_session_id = ""
+        if session_id:
+            try:
+                self._request_service_obj().end_session(session_id)
+            except Exception:  # noqa: BLE001 - cleanup is best-effort
+                pass
+
     def _dispose_terminal(self) -> None:
         self._monitor.stop()
+        self._end_prompt_session()
         try:
             self.terminal_panel.stop()
         except RuntimeError:

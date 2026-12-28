@@ -8,12 +8,13 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QVBoxLayout, QWidget
 from ..i18n import tr
 from ..services.project_service import Project
 from ..theme import M3
-from ..ui.style import make_icon_button, make_label, set_chip_tone
+from ..ui.style import make_icon_button, make_label
 
 
 class ProjectRow(QFrame):
     open_requested = Signal()
     git_requested = Signal(str)
+    approval_config_requested = Signal(str)
 
     def __init__(self, project: Project, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -41,11 +42,6 @@ class ProjectRow(QFrame):
         texts.addWidget(subtitle_label)
         layout.addLayout(texts, 1)
 
-        self.status_label = make_label("", "label_medium", parent=self)
-        self.status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.status_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        layout.addWidget(self.status_label, 0, Qt.AlignmentFlag.AlignVCenter)
-
         self.git_button = make_icon_button(
             "commit",
             tr("git.button"),
@@ -54,6 +50,16 @@ class ProjectRow(QFrame):
             object_name="projectGitButton",
         )
         layout.addWidget(self.git_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.approval_config_button = make_icon_button(
+            "verified_user",
+            tr("approval_config.button"),
+            lambda: self.approval_config_requested.emit(self.project.path),
+            parent=self,
+            object_name="projectRowApprovalConfigButton",
+        )
+        layout.addWidget(
+            self.approval_config_button, 0, Qt.AlignmentFlag.AlignVCenter
+        )
         self.open_button = make_icon_button(
             "chevron_right",
             tr("detail.open_project"),
@@ -67,16 +73,10 @@ class ProjectRow(QFrame):
     def retranslate(self) -> None:
         self.git_button.setToolTip(tr("git.button"))
         self.git_button.setAccessibleName(tr("git.button"))
+        self.approval_config_button.setToolTip(tr("approval_config.button"))
+        self.approval_config_button.setAccessibleName(tr("approval_config.button"))
         self.open_button.setToolTip(tr("detail.open_project"))
         self.open_button.setAccessibleName(tr("detail.open_project"))
-        if self.project.hek_version:
-            self.status_label.setText(
-                tr("detail.project_hek_version", version=self.project.hek_version)
-            )
-            set_chip_tone(self.status_label, "success")
-        else:
-            self.status_label.setText(tr("detail.project_not_initialized"))
-            set_chip_tone(self.status_label, "neutral")
 
     def mouseReleaseEvent(self, event: object) -> None:  # noqa: N802 - Qt API
         if getattr(event, "button", lambda: None)() == Qt.MouseButton.LeftButton:
