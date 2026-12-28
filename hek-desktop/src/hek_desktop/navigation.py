@@ -21,6 +21,7 @@ class PageKey(IntEnum):
     WORKSPACE_OVERVIEW = 1  # workspace scope overview: projects, lifecycle, requests
     PROJECT_DETAIL = 2
     SETTINGS = 3  # settings page (separate page with back navigation)
+    REQUIREMENT_DETAIL = 4  # requirement working area (separate page)
 
 
 class Navigator(QObject):

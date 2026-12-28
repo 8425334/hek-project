@@ -65,6 +65,19 @@ class RealOpenSpecLifecycleTests(unittest.TestCase):
             self.assertEqual(invalid.get("status"), "blocked")
             self.assertTrue(invalid.get("errors"))
 
+            # A change that intentionally has no spec deltas validates when
+            # created with skip_specs (e.g. coordinator/pure tooling changes).
+            skipped = lifecycle_service.create_change(
+                root, "skip-change", skip_specs=True
+            )
+            self.assertEqual(skipped.get("status"), "ok", skipped)
+            skipped_validation = lifecycle_service.validate_change(root, "skip-change")
+            self.assertEqual(
+                skipped_validation.get("status"),
+                "ok",
+                skipped_validation.get("errors"),
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -25,6 +25,7 @@ from ...ui.style import (
     make_label,
     set_label_color,
 )
+from ...ui.time_format import format_display_time
 from ...services.workspace_service import Workspace
 
 _REASON_KEYS: dict[str, str] = {
@@ -222,7 +223,7 @@ class BasicInfoSection(QWidget):
         self.name_field.setText(workspace.name)
         self.owner_field.setText(workspace.owner)
         self.id_value.setText(workspace.workspace_id or "-")
-        self.created_value.setText(workspace.created_at or "-")
+        self.created_value.setText(format_display_time(workspace.created_at))
         self.path_value.setText(workspace.path or "-")
         self.path_value.setToolTip(workspace.path or "")
         self.path_field.setText(workspace.path or "")

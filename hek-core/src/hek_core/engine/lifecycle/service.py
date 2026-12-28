@@ -19,10 +19,12 @@ from ..approval.center import verify_approval
 from ..events import emit_event
 from ..gates import service as gate_service
 from ..gates.runner import VALID_STAGES, VALID_TIERS
+from ..governance import change_skip_specs
 from .checks import PHASES, check_phase
 from .workspace import resolve_workspace_context, sync_workspace_binding
 
 _CHANGE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+_SKIP_SPECS_LINE_RE = re.compile(r"^skip_specs\s*:.*$")
 _TASK_DONE_RE = re.compile(r"^\s*[-*]\s*\[[xX]\]\s+")
 _TASK_OPEN_RE = re.compile(r"^\s*[-*]\s*\[\s\]\s+")
 
@@ -73,6 +75,30 @@ def _task_progress(change: Path) -> dict[str, int]:
             elif _TASK_OPEN_RE.match(line):
                 total += 1
     return {"total": total, "completed": completed, "pending": total - completed}
+
+
+def _ensure_openspec_skip_specs(change: Path) -> bool:
+    """Mirror HEK skip_specs into .openspec.yaml so OpenSpec accepts zero deltas."""
+    config = change / ".openspec.yaml"
+    try:
+        raw = config.read_text(encoding="utf-8") if config.is_file() else ""
+    except OSError:
+        return False
+    lines = raw.splitlines()
+    for index, line in enumerate(lines):
+        if _SKIP_SPECS_LINE_RE.match(line):
+            if line.strip() == "skip_specs: true":
+                return True
+            lines[index] = "skip_specs: true"
+            break
+    else:
+        lines.append("skip_specs: true")
+    try:
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    except OSError:
+        return False
+    return True
 
 
 def _spec_files(change: Path) -> list[str]:
@@ -270,6 +296,7 @@ def create_change(
     schema: str = "harness-engineering",
     description: str | None = None,
     goal: str | None = None,
+    skip_specs: bool = False,
 ) -> dict[str, Any]:
     """Create a new OpenSpec change through the controlled OpenSpec CLI."""
     root = Path(root)
@@ -306,6 +333,8 @@ def create_change(
     if result.returncode != 0 or not target.is_dir():
         message = (result.stderr or result.stdout or "openspec new change failed").strip()
         return _command_error("openspec.exec-error", message, result)
+    if skip_specs:
+        _ensure_openspec_skip_specs(target)
     emit_event(root, "lifecycle.updated", {"action": "created", "change_id": change_id})
     return {
         "status": "ok",
@@ -327,8 +356,12 @@ def validate_change(root: Path | str, change_id: str) -> dict[str, Any]:
         change_id = validate_change_id(change_id)
     except LifecycleError as exc:
         return _command_error("lifecycle.change-id-invalid", str(exc))
-    if not change_dir(root, change_id).is_dir():
+    change = change_dir(root, change_id)
+    if not change.is_dir():
         return _command_error("spec.missing", f"change not found: {change_id}")
+    if change_skip_specs(change):
+        # Legacy coordinator changes only carried skip_specs in governance.json.
+        _ensure_openspec_skip_specs(change)
     adapter, diagnostics = _adapter_ready(root)
     if adapter is None:
         return {
@@ -1032,7 +1065,13 @@ def create_requirement(
         member_plans.append({"unit_id": unit_id, "path": path, "change_id": member_id})
     created: list[Path] = []
     try:
-        coord_result = create_change(primary_path, rid, schema=schema, description=description)
+        coord_result = create_change(
+            primary_path,
+            rid,
+            schema=schema,
+            description=description,
+            skip_specs=True,
+        )
         if coord_result.get("status") != "ok":
             return {
                 **coord_result,

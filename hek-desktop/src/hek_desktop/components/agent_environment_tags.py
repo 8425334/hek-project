@@ -4,8 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QWidget
 
 from ..async_task import AsyncTaskSignals, submit
 from ..i18n import language_manager
@@ -15,7 +14,7 @@ from ..services.environment_service import (
     ToolInfo,
     probe_agents,
 )
-from .tag import LoadingTag, clear_layout, make_tag_label
+from .tag import LoadingTag, ToolTag, clear_layout, tag_text
 
 class AgentEnvironmentTags(QWidget):
     """Compact AGENT environment tags shown at the bottom-right of the home page."""
@@ -30,7 +29,7 @@ class AgentEnvironmentTags(QWidget):
         self._refresh_seq = 0
         self._detecting = False
         self._agents: list[ToolInfo] = []
-        self._tag_labels: list[QLabel] = []
+        self._tag_labels: list[QWidget] = []
 
         self._signals = AsyncTaskSignals(self)
         self._signals.finished.connect(self._on_finished)
@@ -41,7 +40,6 @@ class AgentEnvironmentTags(QWidget):
         layout.setSpacing(6)
 
         self._tags_host = QWidget(self)
-        self._tags_host.setStyleSheet("background: transparent;")
         self._tags_layout = QHBoxLayout(self._tags_host)
         self._tags_layout.setContentsMargins(0, 0, 0, 0)
         self._tags_layout.setSpacing(6)
@@ -60,7 +58,7 @@ class AgentEnvironmentTags(QWidget):
         return list(self._agents)
 
     @property
-    def tag_labels(self) -> list[QLabel]:
+    def tag_labels(self) -> list[QWidget]:
         return list(self._tag_labels)
 
     @property
@@ -68,8 +66,10 @@ class AgentEnvironmentTags(QWidget):
         texts: list[str] = []
         for index in range(self._tags_layout.count()):
             widget = self._tags_layout.itemAt(index).widget()
-            if widget is not None and hasattr(widget, "text"):
-                texts.append(widget.text())
+            if widget is not None:
+                text = tag_text(widget)
+                if text:
+                    texts.append(text)
         return texts
 
     @property
@@ -88,8 +88,8 @@ class AgentEnvironmentTags(QWidget):
         self._detecting = True
         clear_layout(self._tags_layout)
         self._tag_labels = []
-        for _key, name, _command in OPTIONAL_AGENT_TOOLS:
-            self._tags_layout.addWidget(LoadingTag(name, self._tags_host))
+        for key, name, _command in OPTIONAL_AGENT_TOOLS:
+            self._tags_layout.addWidget(LoadingTag(key, name, self._tags_host))
         self._tags_host.setVisible(True)
         submit(seq, self._probe, self._signals)
 
@@ -109,8 +109,15 @@ class AgentEnvironmentTags(QWidget):
         clear_layout(self._tags_layout)
         self._tag_labels = []
         for tool in self._agents:
-            tag = make_tag_label(
-                f"{tool.name} {tool.version}", self._tags_host, tooltip=tool.path or ""
+            tooltip = f"{tool.name} {tool.version}"
+            if tool.path:
+                tooltip = f"{tooltip}\n{tool.path}"
+            tag = ToolTag(
+                tool.key,
+                tool.name,
+                str(tool.version),
+                self._tags_host,
+                tooltip=tooltip,
             )
             self._tags_layout.addWidget(tag)
             self._tag_labels.append(tag)

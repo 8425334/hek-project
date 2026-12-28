@@ -42,6 +42,21 @@ def python_executable() -> str:
     return os.environ.get("HEK_PYTHON") or sys.executable
 
 
+def resolve_command(command: list[str]) -> list[str]:
+    """Resolve the executable through PATH so Windows .cmd/.bat shims work.
+
+    ``subprocess.Popen`` cannot locate extensionless command names such as
+    npm's ``openspec.CMD`` through ``PATHEXT``; ``shutil.which`` can. Resolve
+    only the executable and keep the caller's arguments untouched.
+    """
+    if not command:
+        return command
+    resolved = which(command[0])
+    if resolved is None or resolved == command[0]:
+        return command
+    return [resolved, *command[1:]]
+
+
 def _truncate(text: str, limit: int) -> tuple[str, bool]:
     if limit > 0 and len(text) > limit:
         return text[:limit] + TRUNCATED_MARKER, True
@@ -62,9 +77,10 @@ def run_command(
 ) -> CommandResult:
     """Run a command without shell, enforcing timeout, cancellation and truncation."""
     started = time.monotonic()
+    spawn_command = resolve_command(command)
     try:
         process = subprocess.Popen(
-            command,
+            spawn_command,
             cwd=str(cwd) if cwd else None,
             env=env,
             stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,

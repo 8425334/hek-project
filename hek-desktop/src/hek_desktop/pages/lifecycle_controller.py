@@ -1,9 +1,9 @@
-"""Controller for the requirement lifecycle hub on the workspace overview.
+"""Controllers for requirement lifecycle overview and requirement detail page.
 
-Single-repo and multi-repo workspaces are both workspace scopes; the controller
-works on the scope primary project and passes the Core workspace id through to
-the unified Core requirement service. It owns async work, dialogs, filtering
-and user-initiated approvals (reusing RequestDialog).
+The workspace overview hosts the requirement list controller (load/filter/
+create/open). Opening a requirement enters the dedicated requirement detail
+page whose controller owns lifecycle operations (validate/gates/archive/approve)
+for that requirement. Both pass the workspace id through to Core.
 """
 
 from __future__ import annotations
@@ -13,13 +13,13 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QObject
+from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QDialog, QWidget
 
 from ..async_task import AsyncTaskSignals, submit
 from ..components.confirm_dialog import ConfirmDialog
 from ..components.desktop_requests import RequestDialog
-from ..components.lifecycle import CreateChangeDialog, LifecycleView
+from ..components.lifecycle import CreateChangeDialog, LifecycleView, RequirementDetailView
 from ..i18n import tr
 from ..services.core_i18n import localize_diagnostic
 from ..services.desktop_request_service import DesktopRequestService
@@ -55,6 +55,8 @@ def _payload_errors(payload: dict[str, Any]) -> str:
 
 
 class LifecycleController(QObject):
+    """Requirement overview list controller for the workspace overview."""
+
     def __init__(
         self,
         parent_widget: QWidget,
@@ -79,16 +81,9 @@ class LifecycleController(QObject):
         self._state = "idle"
         self._request_seq = 0
         self._operation_seq = 0
-        self._approval_seq = 0
         self._pending_select: str | None = None
         self._show_all = False
         self._create_dialog: CreateChangeDialog | None = None
-        self._archive_dialog: ConfirmDialog | None = None
-        self._archive_change_id = ""
-        self._approval_dialog: RequestDialog | None = None
-        self._approval_queue: list[dict[str, Any]] = []
-        self._approval_requirement_id = ""
-        self._approval_busy = False
         self._member_options: list[tuple[str, str]] = []
         self._by_requirement: dict[str, dict[str, Any]] = {}
 
@@ -98,26 +93,10 @@ class LifecycleController(QObject):
         self._create_signals = AsyncTaskSignals(self)
         self._create_signals.finished.connect(self._on_create_finished)
         self._create_signals.failed.connect(self._on_create_failed)
-        self._validate_signals = AsyncTaskSignals(self)
-        self._validate_signals.finished.connect(self._on_validate_finished)
-        self._validate_signals.failed.connect(self._on_operation_failed)
-        self._gates_signals = AsyncTaskSignals(self)
-        self._gates_signals.finished.connect(self._on_gates_finished)
-        self._gates_signals.failed.connect(self._on_operation_failed)
-        self._archive_signals = AsyncTaskSignals(self)
-        self._archive_signals.finished.connect(self._on_archive_finished)
-        self._archive_signals.failed.connect(self._on_archive_failed)
-        self._approval_signals = AsyncTaskSignals(self)
-        self._approval_signals.finished.connect(self._on_approval_finished)
-        self._approval_signals.failed.connect(self._on_approval_failed)
 
         view.refresh_requested.connect(self.reload)
         view.create_requested.connect(self._open_create_dialog)
         view.filter_toggled.connect(self._on_filter_toggled)
-        view.validate_requested.connect(self._validate)
-        view.run_gates_requested.connect(self._run_gates)
-        view.archive_requested.connect(self._open_archive_dialog)
-        view.approve_requested.connect(self._start_approval)
         if events is not None:
             events.subscribe(self.on_events)
 
@@ -166,9 +145,6 @@ class LifecycleController(QObject):
     def stop(self) -> None:
         self._request_seq += 1
         self._operation_seq += 1
-        self._approval_seq += 1
-        self._approval_queue = []
-        self._approval_busy = False
         self._close_dialogs()
         self._root = ""
         self._workspace_id = None
@@ -368,6 +344,217 @@ class LifecycleController(QObject):
             dialog.set_error(str(error) or tr("common.unknown_error"))
         self.view.set_busy(False)
 
+    # ── dialog cleanup ────────────────────────────────────────────────────
+    def _close_dialogs(self) -> None:
+        dialog = self._create_dialog
+        if dialog is not None:
+            try:
+                dialog.blockSignals(True)
+                dialog.reject()
+                dialog.blockSignals(False)
+                dialog.deleteLater()
+            except RuntimeError:
+                pass
+        self._create_dialog = None
+
+
+class RequirementDetailController(QObject):
+    """Operations controller for one requirement on the requirement detail page."""
+
+    archived = Signal(str)
+    loaded = Signal(str)
+
+    def __init__(
+        self,
+        parent_widget: QWidget,
+        view: RequirementDetailView,
+        service: LifecycleService,
+        scope_provider: Callable[[], object | None],
+        requirement_id: str = "",
+        request_service: DesktopRequestService | None = None,
+        *,
+        events: ProjectEventHub | None = None,
+    ) -> None:
+        super().__init__(parent_widget)
+        self._parent = parent_widget
+        self.view = view
+        self._service = service
+        self._scope_provider = scope_provider
+        self._requirement_id = str(requirement_id or "")
+        self._request_service = request_service
+        self._hub = events
+        self._root = ""
+        self._workspace_id: str | None = None
+        self._scope: object | None = None
+        self._requirement: dict[str, Any] | None = None
+        self._state = "idle"
+        self._request_seq = 0
+        self._operation_seq = 0
+        self._approval_seq = 0
+        self._archive_dialog: ConfirmDialog | None = None
+        self._archive_change_id = ""
+        self._approval_dialog: RequestDialog | None = None
+        self._approval_queue: list[dict[str, Any]] = []
+        self._approval_requirement_id = ""
+        self._approval_busy = False
+
+        self._load_signals = AsyncTaskSignals(self)
+        self._load_signals.finished.connect(self._on_load_finished)
+        self._load_signals.failed.connect(self._on_load_failed)
+        self._validate_signals = AsyncTaskSignals(self)
+        self._validate_signals.finished.connect(self._on_validate_finished)
+        self._validate_signals.failed.connect(self._on_operation_failed)
+        self._gates_signals = AsyncTaskSignals(self)
+        self._gates_signals.finished.connect(self._on_gates_finished)
+        self._gates_signals.failed.connect(self._on_operation_failed)
+        self._archive_signals = AsyncTaskSignals(self)
+        self._archive_signals.finished.connect(self._on_archive_finished)
+        self._archive_signals.failed.connect(self._on_archive_failed)
+        self._approval_signals = AsyncTaskSignals(self)
+        self._approval_signals.finished.connect(self._on_approval_finished)
+        self._approval_signals.failed.connect(self._on_approval_failed)
+
+        view.validate_requested.connect(self._validate)
+        view.run_gates_requested.connect(self._run_gates)
+        view.archive_requested.connect(self._open_archive_dialog)
+        view.approve_requested.connect(self._start_approval)
+        if events is not None:
+            events.subscribe(self.on_events)
+
+    # ── lifecycle ─────────────────────────────────────────────────────────
+    @property
+    def state(self) -> str:
+        return self._state
+
+    @property
+    def root(self) -> str:
+        return self._root
+
+    @property
+    def requirement_id(self) -> str:
+        return self._requirement_id
+
+    def start(
+        self,
+        scope: object | None = None,
+        requirement_id: str | None = None,
+    ) -> None:
+        target = scope if scope is not None else self._scope_provider()
+        root = getattr(target, "lifecycle_root", None) if target is not None else None
+        wanted = str(requirement_id if requirement_id is not None else self._requirement_id or "")
+        changed = (
+            str(root or "") != self._root
+            or getattr(target, "core_workspace_id", None) != self._workspace_id
+            or wanted != self._requirement_id
+        )
+        if not root or not wanted:
+            self.view.set_error(tr("lifecycle.detail.missing", requirement_id=wanted))
+            self._state = "error"
+            return
+        self._scope = target
+        self._root = str(root)
+        self._workspace_id = getattr(target, "core_workspace_id", None)
+        self._requirement_id = wanted
+        if changed:
+            self.view.set_result("")
+        self.view.set_loading("")
+        self.reload()
+
+    def stop(self) -> None:
+        self._request_seq += 1
+        self._operation_seq += 1
+        self._approval_seq += 1
+        self._approval_queue = []
+        self._approval_busy = False
+        self._close_dialogs()
+        self._root = ""
+        self._workspace_id = None
+        self._scope = None
+        self._requirement = None
+        self._requirement_id = ""
+        self._state = "idle"
+
+    def reload(self, *_args: object) -> None:
+        if not self._root or not self._requirement_id:
+            return
+        self._request_seq += 1
+        seq = self._request_seq
+        self._state = "loading"
+        self.view.set_loading("")
+        root = self._root
+        workspace_id = self._workspace_id
+        submit(
+            seq,
+            lambda: self._service.requirement_overview(
+                root, workspace_id=workspace_id
+            ),
+            self._load_signals,
+        )
+
+    def refresh_quiet(self) -> None:
+        if not self._root or not self._requirement_id:
+            return
+        if self._state == "ready":
+            self._request_seq += 1
+            seq = self._request_seq
+            root = self._root
+            workspace_id = self._workspace_id
+            submit(
+                seq,
+                lambda: self._service.requirement_overview(
+                    root, workspace_id=workspace_id
+                ),
+                self._load_signals,
+            )
+        else:
+            self.reload()
+
+    def on_events(self, events: list[dict[str, Any]]) -> None:
+        if self._state != "ready" or not self._root:
+            return
+        if any(
+            isinstance(event, dict) and event.get("type") == "lifecycle.updated"
+            for event in events
+        ):
+            self.refresh_quiet()
+
+    def _on_load_finished(self, seq: int, payload: object) -> None:
+        if seq != self._request_seq:
+            return
+        if not isinstance(payload, dict):
+            self._on_load_failed(seq, RuntimeError(tr("detail.invalid_data")))
+            return
+        raw = payload.get("requirements")
+        requirements = raw if isinstance(raw, list) else []
+        requirement = next(
+            (
+                dict(item)
+                for item in requirements
+                if isinstance(item, dict)
+                and str(item.get("requirement_id") or "") == self._requirement_id
+            ),
+            None,
+        )
+        if requirement is None:
+            self._state = "error"
+            self.view.set_error(
+                tr("lifecycle.detail.missing", requirement_id=self._requirement_id)
+            )
+            return
+        self._requirement = requirement
+        self._state = "ready"
+        self.view.set_requirement(requirement)
+        self.view.set_busy(False)
+        self.loaded.emit(self._requirement_id)
+
+    def _on_load_failed(self, seq: int, error: object) -> None:
+        if seq != self._request_seq:
+            return
+        self._state = "error"
+        self.view.set_error(
+            tr("lifecycle.error", error=str(error) or tr("common.unknown_error"))
+        )
+
     # ── validate / gates ──────────────────────────────────────────────────
     def _validate(self, requirement_id: str) -> None:
         self.view.set_busy(True)
@@ -409,7 +596,7 @@ class LifecycleController(QObject):
                 ),
                 error=True,
             )
-        self.refresh_quiet(select=requirement_id)
+        self.refresh_quiet()
 
     def _run_gates(self, requirement_id: str, stage: str) -> None:
         self.view.set_busy(True)
@@ -454,7 +641,7 @@ class LifecycleController(QObject):
                 ),
                 error=True,
             )
-        self.refresh_quiet(select=requirement_id)
+        self.refresh_quiet()
 
     def _on_operation_failed(self, seq: int, error: object) -> None:
         if seq != self._operation_seq:
@@ -524,7 +711,7 @@ class LifecycleController(QObject):
                 tr("lifecycle.result_archived", change_id=requirement_id), error=False
             )
             self.view.set_busy(False)
-            self.refresh_quiet()
+            self.archived.emit(requirement_id)
             return
         message = _payload_errors(payload)
         if dialog is not None:
@@ -545,7 +732,7 @@ class LifecycleController(QObject):
 
     # ── approval (reuses RequestDialog) ───────────────────────────────────
     def _pending_approvals(self, requirement_id: str) -> list[dict[str, Any]]:
-        requirement = self._by_requirement.get(requirement_id) or self.view.current_requirement()
+        requirement = self._requirement or self.view.current_requirement()
         if not isinstance(requirement, dict):
             return []
         pending: list[dict[str, Any]] = []
@@ -586,7 +773,7 @@ class LifecycleController(QObject):
             self.view.set_result(
                 tr("lifecycle.result_approved", change_id=requirement_id), error=False
             )
-            self.refresh_quiet(select=requirement_id or None)
+            self.refresh_quiet()
             return
         if self._request_service is None:
             return
@@ -698,11 +885,7 @@ class LifecycleController(QObject):
 
     # ── dialog cleanup ────────────────────────────────────────────────────
     def _close_dialogs(self) -> None:
-        dialogs: list[object] = [
-            self._create_dialog,
-            self._archive_dialog,
-            self._approval_dialog,
-        ]
+        dialogs: list[object] = [self._archive_dialog, self._approval_dialog]
         for dialog in dialogs:
             if dialog is None:
                 continue
@@ -713,7 +896,6 @@ class LifecycleController(QObject):
                 dialog.deleteLater()  # type: ignore[attr-defined]
             except RuntimeError:
                 pass
-        self._create_dialog = None
         self._archive_dialog = None
         self._approval_dialog = None
         self._approval_busy = False

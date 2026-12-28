@@ -31,6 +31,7 @@ from ..engine.onboarding.service import check_project, detect as onboarding_dete
 from ..engine.repair import service as repair_service
 from ..engine.repair.uninstall import apply_uninstall, plan_uninstall
 from ..kernel.backup import list_backups
+from ..kernel.timefmt import format_display_time
 from ..kernel.versioning import source_fingerprint
 from ..kernel.yaml import YamlError, parse_yaml
 from ..api.server import _blocked, _envelope
@@ -723,7 +724,10 @@ def cmd_backup(args: argparse.Namespace) -> int:
         _emit(payload, True)
     else:
         for item in items:
-            print(f"- {item.get('id')} · {item.get('operation')} · {item.get('created_at')}")
+            print(
+                f"- {item.get('id')} · {item.get('operation')} · "
+                f"{format_display_time(item.get('created_at'))}"
+            )
     return 0
 
 

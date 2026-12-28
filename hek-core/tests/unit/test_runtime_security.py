@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -13,7 +14,7 @@ from tests.support import init_project, isolated_env
 from hek_core.adapters.openspec import OpenSpecAdapter
 from hek_core.engine import oplog
 from hek_core.engine.gates.runner import run_gates
-from hek_core.kernel.process import run_command
+from hek_core.kernel.process import resolve_command, run_command, tool_version
 from hek_core.kernel.redact import contains_secret_like, redact_text, redact_value
 from hek_core.kernel.yaml import dump_yaml
 
@@ -110,6 +111,27 @@ class ProcessAndRedactionTests(unittest.TestCase):
         literal = run_command([sys.executable, "-c", "import sys; print(sys.argv[1])", f"$(touch {marker})"])
         self.assertIn("$(touch", literal.stdout)
         self.assertFalse(marker.exists())
+
+    @unittest.skipUnless(os.name == "nt", "Windows .cmd/.bat shim resolution")
+    def test_command_and_tool_version_resolve_windows_cmd_shims(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            shim = Path(directory) / "hek-shim-probe.cmd"
+            shim.write_text("@echo off\r\necho 1.12.0\r\n", encoding="ascii")
+            path = f"{directory}{os.pathsep}{os.environ.get('PATH', '')}"
+            with patch.dict(os.environ, {"PATH": path}):
+                self.assertEqual(
+                    os.path.normcase(resolve_command(["hek-shim-probe", "--version"])[0]),
+                    os.path.normcase(str(shim)),
+                )
+                self.assertEqual(tool_version("hek-shim-probe"), "1.12.0")
+                result = run_command(["hek-shim-probe", "--version"])
+                self.assertEqual(result.returncode, 0)
+                self.assertIn("1.12.0", result.stdout)
+                adapter = OpenSpecAdapter(openspec_command="hek-shim-probe", timeout=10)
+                probe = adapter.probe_openspec()
+                self.assertTrue(probe.available, probe)
+                checked = adapter.run_checked("--version", cwd=Path(directory))
+                self.assertTrue(checked["ok"], checked)
 
     def test_redaction_helpers(self) -> None:
         text = "Authorization: Bearer abc123token\npassword=hunter2\napi_key: mysecretkey"

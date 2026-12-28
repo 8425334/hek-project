@@ -29,6 +29,7 @@ from ..i18n import (
 )
 from ..navigation import Navigator, PageKey
 from ..pages.project_detail_page import ProjectDetailPage
+from ..pages.requirement_detail_page import RequirementDetailPage
 from ..pages.settings_page import SettingsPage
 from ..pages.workspace_overview_page import WorkspaceOverviewPage
 from ..pages.workspace_list_page import WorkspaceListPage
@@ -297,6 +298,14 @@ class MainWindow(QMainWindow):
             gates_service=self._gates_service,
         )
 
+        requirement_detail = RequirementDetailPage(
+            self.navigator,
+            self._service,
+            lifecycle_service=self._lifecycle_service,
+            desktop_request_service=self._desktop_request_service,
+            scope_service=scope_service,
+        )
+
         settings_page = SettingsPage(
             self.navigator,
             settings=self._settings,
@@ -307,6 +316,7 @@ class MainWindow(QMainWindow):
             PageKey.WORKSPACE_OVERVIEW: workspace_overview,
             PageKey.PROJECT_DETAIL: project_detail,
             PageKey.SETTINGS: settings_page,
+            PageKey.REQUIREMENT_DETAIL: requirement_detail,
         }
         for key in PageKey:
             self.navigator.register(key, pages[key])
@@ -314,6 +324,7 @@ class MainWindow(QMainWindow):
         self.workspace_list_page = workspace_list
         self.workspace_overview_page = workspace_overview
         self.project_detail_page = project_detail
+        self.requirement_detail_page = requirement_detail
         self.settings_page = settings_page
 
     def _restore_geometry(self) -> None:

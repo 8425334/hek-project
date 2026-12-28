@@ -43,6 +43,7 @@ from ..services.workspace_settings_service import WorkspaceSettingsService
 from ..theme import M3
 from ..ui.project_events import ProjectEventHub
 from ..ui.style import apply_style, make_card, make_icon_button, make_label, set_label_color
+from ..ui.time_format import format_display_time
 from .base_page import Page
 from .board_controller import WorkspaceBoardController
 from .git_commit_controller import GitCommitController
@@ -152,6 +153,7 @@ class WorkspaceOverviewPage(Page):
             request_service=self._desktop_request_service,
             events=self._events,
         )
+        self.lifecycle_view.open_requested.connect(self._open_requirement)
         self._request_flow = PendingRequestFlow(
             self,
             self._desktop_request_service,
@@ -455,6 +457,15 @@ class WorkspaceOverviewPage(Page):
             project_path=project_path,
         )
 
+    def _open_requirement(self, requirement_id: str) -> None:
+        if not self._workspace_id or not requirement_id:
+            return
+        self.navigator.go(
+            PageKey.REQUIREMENT_DETAIL,
+            workspace_id=self._workspace_id,
+            requirement_id=requirement_id,
+        )
+
     # ── workspace board ───────────────────────────────────────────────────
     def _open_board(self) -> None:
         if self._scope is None:
@@ -482,7 +493,7 @@ class WorkspaceOverviewPage(Page):
             "detail.field_name": workspace.name,
             "detail.field_path": workspace.path or "-",
             "detail.field_owner": workspace.owner or "-",
-            "detail.field_created": workspace.created_at or "-",
+            "detail.field_created": format_display_time(workspace.created_at),
         }
 
     def _open_details(self) -> None:

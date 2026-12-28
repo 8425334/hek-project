@@ -162,7 +162,9 @@ def changed_source_files(root: Path | str) -> tuple[list[str], str]:
     return _scan_sources(root), "scan"
 
 
-def _read_skip_specs(change_dir: Path) -> bool:
+def change_skip_specs(change_dir: Path | str) -> bool:
+    """True when workspace governance or .openspec.yaml declares skip_specs."""
+    change_dir = Path(change_dir)
     governance = change_dir / "governance.json"
     if governance.is_file():
         try:
@@ -209,7 +211,7 @@ def inspect_changes(root: Path | str) -> list[dict[str, Any]]:
         if not change.is_dir() or change.name == ARCHIVE_DIR_NAME:
             continue
         required_missing = [name for name in ("proposal.md", "tasks.md") if not (change / name).is_file()]
-        skip_specs = _read_skip_specs(change)
+        skip_specs = change_skip_specs(change)
         incomplete: list[str] = []
         if not skip_specs:
             if not (change / "design.md").is_file():
@@ -456,6 +458,7 @@ __all__ = [
     "EXCLUDED_DIRS",
     "SOURCE_SUFFIXES",
     "archive_covers",
+    "change_skip_specs",
     "changed_source_files",
     "evaluate_requirement_governance",
     "inspect_changes",

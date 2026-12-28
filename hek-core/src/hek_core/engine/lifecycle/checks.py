@@ -9,6 +9,7 @@ from typing import Any
 from ...contracts import validate
 from ..gates.config import resolve_effective
 from ..gates.runner import TIER_RANK, VALID_STAGES, VALID_TIERS
+from ..governance import change_skip_specs
 
 PHASES = ("EXPLORE", "PROPOSE", "DESIGN", "EXECUTE", "REVIEW", "SYNC", "ARCHIVE")
 
@@ -224,7 +225,7 @@ def check_phase(
             "diagnostics": [_diag("spec.missing", f"change not found: openspec/changes/{change_id}", area="lifecycle")],
         }
     workspace = _workspace_block(change_dir)
-    skip_specs = bool(workspace.get("skip_specs")) if workspace else False
+    skip_specs = change_skip_specs(change_dir)
     for required in ("proposal.md", "tasks.md"):
         if not (change_dir / required).is_file():
             diagnostics.append(_diag("spec.missing", f"{required} is missing", area="lifecycle", remedy=f"Create openspec/changes/{change_id}/{required}"))

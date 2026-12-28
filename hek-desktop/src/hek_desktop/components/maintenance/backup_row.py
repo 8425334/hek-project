@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QVBoxLayout, QWidget
 from ...i18n import tr
 from ...theme import M3
 from ...ui.style import make_button, make_label
+from ...ui.time_format import format_display_time
 
 
 class BackupRow(QFrame):
@@ -53,7 +54,7 @@ class BackupRow(QFrame):
             tr(
                 "maintenance.backup_meta",
                 operation=str(self.backup.get("operation") or "-"),
-                created_at=str(self.backup.get("created_at") or "-"),
+                created_at=format_display_time(self.backup.get("created_at")),
                 count=len(self.entries),
             )
         )

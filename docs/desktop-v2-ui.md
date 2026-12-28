@@ -51,15 +51,24 @@ small and only orchestrate state. **All new UI work must follow these rules.**
   `services/scope_service.py`): it owns the project list, the single Core
   workspace-binding sync and the resolved primary project.
 - Entering a workspace always lands on `WorkspaceOverviewPage`
-  (`PageKey.WORKSPACE_OVERVIEW`): info card, project list (1 or N rows),
-  requirement lifecycle hub and pending-request flow. There is no
-  project-count based auto-forwarding and no hidden section.
+  (`PageKey.WORKSPACE_OVERVIEW`): project overview (1 or N rows), requirement
+  overview list and pending-request flow. There is no project-count based
+  auto-forwarding and no hidden section.
+- Requirement details live on a separate `RequirementDetailPage`
+  (`PageKey.REQUIREMENT_DETAIL`, params `workspace_id` + `requirement_id`),
+  reached by clicking a requirement row in the workspace requirement overview.
+  The detail page is the actual requirement working area: it owns phase checks,
+  validate/run review gates/archive/approve actions and its own back action to
+  the workspace overview. The overview list never renders inline requirement
+  details or operation buttons.
 - `ProjectDetailPage` is a pure per-project page (facts + onboarding, upgrade,
   reinstall, uninstall), reached from a project row for both single-repo and
   multi-repo workspaces; its back button always returns to the overview.
 - Workspace-level controllers consume the scope: `LifecycleController` uses
-  `scope.primary` + `core_workspace_id`, `PendingRequestFlow` polls every
-  project root, and `ProjectEventWatcher` / `ProjectEventHub` watch all roots.
+  `scope.primary` + `core_workspace_id` for the requirement overview list,
+  `RequirementDetailController` owns operations for one requirement on the
+  detail page, `PendingRequestFlow` polls every project root, and
+  `ProjectEventWatcher` / `ProjectEventHub` watch all roots.
 - `len(projects) == 1` may only decide the Core plan shape (single plan vs
   workspace plan); it must never control page routing, entry visibility or
   operation scope.

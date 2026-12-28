@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 
 from ...i18n import tr
 from ...ui.style import make_button, make_label, make_progress, set_label_color
+from ...ui.time_format import format_display_time
 from ...ui.widgets import MaterialLineEdit
 
 
@@ -175,7 +176,7 @@ class GatesRunPanel(QWidget):
                     "gates.reports.item",
                     stage=report.get("stage") or "-",
                     status=report.get("status") or "-",
-                    time=report.get("completed_at") or "-",
+                    time=format_display_time(report.get("completed_at")),
                     path=report.get("path") or "",
                 )
             )

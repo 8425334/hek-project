@@ -4,8 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from PySide6.QtCore import QEvent, QObject, QSize, Signal, Qt
-from PySide6.QtGui import QIcon
+from PySide6.QtCore import QSize, Signal, Qt
 from PySide6.QtWidgets import QHBoxLayout, QPushButton, QVBoxLayout, QWidget
 
 from ..async_task import AsyncTaskSignals, submit
@@ -19,15 +18,15 @@ from ..services.environment_service import (
     install_tool,
     probe_tools,
 )
-from ..theme import M3, icon_font, make_font, theme_manager
-from ..ui.style import make_icon_button, make_label, material_icon
-from .tag import LoadingTag, clear_layout, make_tag_label
+from ..theme import M3, icon_font, make_font
+from ..ui.style import make_icon_button, make_label
+from .tag import TAG_ICON_SIZE, LoadingTag, ToolTag, clear_layout, tag_text
+from .tool_icons import tool_icon
 
 CORE_NAMES: dict[str, str] = {key: name for key, name, _command in CORE_TOOLS}
 
 # Status-bar icons are one step smaller than the title-bar action glyphs (22px).
 _REFRESH_ICON_SIZE = 18
-_TAG_ICON_SIZE = 12
 
 class RuntimeEnvironmentTags(QWidget):
     """Bottom-left runtime status tags with click-to-install for missing tools."""
@@ -50,9 +49,8 @@ class RuntimeEnvironmentTags(QWidget):
         self._installing_name = ""
         self._error_payload: tuple[str, dict[str, object]] | None = None
         self._tools: list[ToolInfo] = []
-        self._tag_labels: list[QLabel] = []
+        self._tag_labels: list[QWidget] = []
         self._install_buttons: dict[str, QPushButton] = {}
-        self._hovered_install_buttons: set[QPushButton] = set()
 
         self._signals = AsyncTaskSignals(self)
         self._signals.finished.connect(self._on_finished)
@@ -66,7 +64,6 @@ class RuntimeEnvironmentTags(QWidget):
         layout.setSpacing(4)
 
         self._tags_host = QWidget(self)
-        self._tags_host.setStyleSheet("background: transparent;")
         self._tags_layout = QHBoxLayout(self._tags_host)
         self._tags_layout.setContentsMargins(0, 0, 0, 0)
         self._tags_layout.setSpacing(6)
@@ -93,7 +90,6 @@ class RuntimeEnvironmentTags(QWidget):
         layout.addWidget(self.error_label)
 
         language_manager.language_changed.connect(self.retranslate)
-        theme_manager.theme_changed.connect(self._on_theme_changed)
         self.refresh()
 
     # ── public state ──────────────────────────────────────────────────────
@@ -114,8 +110,10 @@ class RuntimeEnvironmentTags(QWidget):
         texts: list[str] = []
         for index in range(self._tags_layout.count()):
             widget = self._tags_layout.itemAt(index).widget()
-            if widget is not None and hasattr(widget, "text"):
-                texts.append(widget.text())
+            if widget is not None:
+                text = tag_text(widget)
+                if text:
+                    texts.append(text)
         return texts
 
     @property
@@ -240,85 +238,61 @@ class RuntimeEnvironmentTags(QWidget):
         clear_layout(self._tags_layout)
         self._tag_labels = []
         self._install_buttons = {}
-        self._hovered_install_buttons.clear()
         for key in REQUIRED_RUNTIME_KEYS:
-            tag = LoadingTag(CORE_NAMES.get(key, key), self._tags_host)
+            tag = LoadingTag(key, CORE_NAMES.get(key, key), self._tags_host)
             self._tags_layout.addWidget(tag)
-
-    def _install_icon(self, button: QPushButton) -> QIcon:
-        """Material glyph matching the button's current state (same family/style as refresh)."""
-        if not button.isEnabled():
-            color = M3["on_surface_variant"]
-        elif button in self._hovered_install_buttons:
-            color = M3["on_error"]
-        else:
-            color = M3["on_error_container"]
-        return material_icon("download", color, _TAG_ICON_SIZE)
-
-    def _sync_install_icon(self, button: QPushButton) -> None:
-        try:
-            button.setIcon(self._install_icon(button))
-        except RuntimeError:
-            self._hovered_install_buttons.discard(button)
-
-    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt API
-        if isinstance(watched, QPushButton) and watched in self._install_buttons.values():
-            etype = event.type()
-            if etype == QEvent.Type.Enter:
-                self._hovered_install_buttons.add(watched)
-                self._sync_install_icon(watched)
-            elif etype == QEvent.Type.Leave:
-                self._hovered_install_buttons.discard(watched)
-                self._sync_install_icon(watched)
-            elif etype == QEvent.Type.EnabledChange:
-                if not watched.isEnabled():
-                    self._hovered_install_buttons.discard(watched)
-                self._sync_install_icon(watched)
-        return super().eventFilter(watched, event)
-
-    def _on_theme_changed(self, *_args: object) -> None:
-        for button in self._install_buttons.values():
-            self._sync_install_icon(button)
 
     def _render_tags(self) -> None:
         clear_layout(self._tags_layout)
         self._tag_labels = []
         self._install_buttons = {}
-        self._hovered_install_buttons.clear()
         order = {tool.key: index for index, tool in enumerate(self._tools)}
         widgets: list[tuple[int, QWidget]] = []
         for tool in self._tools:
             if tool.version:
-                tag = make_tag_label(
-                    f"{tool.name} {tool.version}", self._tags_host, tooltip=tool.path or ""
+                tooltip = f"{tool.name} {tool.version}"
+                if tool.path:
+                    tooltip = f"{tooltip}\n{tool.path}"
+                tag = ToolTag(
+                    tool.key,
+                    tool.name,
+                    tool.version,
+                    self._tags_host,
+                    tooltip=tooltip,
                 )
                 self._tag_labels.append(tag)
                 widgets.append((order[tool.key], tag))
                 continue
             if tool.key == CORE_VERSION_KEY:
-                tag = make_tag_label(
-                    f"{tool.name} {tr('environment.not_installed')}", self._tags_host
+                status_text = tr("environment.not_installed")
+                tag = ToolTag(
+                    tool.key,
+                    tool.name,
+                    status_text,
+                    self._tags_host,
+                    tooltip=f"{tool.name} {status_text}",
                 )
                 self._tag_labels.append(tag)
                 widgets.append((order[tool.key], tag))
                 continue
             installing = self._installing_key == tool.key
             text = (
-                f"{tool.name} {tr('environment.installing')}"
+                tr("environment.installing")
                 if installing
-                else f"{tool.name} {tr('environment.not_installed')}"
+                else tr("environment.not_installed")
             )
             button = QPushButton(text, self._tags_host)
+            button.setProperty("toolKey", tool.key)
+            button.setProperty("tagText", f"{tool.name} {text}")
             button.setFont(make_font("label_medium"))
             button.setObjectName("tagInstallButton")
             button.setCursor(Qt.CursorShape.PointingHandCursor)
-            button.setIconSize(QSize(_TAG_ICON_SIZE, _TAG_ICON_SIZE))
+            button.setIconSize(QSize(TAG_ICON_SIZE, TAG_ICON_SIZE))
+            button.setIcon(tool_icon(tool.key, TAG_ICON_SIZE))
             button.setToolTip(tr("environment.install", tool=tool.name))
             button.setAccessibleName(tr("environment.install", tool=tool.name))
             button.clicked.connect(lambda _checked=False, key=tool.key: self._start_install(key))
             button.setEnabled(not installing and self._installing_key is None)
-            button.setIcon(self._install_icon(button))
-            button.installEventFilter(self)
             self._install_buttons[tool.key] = button
             widgets.append((order[tool.key], button))
         for _index, widget in sorted(widgets, key=lambda item: item[0]):

@@ -190,6 +190,61 @@ class LifecycleServiceTests(unittest.TestCase):
             self.assertEqual(duplicate["error_code"], "spec.exists")
             self.assertEqual(len(adapter.calls), 1)
 
+    def test_create_change_with_skip_specs_writes_openspec_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, isolated_env():
+            root = self._fixture(directory, "life-skip-create")
+            adapter = _FakeAdapter()
+            with patch.object(
+                lifecycle_service, "OpenSpecAdapter", return_value=adapter
+            ):
+                created = lifecycle_service.create_change(
+                    root, "docs-only", skip_specs=True
+                )
+            self.assertEqual(created["status"], "ok", created.get("errors"))
+            config = (
+                root / "openspec" / "changes" / "docs-only" / ".openspec.yaml"
+            ).read_text(encoding="utf-8")
+            self.assertIn("schema: harness-engineering", config)
+            self.assertIn("skip_specs: true", config)
+            change_dir = root / "openspec" / "changes" / "docs-only"
+            (change_dir / "proposal.md").write_text("# Docs only\n", encoding="utf-8")
+            (change_dir / "tasks.md").write_text("- [ ] update docs\n", encoding="utf-8")
+            phase = lifecycle_service.check_phase_for_change(
+                root, "docs-only", "DESIGN"
+            )
+            self.assertTrue(phase["ok"], phase)
+
+    def test_validate_change_syncs_legacy_coordinator_skip_specs(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, isolated_env():
+            root = self._fixture(directory, "life-skip-legacy")
+            change = root / "openspec" / "changes" / "feature-a"
+            (change / ".openspec.yaml").write_text(
+                "schema: harness-engineering\n", encoding="utf-8"
+            )
+            (change / "governance.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 2,
+                        "change_id": "feature-a",
+                        "workspace": {
+                            "schema_version": 2,
+                            "role": "coordinator",
+                            "skip_specs": True,
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            adapter = _FakeAdapter()
+            with patch.object(
+                lifecycle_service, "OpenSpecAdapter", return_value=adapter
+            ):
+                validated = lifecycle_service.validate_change(root, "feature-a")
+            self.assertEqual(validated["status"], "ok", validated.get("errors"))
+            config = (change / ".openspec.yaml").read_text(encoding="utf-8")
+            self.assertIn("schema: harness-engineering", config)
+            self.assertIn("skip_specs: true", config)
+
     def test_run_gates_delegates_and_validates_parameters(self) -> None:
         with tempfile.TemporaryDirectory() as directory, isolated_env():
             root = self._fixture(directory, "life-gates")

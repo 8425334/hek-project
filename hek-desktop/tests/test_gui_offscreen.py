@@ -1050,7 +1050,7 @@ class V2DesktopTests(unittest.TestCase):
 
         window = self._make_window()
         self.assertEqual(window.navigator.current, PageKey.WORKSPACE_LIST)
-        self.assertEqual(window.stack.count(), 4)
+        self.assertEqual(window.stack.count(), 5)
 
         page = window.workspace_list_page
         # Linear glyph keeps the title-bar icons visually consistent (line style).
@@ -1689,7 +1689,7 @@ class V2DesktopTests(unittest.TestCase):
         detail = window.workspace_overview_page
         self.assertTrue(_wait(lambda: detail.state == "ready"))
 
-        self.assertEqual(detail.projects_title.text(), "Projects (2)")
+        self.assertEqual(detail.projects_title.text(), "Project overview (2)")
         self.assertEqual(detail.projects_stack.currentIndex(), 1)
         self.assertEqual(detail.project_list.count(), 2)
         self.assertEqual([p.name for p in detail.projects], ["backend", "frontend"])
@@ -1720,13 +1720,13 @@ class V2DesktopTests(unittest.TestCase):
         detail = window.workspace_overview_page
         self.assertTrue(_wait(lambda: detail.state == "ready"))
 
-        self.assertEqual(detail.projects_title.text(), "Projects (0)")
+        self.assertEqual(detail.projects_title.text(), "Project overview (0)")
         self.assertEqual(detail.projects_stack.currentIndex(), 0)
         self.assertEqual(detail.projects_empty_title.text(), "No projects found")
         self.assertEqual(detail.refresh_projects_button.toolTip(), "Refresh Projects")
 
         set_language("zh-CN")
-        self.assertEqual(detail.projects_title.text(), "工程（0）")
+        self.assertEqual(detail.projects_title.text(), "项目概况（0）")
         self.assertEqual(detail.projects_empty_title.text(), "未找到工程")
         self.assertEqual(detail.refresh_projects_button.toolTip(), "刷新工程")
 
@@ -1822,6 +1822,8 @@ class V2DesktopTests(unittest.TestCase):
             for widget in loading_widgets:
                 self.assertTrue(widget.spinner.spinning)
                 self.assertFalse(widget.spinner.isHidden())
+                self.assertFalse(widget.icon_label.pixmap().isNull())
+                self.assertEqual(widget.toolTip(), widget.text())
             self.assertFalse(page.empty_create_button.isEnabled())
 
             gate.set()
@@ -1866,8 +1868,13 @@ class V2DesktopTests(unittest.TestCase):
             gate.set()
             self.assertTrue(_wait(lambda: not tags.detecting))
             self.assertEqual(tags.tags, ["Claude Code 2.0.14", "Codex 0.42.0"])
-            for widget in tags.tag_widgets:
+            for widget, expected_name, expected_version in zip(
+                tags.tag_widgets, ("Claude Code", "Codex"), ("2.0.14", "0.42.0")
+            ):
                 self.assertFalse(hasattr(widget, "spinner"))
+                self.assertEqual(widget.text_label.text(), expected_version)
+                self.assertIn(expected_name, widget.toolTip())
+                self.assertFalse(widget.icon_label.pixmap().isNull())
 
     def test_install_tool_builds_package_manager_commands(self) -> None:
         from hek_desktop.services import environment_service as env
@@ -1991,9 +1998,14 @@ class V2DesktopTests(unittest.TestCase):
             dialog.reject()
 
     def test_home_status_bar_icons_are_compact_consistent_material_glyphs(self) -> None:
-        from PySide6.QtCore import QEvent, QSize
-        from PySide6.QtGui import QImage
-        from hek_desktop.theme import M3, set_theme
+        from PySide6.QtCore import QSize
+        from hek_desktop.components.tag import TAG_ICON_SIZE, LoadingTag, ToolTag
+        from hek_desktop.components.tool_icons import tool_icon, tool_icon_path
+        from hek_desktop.services.environment_service import CORE_TOOLS, OPTIONAL_AGENT_TOOLS
+
+        for key, _name, _command in (*CORE_TOOLS, *OPTIONAL_AGENT_TOOLS):
+            self.assertIsNotNone(tool_icon_path(key), key)
+            self.assertFalse(tool_icon(key).isNull(), key)
 
         self.fake_tools = [
             ToolInfo("python", "Python", "3.11.8"),
@@ -2013,33 +2025,38 @@ class V2DesktopTests(unittest.TestCase):
         self.assertEqual(refresh.font().pixelSize(), 18)
         self.assertEqual(refresh.size(), QSize(28, 28))
 
-        # Install glyph: same family/treatment, rendered at the compact tag size.
+        # Detected tools show brand icons plus version only; the name lives in tooltip/accessibility.
+        tool_tags = [widget for widget in panel.tag_widgets if isinstance(widget, ToolTag)]
+        self.assertEqual(len(tool_tags), 3)
+        for tag, expected_name, expected_version in zip(
+            tool_tags,
+            ("Python", "Node.js", "HEK Core"),
+            ("3.11.8", "22.11.0", "2.0.0"),
+        ):
+            self.assertEqual(tag.text_label.text(), expected_version)
+            self.assertNotIn(expected_name, tag.text_label.text())
+            self.assertIn(expected_name, tag.toolTip())
+            self.assertEqual(tag.accessibleName(), f"{expected_name} {expected_version}")
+            self.assertFalse(tag.icon_label.pixmap().isNull())
+            self.assertEqual(tag.icon_label.size(), QSize(TAG_ICON_SIZE, TAG_ICON_SIZE))
+            self.assertIsNotNone(tool_icon_path(tag.tool_key))
+
+        # Missing installable tool: brand icon + status text, name only in tooltip.
         button = panel.install_buttons["openspec"]
-        self.assertEqual(button.iconSize(), QSize(12, 12))
+        self.assertEqual(button.text(), "Not installed")
+        self.assertEqual(button.iconSize(), QSize(TAG_ICON_SIZE, TAG_ICON_SIZE))
         self.assertFalse(button.icon().isNull())
+        self.assertIsNotNone(tool_icon_path("openspec"))
 
-        def glyph_color() -> str:
-            image = button.icon().pixmap(button.iconSize()).toImage().convertToFormat(
-                QImage.Format.Format_ARGB32
-            )
-            for y in range(image.height()):
-                for x in range(image.width()):
-                    color = image.pixelColor(x, y)
-                    if color.alpha() > 128:
-                        return color.name().upper()
-            raise AssertionError("glyph has no visible pixels")
-
-        self.assertEqual(glyph_color(), M3["on_error_container"].upper())
-        QApplication.sendEvent(button, QEvent(QEvent.Type.Enter))
-        self.assertEqual(glyph_color(), M3["on_error"].upper())
-        QApplication.sendEvent(button, QEvent(QEvent.Type.Leave))
-        self.assertEqual(glyph_color(), M3["on_error_container"].upper())
-        button.setEnabled(False)
-        self.assertEqual(glyph_color(), M3["on_surface_variant"].upper())
-        button.setEnabled(True)
-        set_theme("dark")
-        self.assertEqual(glyph_color(), M3["on_error_container"].upper())
-        set_theme("light")
+        # Agent tags and loading tags use brand icons too.
+        agent_tags = page.agent_tags
+        self.assertTrue(_wait(lambda: not agent_tags.detecting))
+        loading = LoadingTag("gemini", "Gemini CLI")
+        self.addCleanup(loading.deleteLater)
+        self.addCleanup(loading.stop)
+        self.assertFalse(loading.icon_label.pixmap().isNull())
+        self.assertEqual(loading.text(), "Gemini CLI")
+        self.assertIsNotNone(tool_icon_path("gemini"))
 
     def test_new_workspace_blocked_while_runtime_missing_with_existing_workspaces(self) -> None:
         self.service.create_workspace("Existing", str(self.tmp_path))
@@ -4600,6 +4617,48 @@ class V2DesktopTests(unittest.TestCase):
         )
         return root, window, detail
 
+    def _open_requirement_detail(self, window, overview, requirement_id: str):
+        from hek_desktop.navigation import PageKey
+
+        view = overview.lifecycle_view
+        view.select_requirement(requirement_id)
+        item = view.change_list.currentItem()
+        self.assertIsNotNone(item)
+        view.change_list.itemClicked.emit(item)
+        self.assertTrue(
+            _wait(lambda: window.navigator.current == PageKey.REQUIREMENT_DETAIL)
+        )
+        page = window.requirement_detail_page
+        self.assertTrue(
+            _wait(
+                lambda: page.state == "ready"
+                and page._controller.state == "ready"
+            )
+        )
+        return page
+
+    def test_requirement_overview_opens_detail_page_separately(self) -> None:
+        from hek_desktop.navigation import PageKey
+
+        fake = FakeLifecycleService()
+        fake.requirements = [_fake_requirement("feature-a", local=True)]
+        root, window, overview = self._open_lifecycle_section(fake, "requirement-open-detail")
+        view = overview.lifecycle_view
+        self.assertFalse(hasattr(view, "validate_button"))
+        self.assertFalse(hasattr(view, "detail_title_label"))
+        page = self._open_requirement_detail(window, overview, "feature-a")
+        self.assertEqual(page.workspace_id, overview.workspace_id)
+        self.assertEqual(page.requirement_id, "feature-a")
+        self.assertEqual(page.detail_view.current_requirement_id(), "feature-a")
+        self.assertTrue(page.back_button.isVisible())
+        page.back_button.click()
+        self.assertTrue(
+            _wait(
+                lambda: window.navigator.current == PageKey.WORKSPACE_OVERVIEW
+                and overview.state == "ready"
+            )
+        )
+
     def test_project_lifecycle_renders_changes_and_retranslates(self) -> None:
         from hek_desktop.i18n import set_language
         from hek_desktop.navigation import PageKey
@@ -4608,28 +4667,41 @@ class V2DesktopTests(unittest.TestCase):
         fake.requirements = [_fake_requirement("feature-a", local=True)]
         root, window, detail = self._open_lifecycle_section(fake)
         self.assertEqual(window.navigator.current, PageKey.WORKSPACE_OVERVIEW)
-        self.assertEqual(detail.lifecycle_title_label.text(), "Requirement lifecycle")
-        self.assertIn("single-repo and multi-repo", detail.lifecycle_hint_label.text())
+        self.assertEqual(detail.lifecycle_title_label.text(), "Requirement overview")
+        self.assertIn("detail workspace", detail.lifecycle_hint_label.text())
         view = detail.lifecycle_view
         self.assertEqual(view.filter_button.text(), "Show all requirements")
         self.assertEqual(view.change_list.count(), 1)
         self.assertIn("feature-a", view.change_list.item(0).text())
         self.assertIn("EXECUTE", view.change_list.item(0).text())
         self.assertIn("1/2", view.change_list.item(0).text())
-        self.assertEqual(view.detail_title_label.text(), "feature-a · next: EXECUTE")
-        self.assertIn("proposal", view.artifacts_label.text())
-        self.assertIn("1/2", view.tasks_label.text())
-        self.assertIn("Governance: valid", view.governance_label.text())
-        self.assertIn("Approval (design): pending", view.approval_label.text())
-        self.assertEqual(view.phases_list.count(), 7)
-        self.assertIn("EXECUTE · blocked", view.phases_list.item(3).text())
-        self.assertTrue(view.validate_button.isEnabled())
-        self.assertTrue(view.archive_button.isEnabled())
-        self.assertTrue(view.approve_button.isEnabled())
+
+        page = self._open_requirement_detail(window, detail, "feature-a")
+        detail_view = page.detail_view
+        self.assertEqual(detail_view.detail_title_label.text(), "feature-a · next: EXECUTE")
+        self.assertIn("proposal", detail_view.artifacts_label.text())
+        self.assertIn("1/2", detail_view.tasks_label.text())
+        self.assertIn("Governance: valid", detail_view.governance_label.text())
+        self.assertIn("Approval (design): pending", detail_view.approval_label.text())
+        self.assertEqual(detail_view.phases_list.count(), 7)
+        self.assertIn("EXECUTE · blocked", detail_view.phases_list.item(3).text())
+        self.assertTrue(detail_view.validate_button.isEnabled())
+        self.assertTrue(detail_view.archive_button.isEnabled())
+        self.assertTrue(detail_view.approve_button.isEnabled())
 
         set_language("zh-CN")
-        self.assertEqual(detail.lifecycle_title_label.text(), "需求生命周期")
-        self.assertIn("单仓与多仓", detail.lifecycle_hint_label.text())
+        self.assertEqual(page.title_label.text(), "需求详情")
+        self.assertEqual(detail_view.detail_title_label.text(), "feature-a · 下一阶段：EXECUTE")
+        page.back_button.click()
+        self.assertTrue(
+            _wait(
+                lambda: window.navigator.current == PageKey.WORKSPACE_OVERVIEW
+                and detail.state == "ready"
+                and detail._lifecycle_controller.state == "ready"
+            )
+        )
+        self.assertEqual(detail.lifecycle_title_label.text(), "需求概况")
+        self.assertIn("需求详情工作区", detail.lifecycle_hint_label.text())
         self.assertEqual(view.filter_button.text(), "显示全部需求")
         self.assertEqual(view.refresh_button.text(), "刷新")
         self.assertIn("feature-a", view.change_list.item(0).text())
@@ -4637,19 +4709,23 @@ class V2DesktopTests(unittest.TestCase):
         overview_calls = [
             call for call in fake.calls if call[0] == "requirement_overview"
         ]
-        self.assertEqual(len(overview_calls), 1)
-        self.assertEqual(overview_calls[0], ("requirement_overview", str(root)))
+        self.assertGreaterEqual(len(overview_calls), 1)
+        self.assertEqual(overview_calls[0], ("requirement_overview", str(root.resolve())))
 
     def test_project_lifecycle_validate_and_gates_operations(self) -> None:
         fake = FakeLifecycleService()
         fake.requirements = [_fake_requirement("feature-a", local=True)]
-        root, _window, detail = self._open_lifecycle_section(fake, "lifecycle-ops")
-        controller = detail._lifecycle_controller
-        view = detail.lifecycle_view
+        root, window, overview = self._open_lifecycle_section(fake, "lifecycle-ops")
+        page = self._open_requirement_detail(window, overview, "feature-a")
+        controller = page._controller
+        view = page.detail_view
 
         view.validate_button.click()
         self.assertTrue(
-            _wait(lambda: ("validate_requirement", str(root), "feature-a") in fake.calls)
+            _wait(
+                lambda: ("validate_requirement", str(root.resolve()), "feature-a")
+                in fake.calls
+            )
         )
         self.assertTrue(
             _wait(lambda: "passed strict validation" in view.result_label.text())
@@ -4666,7 +4742,12 @@ class V2DesktopTests(unittest.TestCase):
         view.review_gates_button.click()
         self.assertTrue(
             _wait(
-                lambda: ("run_requirement_gates", str(root), "feature-a", "review")
+                lambda: (
+                    "run_requirement_gates",
+                    str(root.resolve()),
+                    "feature-a",
+                    "review",
+                )
                 in fake.calls
             )
         )
@@ -4681,9 +4762,11 @@ class V2DesktopTests(unittest.TestCase):
         self.assertTrue(_wait(lambda: controller.state == "ready"))
 
     def test_project_lifecycle_create_and_archive_dialogs(self) -> None:
+        from hek_desktop.navigation import PageKey
+
         fake = FakeLifecycleService()
         fake.requirements = [_fake_requirement("feature-a", local=True)]
-        root, _window, detail = self._open_lifecycle_section(fake, "lifecycle-dialogs")
+        root, window, detail = self._open_lifecycle_section(fake, "lifecycle-dialogs")
         controller = detail._lifecycle_controller
         view = detail.lifecycle_view
 
@@ -4707,7 +4790,7 @@ class V2DesktopTests(unittest.TestCase):
             _wait(
                 lambda: (
                     "create_requirement",
-                    str(root),
+                    str(root.resolve()),
                     "new-change",
                     [],
                     "harness-engineering",
@@ -4732,17 +4815,23 @@ class V2DesktopTests(unittest.TestCase):
         dialog.reject()
         self.assertTrue(_wait(lambda: controller._create_dialog is None))
 
-        # Archive requires confirmation and reports phase failures in the dialog.
-        view.select_requirement("new-change")
+        # Archive lives on the requirement detail page and reports phase
+        # failures in the confirmation dialog.
+        page = self._open_requirement_detail(window, detail, "new-change")
+        detail_controller = page._controller
+        detail_view = page.detail_view
         fake.archive_status = "blocked"
-        view.archive_button.click()
-        confirm = controller._archive_dialog
+        detail_view.archive_button.click()
+        confirm = detail_controller._archive_dialog
         self.assertIsNotNone(confirm)
         self.assertEqual(confirm.windowTitle(), "Archive change")
         self.assertIn("new-change", confirm._message_label.text())
         confirm.confirm_button.click()
         self.assertTrue(
-            _wait(lambda: ("archive_requirement", str(root), "new-change", True) in fake.calls)
+            _wait(
+                lambda: ("archive_requirement", str(root.resolve()), "new-change", True)
+                in fake.calls
+            )
         )
         self.assertTrue(
             _wait(
@@ -4751,16 +4840,21 @@ class V2DesktopTests(unittest.TestCase):
         )
         self.assertTrue(confirm.isVisible())
         confirm.reject()
-        self.assertTrue(_wait(lambda: controller._archive_dialog is None))
+        self.assertTrue(_wait(lambda: detail_controller._archive_dialog is None))
 
         fake.archive_status = "ok"
-        view.archive_button.click()
-        confirm = controller._archive_dialog
+        detail_view.archive_button.click()
+        confirm = detail_controller._archive_dialog
         confirm.confirm_button.click()
-        self.assertTrue(_wait(lambda: controller._archive_dialog is None))
-        self.assertTrue(_wait(lambda: view.change_list.count() == 1))
-        self.assertIn("archived", view.result_label.text())
-        self.assertTrue(_wait(lambda: controller.state == "ready"))
+        self.assertTrue(_wait(lambda: detail_controller._archive_dialog is None))
+        self.assertTrue(
+            _wait(lambda: window.navigator.current == PageKey.WORKSPACE_OVERVIEW)
+        )
+        self.assertTrue(_wait(lambda: detail.state == "ready"))
+        self.assertTrue(
+            _wait(lambda: detail._lifecycle_controller.state == "ready" and view.change_list.count() == 1)
+        )
+        self.assertTrue(_wait(lambda: detail._lifecycle_controller.state == "ready"))
 
     def test_workspace_overview_lifecycle_covers_all_projects(self) -> None:
         from hek_desktop.navigation import PageKey
@@ -4799,7 +4893,9 @@ class V2DesktopTests(unittest.TestCase):
         self.assertEqual(view.change_list.count(), 1)
         self.assertEqual(view.current_requirement_id(), "shared-req")
         primary_root = str((multi_root / "alpha").resolve())
-        view.validate_button.click()
+        detail_page = self._open_requirement_detail(window, overview, "shared-req")
+        detail_view = detail_page.detail_view
+        detail_view.validate_button.click()
         self.assertTrue(
             _wait(
                 lambda: (
@@ -4811,12 +4907,12 @@ class V2DesktopTests(unittest.TestCase):
             )
         )
         self.assertTrue(
-            _wait(lambda: "passed strict validation" in view.result_label.text())
+            _wait(lambda: "passed strict validation" in detail_view.result_label.text())
         )
         self.assertTrue(
-            _wait(lambda: overview._lifecycle_controller.state == "ready")
+            _wait(lambda: detail_page._controller.state == "ready")
         )
-        # Requirement lifecycle lives only on the workspace overview; the
+        # The requirement detail page owns requirement operations; the
         # project detail page is a pure per-project view for every project.
         detail = window.project_detail_page
         for name in ("alpha", "beta"):
@@ -4889,14 +4985,6 @@ class V2DesktopTests(unittest.TestCase):
         self.assertIn("2 project", view.change_list.item(0).text())
         self.assertIn("web-only", view.change_list.item(1).text())
         self.assertEqual(view.current_requirement_id(), "add-search")
-        self.assertEqual(view.detail_title_label.text(), "add-search · next: EXECUTE")
-        self.assertIn("Projects (2)", view.artifacts_label.text())
-        self.assertIn("• api · add-search · coordinator · active", view.artifacts_label.text())
-        self.assertIn("• web · add-search-web · provider · active", view.artifacts_label.text())
-        self.assertIn("Approvals (all projects): pending", view.approval_label.text())
-        self.assertIn("Governance: valid", view.governance_label.text())
-        self.assertEqual(view.phases_list.count(), 7)
-        self.assertIn("EXECUTE · blocked", view.phases_list.item(3).text())
 
         view.filter_button.click()
         self.assertTrue(
@@ -4909,31 +4997,52 @@ class V2DesktopTests(unittest.TestCase):
         )
         self.assertEqual(view.filter_button.text(), "Show all requirements")
 
-        view.validate_button.click()
+        detail_page = self._open_requirement_detail(window, detail, "add-search")
+        detail_controller = detail_page._controller
+        detail_view = detail_page.detail_view
+        self.assertEqual(detail_view.detail_title_label.text(), "add-search · next: EXECUTE")
+        self.assertIn("Projects (2)", detail_view.artifacts_label.text())
+        self.assertIn("• api · add-search · coordinator · active", detail_view.artifacts_label.text())
+        self.assertIn("• web · add-search-web · provider · active", detail_view.artifacts_label.text())
+        self.assertIn("Approvals (all projects): pending", detail_view.approval_label.text())
+        self.assertIn("Governance: valid", detail_view.governance_label.text())
+        self.assertEqual(detail_view.phases_list.count(), 7)
+        self.assertIn("EXECUTE · blocked", detail_view.phases_list.item(3).text())
+
+        detail_view.validate_button.click()
         self.assertTrue(
             _wait(lambda: ("validate_requirement", str(api.resolve()), "add-search") in fake.calls)
         )
         self.assertTrue(
-            _wait(lambda: "passed strict validation" in view.result_label.text())
+            _wait(lambda: "passed strict validation" in detail_view.result_label.text())
         )
-        self.assertTrue(_wait(lambda: controller.state == "ready"))
+        self.assertTrue(_wait(lambda: detail_controller.state == "ready"))
 
         fake.validate_status = "blocked"
-        view.validate_button.click()
+        detail_view.validate_button.click()
         self.assertTrue(
-            _wait(lambda: "web: validation failed" in view.result_label.text())
+            _wait(lambda: "web: validation failed" in detail_view.result_label.text())
         )
-        self.assertTrue(_wait(lambda: controller.state == "ready"))
+        self.assertTrue(_wait(lambda: detail_controller.state == "ready"))
 
-        view.review_gates_button.click()
+        detail_view.review_gates_button.click()
         self.assertTrue(
             _wait(
                 lambda: ("run_requirement_gates", str(api.resolve()), "add-search", "review")
                 in fake.calls
             )
         )
-        self.assertTrue(_wait(lambda: "review gates passed" in view.result_label.text()))
-        self.assertTrue(_wait(lambda: controller.state == "ready"))
+        self.assertTrue(_wait(lambda: "review gates passed" in detail_view.result_label.text()))
+        self.assertTrue(_wait(lambda: detail_controller.state == "ready"))
+        detail_page.back_button.click()
+        self.assertTrue(
+            _wait(
+                lambda: window.navigator.current == PageKey.WORKSPACE_OVERVIEW
+                and detail._lifecycle_controller.state == "ready"
+            )
+        )
+        view = detail.lifecycle_view
+        controller = detail._lifecycle_controller
 
         # New requirement dialog lists other projects unchecked by default;
         # checking a member creates a linked multi-repo requirement.
@@ -4942,6 +5051,14 @@ class V2DesktopTests(unittest.TestCase):
         self.assertIsNotNone(dialog)
         self.assertTrue(dialog.member_list.isVisible())
         self.assertEqual(dialog.member_list.count(), 1)
+        qss = QApplication.instance().styleSheet()
+        self.assertIn("QListWidget::indicator {", qss)
+        self.assertIn("width: 14px;", qss)
+        self.assertIn("margin-right: 8px;", qss)
+        self.assertIn("QListWidget#lifecycleMemberList::item { padding: 4px 8px;", qss)
+        self.assertIn("QListWidget::indicator:hover {", qss)
+        self.assertIn("QListWidget::indicator:checked {", qss)
+        self.assertIn("QListWidget::indicator:disabled {", qss)
         self.assertEqual(dialog.member_list.item(0).text(), "web")
         self.assertEqual(dialog.selected_member_projects(), [])
         dialog.member_list.item(0).setCheckState(Qt.CheckState.Checked)
@@ -4989,17 +5106,20 @@ class V2DesktopTests(unittest.TestCase):
         self.assertTrue(_wait(lambda: view.current_requirement_id() == "local-change"))
         self.assertTrue(_wait(lambda: controller.state == "ready"))
 
-        view.select_requirement("add-search")
-        view.archive_button.click()
-        confirm = controller._archive_dialog
+        archive_page = self._open_requirement_detail(window, detail, "add-search")
+        archive_controller = archive_page._controller
+        archive_page.detail_view.archive_button.click()
+        confirm = archive_controller._archive_dialog
         self.assertIsNotNone(confirm)
         confirm.confirm_button.click()
         self.assertTrue(
             _wait(lambda: ("archive_requirement", str(api.resolve()), "add-search", True) in fake.calls)
         )
-        self.assertTrue(_wait(lambda: controller._archive_dialog is None))
-        self.assertIn("archived", view.result_label.text())
-        self.assertTrue(_wait(lambda: controller.state == "ready"))
+        self.assertTrue(_wait(lambda: archive_controller._archive_dialog is None))
+        self.assertTrue(
+            _wait(lambda: window.navigator.current == PageKey.WORKSPACE_OVERVIEW)
+        )
+        self.assertTrue(_wait(lambda: detail._lifecycle_controller.state == "ready"))
 
     def test_project_lifecycle_approval_dialog_reuses_request_flow(self) -> None:
         from hek_desktop.navigation import PageKey
@@ -5029,9 +5149,12 @@ class V2DesktopTests(unittest.TestCase):
         )
         detail = window.workspace_overview_page
         self.assertTrue(_wait(lambda: detail.state == "ready"))
-        controller = detail._lifecycle_controller
-        self.assertTrue(_wait(lambda: controller.state == "ready"))
-        view = detail.lifecycle_view
+        self.assertTrue(
+            _wait(lambda: detail._lifecycle_controller.state == "ready")
+        )
+        page = self._open_requirement_detail(window, detail, "add-search")
+        controller = page._controller
+        view = page.detail_view
         self.assertTrue(view.approve_button.isEnabled())
 
         view.approve_button.click()
@@ -5135,7 +5258,7 @@ class V2DesktopTests(unittest.TestCase):
         self.assertIn("Reason: design ready", dialog.detail_label.text())
         self.assertIn("sha256:abc123", dialog.preview_label.text())
         self.assertEqual(dialog.approver_combo.count(), 2)
-        self.assertIn(("preview", str(root), "req-approval-1"), fake.calls)
+        self.assertIn(("preview", str(root.resolve()), "req-approval-1"), fake.calls)
 
         set_language("zh-CN")
         self.assertEqual(dialog.windowTitle(), "确认 HEK 审批请求")
@@ -5145,7 +5268,10 @@ class V2DesktopTests(unittest.TestCase):
         dialog.approver_combo.setCurrentIndex(dialog.approver_combo.findData("bob"))
         dialog.confirm_button.click()
         self.assertTrue(
-            _wait(lambda: ("execute", str(root), "req-approval-1", "bob") in fake.calls)
+            _wait(
+                lambda: ("execute", str(root.resolve()), "req-approval-1", "bob")
+                in fake.calls
+            )
         )
         self.assertTrue(_wait(lambda: detail._request_flow.dialog is None))
         self.assertTrue(
@@ -5171,7 +5297,7 @@ class V2DesktopTests(unittest.TestCase):
         dialog = detail._request_flow.dialog
         dialog.decline_button.click()
         self.assertTrue(_wait(lambda: detail._request_flow.dialog is None))
-        self.assertIn(("reject", str(root), "req-approval-2"), fake.calls)
+        self.assertIn(("reject", str(root.resolve()), "req-approval-2"), fake.calls)
         self.assertFalse(
             any(call[0] == "execute" for call in fake.calls if len(call) > 2 and call[2] == "req-approval-2")
         )
@@ -5379,7 +5505,15 @@ class V2DesktopTests(unittest.TestCase):
         dialog.approver_combo.setCurrentIndex(dialog.approver_combo.findData("alice"))
         dialog.confirm_button.click()
         self.assertTrue(
-            _wait(lambda: ("execute", str(root), "req-life-1", "alice") in requests.calls)
+            _wait(
+                lambda: (
+                    "execute",
+                    str(root.resolve()),
+                    "req-life-1",
+                    "alice",
+                )
+                in requests.calls
+            )
         )
         self.assertTrue(_wait(lambda: detail._request_flow.dialog is None))
         self.assertTrue(
@@ -5555,7 +5689,7 @@ class V2DesktopTests(unittest.TestCase):
         )
         self.assertEqual(
             binding.synced,
-            [(multi_ws.workspace_id, str(multi_root), "SyncMulti")],
+            [(multi_ws.workspace_id, str(multi_root.resolve()), "SyncMulti")],
         )
 
         # Onboarding completion syncs again when the project reloads.
@@ -6438,6 +6572,7 @@ class V2DesktopTests(unittest.TestCase):
 
         from hek_desktop.pages import (
             project_detail_page,
+            requirement_detail_page,
             workspace_overview_page,
             workspace_list_page,
         )
@@ -6446,6 +6581,7 @@ class V2DesktopTests(unittest.TestCase):
             workspace_list_page,
             workspace_overview_page,
             project_detail_page,
+            requirement_detail_page,
         ):
             tree = ast.parse(inspect.getsource(module))
             for node in tree.body:
@@ -6657,6 +6793,10 @@ class V2DesktopTests(unittest.TestCase):
         self.assertIsNotNone(details)
         self.assertEqual(details.value_text("detail.field_name"), "InfoEntry")
         self.assertEqual(details.value_text("detail.field_owner"), "alice")
+        self.assertRegex(
+            details.value_text("detail.field_created"),
+            r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$",
+        )
         set_language("zh-CN")
         self.assertEqual(overview.info_button.toolTip(), "工作区信息")
         self.assertEqual(details.windowTitle(), "工作区信息")
@@ -9618,6 +9758,82 @@ class V2DesktopTests(unittest.TestCase):
         self.assertIn("workspace_language", inspect.signature(UpgradeDialog.__init__).parameters)
         self.assertIn("workspace_language", inspect.getsource(wizard_module))
         self.assertIn("workspace_settings", inspect.getsource(WorkspaceOverviewPage))
+
+    def test_global_time_display_format(self) -> None:
+        from datetime import datetime
+
+        from hek_desktop.components.board.dialog import WorkspaceBoardDialog
+        from hek_desktop.components.gates.run_panel import GatesRunPanel
+        from hek_desktop.components.maintenance.backup_row import BackupRow
+        from hek_desktop.components.workspace_settings.basic_section import BasicInfoSection
+        from hek_desktop.services.workspace_service import Workspace
+        from hek_desktop.ui.time_format import format_display_time
+
+        raw = "2026-12-27T00:00:00Z"
+        expected = (
+            datetime.fromisoformat("2026-12-27T00:00:00+00:00")
+            .astimezone()
+            .strftime("%Y-%m-%d %H:%M")
+        )
+        self.assertRegex(expected, r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$")
+        self.assertEqual(format_display_time(raw), expected)
+        self.assertEqual(format_display_time("2026-12-27T00:00:00+00:00"), expected)
+        self.assertEqual(format_display_time("2026-12-27T00:00:00"), expected)
+        self.assertEqual(format_display_time(None), "-")
+        self.assertEqual(format_display_time(""), "-")
+        self.assertEqual(format_display_time("legacy-value"), "legacy-value")
+
+        basic = BasicInfoSection()
+        self.addCleanup(basic.deleteLater)
+        basic.set_snapshot(
+            Workspace("ws-1", "Demo", str(self.tmp_path), "alice", raw, ""), None
+        )
+        self.assertEqual(basic.created_value.text(), expected)
+
+        backup_row = BackupRow(
+            {
+                "id": "b1",
+                "operation": "onboarding.apply",
+                "created_at": raw,
+                "entries": [],
+            }
+        )
+        self.addCleanup(backup_row.deleteLater)
+        self.assertIn(expected, backup_row.meta_label.text())
+        self.assertNotIn("T00:00:00", backup_row.meta_label.text())
+
+        board = WorkspaceBoardDialog(workspace_name="Demo")
+        self.addCleanup(board.deleteLater)
+        board.set_data(
+            {
+                "name": "Demo",
+                "health": "ok",
+                "generated_at": raw,
+                "cached": False,
+                "diagnostics": [],
+                "units": [],
+                "contracts": [],
+                "contract_edges": [],
+            }
+        )
+        self.assertIn(expected, board.subtitle_label.text())
+        self.assertNotIn("T00:00:00", board.subtitle_label.text())
+
+        run_panel = GatesRunPanel()
+        self.addCleanup(run_panel.deleteLater)
+        run_panel.set_reports(
+            [
+                {
+                    "stage": "review",
+                    "status": "passed",
+                    "completed_at": raw,
+                    "path": "report.json",
+                }
+            ]
+        )
+        report_text = run_panel.reports_list.item(0).text()
+        self.assertIn(expected, report_text)
+        self.assertNotIn("T00:00:00", report_text)
 
     def test_application_icon_assets_and_window_icon(self) -> None:
         from PySide6.QtGui import QImage

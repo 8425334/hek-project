@@ -304,8 +304,25 @@ def build_app_qss() -> str:
     QListWidget {{ background: transparent; border: none; outline: 0; }}
     QListWidget::item {{ border: none; background: transparent; }}
     QListWidget::item:selected {{ background: transparent; }}
+    QListWidget::indicator {{
+        width: 14px;
+        height: 14px;
+        margin-right: 8px;
+        border: 2px solid {M3['outline']};
+        border-radius: 3px;
+        background: transparent;
+    }}
+    QListWidget::indicator:hover {{ border-color: {M3['primary']}; }}
+    QListWidget::indicator:checked {{
+        background: {M3['primary']};
+        border-color: {M3['primary']};
+        image: url("{_CHECK_URL}");
+    }}
+    QListWidget::indicator:disabled {{ border-color: {M3['outline_variant']}; }}
     QListWidget#workspaceList::item {{ padding: 0px; margin: 0px; }}
     QListWidget#projectList::item {{ padding: 0px; margin: 0px; }}
+    QListWidget#lifecycleMemberList::item {{ padding: 4px 8px; border-radius: 6px; }}
+    QListWidget#lifecycleMemberList::item:hover {{ background: {M3['surface_container_high']}; }}
     QListWidget#workspaceMemberList::item {{
         padding: 6px 8px;
         border-radius: 8px;
@@ -402,6 +419,15 @@ def _dynamic_qss() -> str:
         f"QFrame#envLoadingTag {{ background: {M3['surface_container_high']};"
         " border-radius: 10px; }"
     )
+    rules.append(
+        f"QFrame#envToolTag {{ background: {M3['surface_container_high']};"
+        " border-radius: 10px; }"
+    )
+    rules.append(
+        f"QFrame#envToolTag QLabel#envToolText {{ color: {M3['on_surface']};"
+        " background: transparent; }"
+    )
+    rules.append("QLabel#envToolIcon { background: transparent; }")
     rules.append(
         f"QPushButton#tagInstallButton {{ background: {M3['error_container']};"
         f" color: {M3['on_error_container']}; border: none; border-radius: 10px;"

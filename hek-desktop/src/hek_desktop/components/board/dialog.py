@@ -25,6 +25,7 @@ from ...ui.style import (
     make_progress,
     set_label_color,
 )
+from ...ui.time_format import format_display_time
 from .unit_card import BoardUnitCard
 
 _HEALTH_KEYS = {
@@ -299,7 +300,7 @@ class WorkspaceBoardDialog(QDialog):
             + " · "
             + tr(
                 "board.generated",
-                time=str(data.get("generated_at") or "-"),
+                time=format_display_time(data.get("generated_at")),
                 cache=tr("board.cached_yes") if cached else tr("board.cached_no"),
             )
         )

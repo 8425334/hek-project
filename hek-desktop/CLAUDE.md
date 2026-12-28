@@ -1,9 +1,9 @@
 # HEK Development Rules
 
-Every code modification by an agent must bump the patch version `2.0.X` before finishing:
+When modifying `hek-desktop`, bump only the Desktop patch version `2.0.X` before finishing:
 
 ```bash
-cd .. && python scripts/bump_version.py
+cd .. && python scripts/bump_version.py --desktop
 ```
 
-Keep `hek-core` and `hek-desktop` versions synchronized; see the workspace `../CLAUDE.md`.
+This updates `hek_desktop.__version__` and `hek-desktop/pyproject.toml` only; it must not bump `hek-core`. Core and Desktop use independent dual versions; see the workspace `../CLAUDE.md`.

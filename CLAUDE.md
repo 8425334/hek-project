@@ -4,21 +4,31 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 # HEK v2 — Development Rules
 
-## Version bump (mandatory)
+## Version bump (mandatory, dual-version)
 
-Every time an agent modifies code in this repository, it MUST bump the patch version `2.0.X` (for example `2.0.0 -> 2.0.1`) before finishing, so installed HEK environments can detect and test upgrades.
+HEK v2 uses two independent `2.0.X` versions: **Core** (`hek-core`, also `KIT_VERSION`) and **Desktop** (`hek-desktop`). They do not need to match. Bump only the package(s) whose code changed:
 
 ```bash
-python scripts/bump_version.py
+# hek-core only (core __version__, KIT_VERSION, core pyproject; updates desktop's hek-core>= floor)
+python scripts/bump_version.py --core
+
+# hek-desktop only (desktop __version__ and pyproject; leaves hek-core untouched)
+python scripts/bump_version.py --desktop
+
+# both packages, each advancing from its own current patch
+python scripts/bump_version.py --all
+
+# inspect / explicit values
+python scripts/bump_version.py --show
+python scripts/bump_version.py --set-core 2.0.X
+python scripts/bump_version.py --set-desktop 2.0.X
 ```
 
-The script keeps these authoritative locations synchronized:
-- `hek-core/src/hek_core/__init__.py`: `__version__` and `KIT_VERSION`
-- `hek-desktop/src/hek_desktop/__init__.py`: `__version__`
-- `hek-core/pyproject.toml`: `version`
-- `hek-desktop/pyproject.toml`: `version` and `hek-core>=...` dependency
-
-Do not only bump one file; `hek-core/tests/unit/test_versioning.py` enforces consistency and the `2.0.X` format. `--show` prints current versions, `--set 2.0.X` sets an explicit version.
+Rules:
+- A Desktop-only update MUST NOT bump `hek-core`; use `--desktop`.
+- A Core change bumps Core with `--core`; `hek-desktop` keeps its own version, while its `hek-core>=...` minimum floor is synchronized to the new Core version.
+- Each package stays internally consistent: Core locations (`__version__`, `KIT_VERSION`, `hek-core/pyproject.toml`) match; Desktop locations (`__version__`, `hek-desktop/pyproject.toml`) match and its `hek-core>=...` floor is `<=` the repo Core version.
+- `hek-core/tests/unit/test_versioning.py` enforces the `2.0.X` format and per-package consistency. Do not force Core and Desktop to the same version.
 
 ## Commands
 

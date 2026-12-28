@@ -322,8 +322,7 @@ def main(argv: list[str] | None = None) -> int:
     desktop_project, _ = _project_meta(ROOT / "hek-desktop")
     core_version = str(core_project["version"])
     desktop_version = str(desktop_project["version"])
-    if core_version != desktop_version:
-        raise SystemExit(f"version mismatch: core {core_version} != desktop {desktop_version}")
+    # Core and Desktop are versioned independently; the manifest records both.
     fingerprint = _source_fingerprint(_assets_root())
 
     with tempfile.TemporaryDirectory(prefix="hek-wheel-stage-") as directory:
