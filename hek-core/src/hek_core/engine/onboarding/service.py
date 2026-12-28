@@ -31,6 +31,16 @@ from ...kernel.yaml import YamlError, dump_yaml, parse_yaml
 from ..gates.catalog import detect_stacks
 from ..events import emit_event
 from ..gates.config import resolve_effective
+from ..version_snapshot import (
+    UPGRADE_SNAPSHOT_REL,
+    VERSION_SNAPSHOT_REL,
+    build_snapshot,
+    build_upgrade_snapshot,
+    describe_upgrade_snapshot,
+    load_upgrade_snapshot,
+    snapshot_json,
+    upgrade_snapshot_json,
+)
 from .agent_hooks import desired_claude_hook_settings, inspect_claude_hooks
 from .agent_mcp import desired_agent_mcp_settings, inspect_agent_mcp
 from .agent_state import AGENT_STATE_REL, STATES, TRANSITIONS, inspect_state
@@ -644,7 +654,16 @@ def build_plan(
         )
         + "\n",
         HEK_VERSION_REL: KIT_VERSION + "\n",
+        VERSION_SNAPSHOT_REL: snapshot_json(build_snapshot()),
     }
+    if mode in ("upgrade", "reinstall"):
+        upgrade_snapshot = build_upgrade_snapshot(
+            root,
+            installed_version or "",
+            KIT_VERSION,
+            mode=mode,
+        )
+        state_files[UPGRADE_SNAPSHOT_REL] = upgrade_snapshot_json(upgrade_snapshot)
     desired: dict[str, bytes] = {}
     for relative, text in file_contents.items():
         desired[relative] = text.encode("utf-8")
@@ -723,6 +742,8 @@ def build_plan(
                 HEK_VERSION_REL,
                 ".hek/state/kit-identity.json",
                 ".hek/state/onboarding.json",
+                VERSION_SNAPSHOT_REL,
+                UPGRADE_SNAPSHOT_REL,
             ):
                 actions.append(
                     Action(
@@ -1356,12 +1377,28 @@ def handoff(
     guide = ensure_guide()
     skill = ENGINEERING_SKILL_URI
     check = check_installation(root)
+    version_snapshot: dict[str, Any] | None = None
+    snapshot_summary = ""
     if mode in ("upgrade", "reinstall"):
+        version_snapshot = load_upgrade_snapshot(root)
+        if version_snapshot is None:
+            version_snapshot = build_upgrade_snapshot(
+                root,
+                previous_version or "",
+                KIT_VERSION,
+                mode=mode,
+            )
+        snapshot_summary = describe_upgrade_snapshot(version_snapshot)
+        if not previous_version:
+            captured = str(version_snapshot.get("from_version") or "").strip()
+            previous_version = captured or None
         verb = "upgraded" if mode == "upgrade" else "reinstalled"
         previous = f" from {previous_version}" if previous_version else ""
         prompt = (
             f"HEK was {verb}{previous} to version {KIT_VERSION} in project {root.name} ({root}). "
             f"HEK MCP server `hek` is configured for this project; use its MCP tools only (resources: hek://guide/onboarding, hek://skill/engineering; global guide {guide}; read the Core-hosted engineering Skill with MCP tool hek_skill_read or resource {skill}). "
+            f"Version snapshot pushed from Core for this upgrade: {snapshot_summary}. "
+            f"Read `{UPGRADE_SNAPSHOT_REL}` in the project root before verification so you precisely identify the changed Core kit assets/contracts and migrate affected project files. "
             "Verify the project after the HEK update: call `hek_project_check` and fix only reported issues using "
             "verified repository facts; keep .hek/project/identity.yaml at schema_version 2 with workspaces[] and never "
             "rewrite it to legacy v1; never create or copy .hek/kit/**; ignore legacy `hek 1.0.0` output. "
@@ -1374,6 +1411,7 @@ def handoff(
         instructions = [
             f"Read the global guide at {guide} and the Core-hosted engineering Skill via HEK MCP (resource {skill} or tool hek_skill_read).",
             instruction_intro,
+            f"Read the pushed Core version snapshot at {UPGRADE_SNAPSHOT_REL} (summary: {snapshot_summary}) and migrate changed managed files precisely.",
             "Call MCP tool `hek_project_check` and fix only reported issues with verified repository facts.",
             "Keep identity.yaml at schema_version 2; never create .hek/kit/** copies.",
             "Call MCP tool `hek_onboarding_state_show` and finish at state `ready` when present.",
@@ -1407,7 +1445,7 @@ def handoff(
                 + "; ".join(cleaned)
                 + "."
             )
-    return {
+    result: dict[str, Any] = {
         "prompt": prompt,
         "guide": str(guide),
         "engineering_skill_resource": ENGINEERING_SKILL_URI,
@@ -1439,6 +1477,11 @@ def handoff(
         "mode": mode,
         "previous_version": previous_version,
     }
+    if version_snapshot is not None:
+        result["version_snapshot"] = version_snapshot
+        result["version_snapshot_file"] = UPGRADE_SNAPSHOT_REL
+        result["version_snapshot_summary"] = snapshot_summary
+    return result
 
 
 def check_project(root: Path | str) -> dict[str, Any]:

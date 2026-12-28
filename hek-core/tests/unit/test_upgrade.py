@@ -9,6 +9,12 @@ from tests.support import git_repo, init_project, isolated_env
 
 from hek_core import KIT_VERSION
 from hek_core.engine.onboarding.agent_state import begin, inspect_state, transition
+from hek_core.engine.version_snapshot import (
+    UPGRADE_SNAPSHOT_REL,
+    VERSION_SNAPSHOT_REL,
+    build_snapshot,
+    verify_snapshot_digest,
+)
 from hek_core.engine.onboarding.service import (
     apply_reinstall,
     apply_upgrade,
@@ -138,6 +144,12 @@ class UpgradeTests(unittest.TestCase):
             self.assertEqual(guidance["previous_version"], "2.0.0")
             prompt = guidance["prompt"]
             self.assertIn("HEK was upgraded from 2.0.0", prompt)
+            self.assertIn("Version snapshot pushed from Core", prompt)
+            self.assertIn(UPGRADE_SNAPSHOT_REL, prompt)
+            self.assertEqual(guidance["version_snapshot_file"], UPGRADE_SNAPSHOT_REL)
+            self.assertEqual(guidance["version_snapshot"]["from_version"], "2.0.0")
+            self.assertEqual(guidance["version_snapshot"]["to_version"], KIT_VERSION)
+            self.assertIn(f"2.0.0 -> {KIT_VERSION}", prompt)
             self.assertIn("hek_project_check", prompt)
             self.assertIn("engineering Skill", prompt)
             self.assertIn("hek://skill/engineering", prompt)
@@ -154,6 +166,66 @@ class UpgradeTests(unittest.TestCase):
             # Agent can complete the state machine after re-running check.
             finished = transition(root, "ready", message="upgrade verified")
             self.assertEqual(finished["state"], "ready")
+
+    def test_upgrade_writes_version_snapshots_and_pushes_diff_to_agent(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, isolated_env():
+            root = git_repo(Path(directory) / "snapshot-upgrade")
+            self.assertEqual(init_project(root, unit_id="snapshot-upgrade").get("status"), "ok")
+            installed_snapshot_path = root / VERSION_SNAPSHOT_REL
+            self.assertTrue(installed_snapshot_path.is_file())
+            installed_snapshot = json.loads(installed_snapshot_path.read_text(encoding="utf-8"))
+            self.assertEqual(installed_snapshot["core_version"], KIT_VERSION)
+            self.assertTrue(verify_snapshot_digest(installed_snapshot))
+            self.assertEqual(installed_snapshot["snapshot_digest"], build_snapshot()["snapshot_digest"])
+
+            # Simulate an older installed version with a drifted/partial manifest.
+            (root / ".hek" / "VERSION").write_text("2.0.0\n", encoding="utf-8")
+            kit_path = root / ".hek" / "state" / "kit-identity.json"
+            kit = json.loads(kit_path.read_text(encoding="utf-8"))
+            kit["kit_version"] = "2.0.0"
+            kit["source_fingerprint"] = "old-fingerprint"
+            kit["files"][".hek/kit/core/README.md"] = "sha256:" + "0" * 64
+            kit["files"][".hek/kit/legacy/removed.md"] = "sha256:" + "1" * 64
+            kit["files"].pop(".hek/kit/templates/README.md", None)
+            kit_path.write_text(json.dumps(kit, indent=2) + "\n", encoding="utf-8")
+            # Remove the old target snapshot so the upgrade plan recreates it.
+            installed_snapshot_path.unlink()
+
+            plan = plan_upgrade(root)
+            self.assertEqual(plan["status"], "preview", plan.get("errors"))
+            target = {action["target"] for action in plan["plan"]["actions"]}
+            self.assertIn(VERSION_SNAPSHOT_REL, target)
+            self.assertIn(UPGRADE_SNAPSHOT_REL, target)
+            outcome = apply_upgrade(root, str(plan["plan_id"]))
+            self.assertEqual(outcome.get("status"), "ok", outcome.get("errors"))
+
+            snapshot_file = root / UPGRADE_SNAPSHOT_REL
+            self.assertTrue(snapshot_file.is_file())
+            upgrade_snapshot = json.loads(snapshot_file.read_text(encoding="utf-8"))
+            self.assertEqual(upgrade_snapshot["from_version"], "2.0.0")
+            self.assertEqual(upgrade_snapshot["to_version"], KIT_VERSION)
+            self.assertTrue(upgrade_snapshot["baseline_available"])
+            self.assertEqual(upgrade_snapshot["baseline_source"], "project-kit-identity")
+            changes = upgrade_snapshot["changes"]["kit_files"]
+            self.assertIn(".hek/kit/core/README.md", changes["modified"])
+            self.assertIn(".hek/kit/templates/README.md", changes["added"])
+            self.assertIn(".hek/kit/legacy/removed.md", changes["removed"])
+            self.assertFalse(upgrade_snapshot["changes"]["contracts"]["available"])
+
+            refreshed = json.loads((root / VERSION_SNAPSHOT_REL).read_text(encoding="utf-8"))
+            self.assertEqual(refreshed["core_version"], KIT_VERSION)
+            self.assertTrue(verify_snapshot_digest(refreshed))
+
+            guidance = handoff(
+                root,
+                str(plan["plan_id"]),
+                mode="upgrade",
+                previous_version="2.0.0",
+            )
+            self.assertEqual(guidance["version_snapshot"], upgrade_snapshot)
+            self.assertEqual(guidance["version_snapshot_file"], UPGRADE_SNAPSHOT_REL)
+            self.assertIn("kit files: +1 ~1 -1", guidance["prompt"])
+            self.assertIn("contracts: baseline unavailable", guidance["prompt"])
 
     def test_upgrade_not_required_when_current(self) -> None:
         with tempfile.TemporaryDirectory() as directory, isolated_env():
