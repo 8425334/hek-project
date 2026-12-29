@@ -15,10 +15,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QRectF, QSettings, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
+    QSizePolicy,
     QSplitter,
     QVBoxLayout,
     QWidget,
@@ -26,7 +28,7 @@ from PySide6.QtWidgets import (
 
 from ..i18n import tr
 from ..navigation import Navigator
-from ..theme import M3, icon_font, make_font
+from ..theme import M3, current_scale, icon_font, make_font
 from ..ui import metrics
 from ..ui.spinner import RingSpinner
 from ..ui.style import (
@@ -44,6 +46,118 @@ from ..components.session_workspace import SessionWorkspacePanel
 from .base_page import Page
 
 BROWSE_PROJECT_VALUE = "__browse__"
+
+KEY_WORKSPACE_PANEL_WIDTH = "window/workspace_panel_width"
+WORKSPACE_PANEL_DEFAULT_WIDTH = 348.0
+WORKSPACE_PANEL_MIN_WIDTH = 280
+WORKSPACE_PANEL_MAX_WIDTH = 640
+WORKSPACE_PANEL_CHAT_MIN_WIDTH = 360
+
+
+class _WorkspaceResizeHandle(QWidget):
+    """Left-edge drag handle that resizes the session workspace panel."""
+
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        *,
+        on_drag_start: Any = None,
+        on_drag_delta: Any = None,
+        on_drag_end: Any = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName("sessionWorkspaceResizeHandle")
+        self.setCursor(Qt.CursorShape.SizeHorCursor)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
+        metrics.fixed_width(self, 10)
+        self._on_drag_start = on_drag_start
+        self._on_drag_delta = on_drag_delta
+        self._on_drag_end = on_drag_end
+        self._hover = False
+        self._dragging = False
+        self._press_x = 0.0
+
+    @staticmethod
+    def _event_global_x(event: object) -> float:
+        getter = getattr(event, "globalPosition", None)
+        if callable(getter):
+            try:
+                return float(getter().x())
+            except Exception:  # noqa: BLE001 - best effort across bindings
+                pass
+        legacy = getattr(event, "globalPos", None)
+        if callable(legacy):
+            try:
+                return float(legacy().x())
+            except Exception:  # noqa: BLE001
+                pass
+        return 0.0
+
+    def enterEvent(self, event: object) -> None:  # noqa: N802 - Qt API
+        super().enterEvent(event)  # type: ignore[arg-type]
+        self._hover = True
+        self.update()
+
+    def leaveEvent(self, event: object) -> None:  # noqa: N802 - Qt API
+        super().leaveEvent(event)  # type: ignore[arg-type]
+        self._hover = False
+        self.update()
+
+    def mousePressEvent(self, event: object) -> None:  # noqa: N802 - Qt API
+        if getattr(event, "button", lambda: None)() == Qt.MouseButton.LeftButton:
+            self._dragging = True
+            self._press_x = self._event_global_x(event)
+            if callable(self._on_drag_start):
+                self._on_drag_start()
+            self.update()
+            event.accept()  # type: ignore[attr-defined]
+            return
+        super().mousePressEvent(event)  # type: ignore[arg-type]
+
+    def mouseMoveEvent(self, event: object) -> None:  # noqa: N802 - Qt API
+        if self._dragging:
+            delta = self._event_global_x(event) - self._press_x
+            if callable(self._on_drag_delta):
+                self._on_drag_delta(delta)
+            event.accept()  # type: ignore[attr-defined]
+            return
+        super().mouseMoveEvent(event)  # type: ignore[arg-type]
+
+    def mouseReleaseEvent(self, event: object) -> None:  # noqa: N802 - Qt API
+        if (
+            self._dragging
+            and getattr(event, "button", lambda: None)()
+            == Qt.MouseButton.LeftButton
+        ):
+            self._dragging = False
+            if callable(self._on_drag_end):
+                self._on_drag_end()
+            self.update()
+            event.accept()  # type: ignore[attr-defined]
+            return
+        super().mouseReleaseEvent(event)  # type: ignore[arg-type]
+
+    def paintEvent(self, _event: object) -> None:  # noqa: N802 - Qt API
+        if not (self._hover or self._dragging):
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        if self._dragging:
+            color = M3.get("primary", "#0061A4")
+        else:
+            color = M3.get("workspace_border_strong", M3.get("outline", "#C4C4C4"))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(color))
+        pill_width = metrics.px(4)
+        x = (self.width() - pill_width) / 2.0
+        radius = pill_width / 2.0
+        painter.drawRoundedRect(
+            QRectF(x, 0.0, float(pill_width), float(self.height())),
+            radius,
+            radius,
+        )
+        painter.end()
 
 
 class WorkspaceChatPage(Page):
@@ -65,10 +179,18 @@ class WorkspaceChatPage(Page):
     workspace_refresh_requested = Signal()
 
     def __init__(
-        self, navigator: Navigator, parent: QWidget | None = None
+        self,
+        navigator: Navigator,
+        parent: QWidget | None = None,
+        *,
+        settings: QSettings | None = None,
     ) -> None:
         super().__init__(navigator, parent)
         self.setObjectName("workspaceChatPage")
+        self._settings = settings
+        self._workspace_width_base = self._load_workspace_width_base()
+        self._workspace_panel_width = 0
+        self._workspace_drag_start_width = 0
 
         self._projects: list[dict[str, str]] = []
         self._conversations: list[dict[str, Any]] = []
@@ -222,10 +344,11 @@ class WorkspaceChatPage(Page):
         bar_layout.addWidget(self.config_bar, 0, Qt.AlignmentFlag.AlignVCenter)
         main_layout.addWidget(top_bar)
 
-        content_host = QWidget(main_host)
+        self.content_host = QWidget(main_host)
+        content_host = self.content_host
         content_layout = QHBoxLayout(content_host)
         metrics.margins(content_layout, 16, 12, 16, 12)
-        metrics.spacing(content_layout, 10)
+        content_layout.setSpacing(0)
         self.chat_dock = AgentDock(content_host)
         self.chat_dock.setObjectName("workspaceChatDock")
         self.chat_dock.configure_presentation(
@@ -268,8 +391,19 @@ class WorkspaceChatPage(Page):
         self.content_splitter.addWidget(self.markdown_panel)
         self.content_splitter.setStretchFactor(0, 1)
         self.content_splitter.setStretchFactor(1, 0)
+        self._workspace_handle = _WorkspaceResizeHandle(
+            content_host,
+            on_drag_start=self._on_workspace_drag_start,
+            on_drag_delta=self._on_workspace_drag_delta,
+            on_drag_end=self._on_workspace_drag_end,
+        )
         content_layout.addWidget(self.content_splitter, 1)
+        content_layout.addWidget(self._workspace_handle, 0)
         content_layout.addWidget(self.workspace_panel, 0)
+        self.workspace_panel.installEventFilter(self)
+        self.content_host.installEventFilter(self)
+        metrics.bind(self, self._sync_workspace_width)
+        self._sync_workspace_width()
 
         # ── composer tools: project selector, browse folder, agent selector
         self.project_combo = MaterialComboBox(self.chat_dock, size="small")
@@ -307,6 +441,101 @@ class WorkspaceChatPage(Page):
         apply_style(self)
         self._set_workspace_active(True)
         self.retranslate()
+
+    # ── workspace panel resizing ──────────────────────────────────────────
+    def _load_workspace_width_base(self) -> float:
+        default = WORKSPACE_PANEL_DEFAULT_WIDTH
+        if self._settings is None:
+            return default
+        raw = self._settings.value(KEY_WORKSPACE_PANEL_WIDTH)
+        if raw is None:
+            return default
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            return default
+        if value <= 0:
+            return default
+        return min(
+            max(value, float(WORKSPACE_PANEL_MIN_WIDTH)),
+            float(WORKSPACE_PANEL_MAX_WIDTH),
+        )
+
+    def _save_workspace_width_base(self) -> None:
+        if self._settings is None:
+            return
+        self._settings.setValue(
+            KEY_WORKSPACE_PANEL_WIDTH, round(float(self._workspace_width_base), 2)
+        )
+        self._settings.sync()
+
+    def _workspace_panel_bounds(self) -> tuple[int, int]:
+        low = metrics.px(WORKSPACE_PANEL_MIN_WIDTH)
+        high = metrics.px(WORKSPACE_PANEL_MAX_WIDTH)
+        host = getattr(self, "content_host", None)
+        if host is not None and host.width() > 0:
+            inner = host.width() - metrics.px(16) * 2
+            available = (
+                inner
+                - metrics.px(10)
+                - metrics.px(WORKSPACE_PANEL_CHAT_MIN_WIDTH)
+            )
+            high = max(low, min(high, available))
+        return low, max(low, high)
+
+    def _sync_workspace_width(self) -> None:
+        if not hasattr(self, "workspace_panel"):
+            return
+        if getattr(self, "_syncing_workspace_width", False):
+            return
+        self._syncing_workspace_width = True
+        try:
+            low, high = self._workspace_panel_bounds()
+            requested = int(round(metrics.px(self._workspace_width_base)))
+            actual = max(low, min(requested, high))
+            if actual != self._workspace_panel_width or (
+                self.workspace_panel.width() != actual
+            ):
+                self._workspace_panel_width = actual
+                self.workspace_panel.setFixedWidth(actual)
+            else:
+                self._workspace_panel_width = actual
+        finally:
+            self._syncing_workspace_width = False
+
+    def _on_workspace_drag_start(self) -> None:
+        self._workspace_drag_start_width = (
+            self.workspace_panel.width()
+            if self.workspace_panel.width() > 0
+            else self._workspace_panel_width
+        )
+
+    def _on_workspace_drag_delta(self, delta_x: float) -> None:
+        low, high = self._workspace_panel_bounds()
+        target = self._workspace_drag_start_width - float(delta_x)
+        actual = max(low, min(int(round(target)), high))
+        scale = max(current_scale(), 0.01)
+        self._workspace_width_base = float(actual) / scale
+        self._sync_workspace_width()
+
+    def _on_workspace_drag_end(self) -> None:
+        self._save_workspace_width_base()
+
+    def eventFilter(self, watched: object, event: object) -> bool:  # noqa: N802
+        event_type = getattr(event, "type", lambda: None)()
+        if watched is getattr(self, "workspace_panel", None):
+            if event_type == QEvent.Type.Show:
+                self._workspace_handle.show()
+            elif event_type == QEvent.Type.Hide:
+                self._workspace_handle.hide()
+        elif watched is getattr(self, "content_host", None):
+            if event_type == QEvent.Type.Resize:
+                self._sync_workspace_width()
+        return super().eventFilter(watched, event)  # type: ignore[arg-type]
+
+    def resizeEvent(self, event: object) -> None:  # noqa: N802 - Qt API
+        super().resizeEvent(event)  # type: ignore[arg-type]
+        self._sync_workspace_width()
 
     # ── public state ──────────────────────────────────────────────────────
     @property

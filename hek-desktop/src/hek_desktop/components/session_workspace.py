@@ -133,7 +133,6 @@ class SessionWorkspacePanel(QFrame):
         super().__init__(parent)
         self.setObjectName("sessionWorkspacePanel")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        metrics.fixed_width(self, 348)
         self._events: list[dict[str, Any]] = []
         self._context: dict[str, Any] = {}
         self._insight: dict[str, Any] = {"requirements": [], "gates": [], "errors": []}

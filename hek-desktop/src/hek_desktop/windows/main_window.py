@@ -277,7 +277,7 @@ class MainWindow(QMainWindow):
         scope_service = WorkspaceScopeService(
             self._service, self._workspace_binding_service
         )
-        workspace_chat = WorkspaceChatPage(self.navigator)
+        workspace_chat = WorkspaceChatPage(self.navigator, settings=self._settings)
         self.workspace_chat_page = workspace_chat
         self.navigator.register(PageKey.WORKSPACE_CHAT, workspace_chat)
 
