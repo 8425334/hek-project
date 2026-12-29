@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QDialog, QHBoxLayout, QVBoxLayout, QWidget
 
 from ...i18n import language_manager, tr
 from ...theme import M3
+from ...ui import metrics
 from ...ui.style import (
     apply_style,
     make_button,
@@ -26,12 +27,12 @@ class RequestDialog(QDialog):
         self._busy = False
         self._error: str | None = None
         self.setModal(True)
-        self.setMinimumWidth(520)
+        metrics.min_width(self, 520)
         apply_style(self)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(24, 24, 24, 20)
-        root.setSpacing(10)
+        metrics.margins(root, 24, 24, 24, 20)
+        metrics.spacing(root, 10)
 
         self.title_label = make_label("", "headline_small", parent=self)
         self.subtitle_label = make_label(
@@ -48,7 +49,7 @@ class RequestDialog(QDialog):
 
         actions = QHBoxLayout()
         actions.setContentsMargins(0, 0, 0, 0)
-        actions.setSpacing(8)
+        metrics.spacing(actions, 8)
         actions.addStretch(1)
         self.decline_button = make_button(
             "", "ghost", self.reject, parent=self, object_name="desktopRequestDecline"

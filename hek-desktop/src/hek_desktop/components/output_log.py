@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 
 from ..i18n import language_manager, tr
 from ..theme import M3, current_families, current_scale
+from ..ui import metrics
 from ..ui.style import make_icon_button, make_label
 
 
@@ -101,7 +102,7 @@ class OutputLogPanel(QWidget):
         self._expand_visible = bool(show_header)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(6)
+        metrics.spacing(layout, 6)
 
         self.title_label = make_label(title, "title_small", parent=self)
         self.subtitle_label = make_label(
@@ -118,10 +119,10 @@ class OutputLogPanel(QWidget):
             parent=self,
             object_name="outputExpand",
         )
-        self.expand_button.setFixedSize(32, 32)
+        metrics.fixed_size(self.expand_button, 32, 32)
         header_row = QHBoxLayout()
         header_row.setContentsMargins(0, 0, 0, 0)
-        header_row.setSpacing(8)
+        metrics.spacing(header_row, 8)
         header_row.addWidget(self.title_label, 1)
         header_row.addWidget(self.expand_button, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addLayout(header_row)

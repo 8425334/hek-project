@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtGui import QIcon
+from PySide6.QtGui import QGuiApplication, QIcon
 from PySide6.QtWidgets import (
     QButtonGroup,
     QDialog,
@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 
 from ...i18n import language_manager, tr
 from ...theme import M3, make_font
+from ...ui import metrics
 from ...ui.style import (
     apply_style,
     make_button,
@@ -80,11 +81,18 @@ class NewConversationDialog(QDialog):
         super().__init__(parent)
         self.setObjectName("newConversationDialog")
         self.setModal(True)
-        self.setMinimumWidth(520)
-        self.setMinimumHeight(520)
-        self.setMaximumWidth(640)
-        self.setMaximumHeight(720)
-        self.resize(560, 700)
+        screen = QGuiApplication.primaryScreen()
+        available = screen.availableGeometry() if screen is not None else None
+        max_w = metrics.px(640)
+        max_h = metrics.px(720)
+        if available is not None and available.isValid():
+            max_w = min(max_w, max(metrics.px(320), available.width() - metrics.px(48)))
+            max_h = min(max_h, max(metrics.px(320), available.height() - metrics.px(48)))
+        self.setMinimumWidth(min(metrics.px(520), max_w))
+        self.setMinimumHeight(min(metrics.px(520), max_h))
+        self.setMaximumWidth(max_w)
+        self.setMaximumHeight(max_h)
+        self.resize(min(metrics.px(560), max_w), min(metrics.px(700), max_h))
         apply_style(self)
 
         self._projects: list[dict[str, str]] = []
@@ -107,10 +115,10 @@ class NewConversationDialog(QDialog):
         # ── header ──────────────────────────────────────────────────────
         header = QFrame(self)
         header.setObjectName("newConversationHeader")
-        header.setFixedHeight(48)
+        metrics.fixed_height(header, 48)
         header_layout = QHBoxLayout(header)
-        header_layout.setContentsMargins(20, 0, 16, 0)
-        header_layout.setSpacing(8)
+        metrics.margins(header_layout, 20, 0, 16, 0)
+        metrics.spacing(header_layout, 8)
         self.title_label = make_label(
             "", "title_medium", parent=header, object_name="newConversationTitle"
         )
@@ -123,7 +131,7 @@ class NewConversationDialog(QDialog):
             object_name="newConversationCloseButton",
             icon_size=18,
         )
-        self.close_button.setFixedSize(26, 26)
+        metrics.fixed_size(self.close_button, 26, 26)
         header_layout.addWidget(self.close_button, 0)
         root.addWidget(header)
 
@@ -141,8 +149,8 @@ class NewConversationDialog(QDialog):
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
         )
         body = QVBoxLayout(content)
-        body.setContentsMargins(20, 16, 20, 14)
-        body.setSpacing(12)
+        metrics.margins(body, 20, 16, 20, 14)
+        metrics.spacing(body, 12)
         scroll.setWidget(content)
         root.addWidget(scroll, 1)
 
@@ -151,7 +159,7 @@ class NewConversationDialog(QDialog):
         body.addWidget(self.project_label)
         project_row = QHBoxLayout()
         project_row.setContentsMargins(0, 0, 0, 0)
-        project_row.setSpacing(8)
+        metrics.spacing(project_row, 8)
         self.project_combo = MaterialComboBox(content, size="medium")
         self.project_combo.setObjectName("newConversationProjectCombo")
         self.project_combo.currentIndexChanged.connect(self._on_project_index_changed)
@@ -164,26 +172,27 @@ class NewConversationDialog(QDialog):
             object_name="newConversationBrowseButton",
         )
         self.browse_button.setFont(make_font("label_medium"))
-        self.browse_button.setFixedHeight(36)
+        metrics.fixed_height(self.browse_button, 36)
         self.browse_button.setIcon(
             material_icon("folder_open", M3["workspace_muted"], 16)
         )
-        self.browse_button.setIconSize(QSize(16, 16))
+        icon_side = metrics.px(16)
+        self.browse_button.setIconSize(QSize(icon_side, icon_side))
         project_row.addWidget(self.browse_button, 0)
         body.addLayout(project_row)
 
         hint_row = QHBoxLayout()
         hint_row.setContentsMargins(0, 0, 0, 0)
-        hint_row.setSpacing(6)
+        metrics.spacing(hint_row, 6)
         self.project_dot = QFrame(content)
         self.project_dot.setObjectName("newConversationStatusDot")
-        self.project_dot.setFixedSize(6, 6)
+        metrics.fixed_size(self.project_dot, 6, 6)
         self.project_dot.setProperty("statusTone", "ready")
         hint_row.addWidget(self.project_dot, 0)
         self.project_hint = make_label(
             "", "body_small", parent=content, object_name="newConversationProjectHint", wrap=True
         )
-        hint_row.setSpacing(7)
+        metrics.spacing(hint_row, 7)
         self._make_shrinkable(self.project_hint)
         hint_row.addWidget(self.project_hint, 1)
         body.addLayout(hint_row)
@@ -227,7 +236,7 @@ class NewConversationDialog(QDialog):
         body.addWidget(self.prompt_label)
         self.prompt_edit = QPlainTextEdit(content)
         self.prompt_edit.setObjectName("newConversationPromptEdit")
-        self.prompt_edit.setFixedHeight(64)
+        metrics.fixed_height(self.prompt_edit, 64)
         self.prompt_edit.textChanged.connect(self._sync_state)
         body.addWidget(self.prompt_edit)
         body.addStretch(1)
@@ -236,8 +245,8 @@ class NewConversationDialog(QDialog):
         footer = QFrame(self)
         footer.setObjectName("newConversationFooter")
         footer_layout = QHBoxLayout(footer)
-        footer_layout.setContentsMargins(20, 11, 20, 11)
-        footer_layout.setSpacing(8)
+        metrics.margins(footer_layout, 20, 11, 20, 11)
+        metrics.spacing(footer_layout, 8)
         self.footer_hint = make_label(
             "", "body_small", parent=footer, object_name="newConversationFooterHint", wrap=True
         )
@@ -247,14 +256,14 @@ class NewConversationDialog(QDialog):
             "", "ghost", self.reject, parent=footer, object_name="newConversationCancelButton"
         )
         self.cancel_button.setFont(make_font("label_medium"))
-        self.cancel_button.setFixedHeight(32)
+        metrics.fixed_height(self.cancel_button, 32)
         footer_layout.addWidget(self.cancel_button, 0)
         self.create_button = make_button(
             "", "primary", self._try_create, parent=footer, object_name="newConversationCreateButton"
         )
         self.create_button.setFont(make_font("label_medium"))
-        self.create_button.setFixedHeight(32)
-        self.create_button.setMinimumWidth(104)
+        metrics.fixed_height(self.create_button, 32)
+        metrics.min_width(self.create_button, 104)
         footer_layout.addWidget(self.create_button, 0)
         root.addWidget(footer)
 
@@ -351,10 +360,10 @@ class NewConversationDialog(QDialog):
         for item in self._agents:
             agent_id = str(item.get("id") or "")
             row = _OptionRow(self.agent_list)
-            row.setMinimumHeight(36)
+            metrics.min_height(row, 36)
             row_layout = QHBoxLayout(row)
-            row_layout.setContentsMargins(10, 7, 10, 7)
-            row_layout.setSpacing(9)
+            metrics.margins(row_layout, 10, 7, 10, 7)
+            metrics.spacing(row_layout, 9)
             radio = QRadioButton("", row)
             radio.setObjectName("newConversationRadio")
             radio.setFocusPolicy(Qt.FocusPolicy.TabFocus)
@@ -498,10 +507,10 @@ class NewConversationDialog(QDialog):
     def _build_permission_rows(self) -> None:
         for mode, _label_key, _desc_key in _PERMISSION_MODES:
             row = _OptionRow(self.permission_list)
-            row.setMinimumHeight(36)
+            metrics.min_height(row, 36)
             row_layout = QHBoxLayout(row)
-            row_layout.setContentsMargins(10, 7, 10, 7)
-            row_layout.setSpacing(9)
+            metrics.margins(row_layout, 10, 7, 10, 7)
+            metrics.spacing(row_layout, 9)
             radio = QRadioButton("", row)
             radio.setObjectName("newConversationRadio")
             radio.setFocusPolicy(Qt.FocusPolicy.TabFocus)

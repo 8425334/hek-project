@@ -13,6 +13,7 @@ from ...services.core_i18n import (
     localize_warning,
 )
 from ...theme import M3
+from ...ui import metrics
 from ...ui.spinner import RingSpinner
 from ...ui.style import make_label, make_notice
 
@@ -39,12 +40,12 @@ class ReviewStep(QWidget):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(8)
+        metrics.spacing(layout, 8)
 
         self._loading_host = QWidget(self)
         loading_row = QHBoxLayout(self._loading_host)
-        loading_row.setContentsMargins(0, 12, 0, 0)
-        loading_row.setSpacing(8)
+        metrics.margins(loading_row, 0, 12, 0, 0)
+        metrics.spacing(loading_row, 8)
         self.spinner = RingSpinner(18, 2.5, self._loading_host)
         self.loading_label = make_label(
             tr("onboarding.planning"),
@@ -60,13 +61,13 @@ class ReviewStep(QWidget):
         self._content = QWidget(self)
         content_layout = QVBoxLayout(self._content)
         content_layout.setContentsMargins(0, 0, 0, 0)
-        content_layout.setSpacing(6)
+        metrics.spacing(content_layout, 6)
 
         self.actions_title = make_label("", "title_small", parent=self._content)
         content_layout.addWidget(self.actions_title)
         self.actions_list = QListWidget(self._content)
         self.actions_list.setObjectName("onboardingActionList")
-        self.actions_list.setFixedHeight(170)
+        metrics.fixed_height(self.actions_list, 170)
         self.actions_list.setSelectionMode(QListWidget.SelectionMode.NoSelection)
         content_layout.addWidget(self.actions_list)
 
@@ -152,7 +153,9 @@ class ReviewStep(QWidget):
                 item.setToolTip(reason)
             self.actions_list.addItem(item)
         rows = max(1, self.actions_list.count())
-        self.actions_list.setFixedHeight(min(170, max(44, rows * 26 + 10)))
+        self.actions_list.setFixedHeight(
+            min(metrics.px(170), max(metrics.px(44), rows * metrics.px(26) + metrics.px(10)))
+        )
 
         warnings = _localized(result.get("warnings"), localize_warning) or _localized(
             plan.get("warnings") if isinstance(plan, dict) else None, localize_warning

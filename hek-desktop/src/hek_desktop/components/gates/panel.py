@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 from ...i18n import language_manager, tr
+from ...ui import metrics
 from ...ui.style import make_button, make_icon_button, make_label, make_progress, repolish
 from ...theme import M3, make_font
 from ...ui.widgets import ElidedLabel, MaterialComboBox, MaterialSearchField
@@ -88,8 +89,8 @@ class GateRowWidget(QFrame):
         primary_role = "label_medium" if combo_size == "small" else "label_large"
         secondary_role = "body_small" if combo_size == "small" else "body_medium"
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(6, 3, 6, 3)
-        layout.setSpacing(6)
+        metrics.margins(layout, 6, 3, 6, 3)
+        metrics.spacing(layout, 6)
 
         self.enabled_check = QCheckBox(self)
         self.enabled_check.setChecked(bool(values.get("enabled", True)))
@@ -111,7 +112,7 @@ class GateRowWidget(QFrame):
         self.source_tag.setFont(make_font(secondary_role))
         self.source_tag.setObjectName("gateSource")
         self.source_tag.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.source_tag.setFixedWidth(56)
+        metrics.fixed_width(self.source_tag, 56)
         layout.addWidget(self.source_tag, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.explain_button = make_button(
@@ -121,7 +122,7 @@ class GateRowWidget(QFrame):
             parent=self,
             object_name="gateHelpButton",
         )
-        self.explain_button.setFixedSize(22, 22)
+        metrics.fixed_size(self.explain_button, 22, 22)
         self.explain_button.setFont(make_font("label_medium"))
         self.explain_button.setToolTip(tr("gates.action.describe"))
         self.explain_button.setAccessibleName(tr("gates.action.describe"))
@@ -131,7 +132,7 @@ class GateRowWidget(QFrame):
         for tier in TIERS:
             self.tier_combo.addItem(tier, tier)
         self.tier_combo.setCurrentIndex(max(self.tier_combo.findData(str(values.get("tier") or "normal")), 0))
-        self.tier_combo.setFixedWidth(109 if combo_size == "small" else 118)
+        metrics.fixed_width(self.tier_combo, 109 if combo_size == "small" else 118)
         self.tier_combo.setEnabled(bool(gate.get("configurable", True)))
         self.tier_combo.currentIndexChanged.connect(self._changed)
         layout.addWidget(self.tier_combo, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -151,7 +152,7 @@ class GateRowWidget(QFrame):
             object_name="gateParamsButton",
             icon_size=17,
         )
-        self.params_button.setFixedSize(28, 28)
+        metrics.fixed_size(self.params_button, 28, 28)
         self.params_button.setProperty("gateRowIcon", True)
         self.params_button.setEnabled(bool(gate.get("parameters")) and bool(gate.get("configurable", True)))
         layout.addWidget(self.params_button, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -248,14 +249,14 @@ class GatesConfigPanel(QWidget):
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(10)
+        metrics.spacing(root, 10)
         self.summary_label = make_label("", "body_small", parent=self, wrap=True)
         root.addWidget(self.summary_label)
         top = QVBoxLayout()
         top.setContentsMargins(0, 0, 0, 0)
-        top.setSpacing(6)
+        metrics.spacing(top, 6)
         top_row = QHBoxLayout()
-        top_row.setSpacing(8)
+        metrics.spacing(top_row, 8)
         self.preset_label = make_label(tr("gates.field.preset"), "body_medium", parent=self)
         top_row.addWidget(self.preset_label)
         self.preset_combo = MaterialComboBox(self, size=self._combo_size)
@@ -269,13 +270,15 @@ class GatesConfigPanel(QWidget):
         top_row.addStretch(1)
         top.addLayout(top_row)
         filter_row = QHBoxLayout()
-        filter_row.setSpacing(8)
+        metrics.spacing(filter_row, 8)
         self.search_field = MaterialSearchField(
             self,
             size=self._combo_size,
             placeholder=tr("gates.filter.search_placeholder"),
         )
-        self.search_field.setFixedWidth(200 if self._combo_size == "small" else 240)
+        metrics.fixed_width(
+            self.search_field, 200 if self._combo_size == "small" else 240
+        )
         self.search_field.textChanged.connect(self._apply_filter)
         filter_row.addWidget(self.search_field)
         self.group_combo = MaterialComboBox(self, size=self._combo_size)
@@ -294,8 +297,8 @@ class GatesConfigPanel(QWidget):
         self._rows_host = QWidget(self.scroll)
         self._rows_host.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self._rows_layout = QVBoxLayout(self._rows_host)
-        self._rows_layout.setContentsMargins(0, 0, 4, 0)
-        self._rows_layout.setSpacing(4)
+        metrics.margins(self._rows_layout, 0, 0, 4, 0)
+        metrics.spacing(self._rows_layout, 4)
         self._rows_layout.addStretch(1)
         self.scroll.setWidget(self._rows_host)
         root.addWidget(self.scroll, 1)
@@ -303,7 +306,7 @@ class GatesConfigPanel(QWidget):
         self.custom_section = QWidget(self)
         custom_layout = QVBoxLayout(self.custom_section)
         custom_layout.setContentsMargins(0, 0, 0, 0)
-        custom_layout.setSpacing(6)
+        metrics.spacing(custom_layout, 6)
         custom_header = QHBoxLayout()
         self.custom_title = make_label(tr("gates.custom.section"), "title_small", parent=self.custom_section)
         custom_header.addWidget(self.custom_title, 1)
@@ -315,7 +318,7 @@ class GatesConfigPanel(QWidget):
         custom_header.addWidget(self.custom_delete_button)
         custom_layout.addLayout(custom_header)
         self.custom_list = QListWidget(self.custom_section)
-        self.custom_list.setFixedHeight(120)
+        metrics.fixed_height(self.custom_list, 120)
         custom_layout.addWidget(self.custom_list)
         self.custom_section.setVisible(self.project_mode)
         root.addWidget(self.custom_section)
@@ -506,8 +509,8 @@ class GatesConfigPanel(QWidget):
     def _add_section_header(self, group: str, stack: str, count: int = 0) -> None:
         header = QWidget(self._rows_host)
         row_layout = QHBoxLayout(header)
-        row_layout.setContentsMargins(4, 8 if not stack else 4, 4, 2)
-        row_layout.setSpacing(6)
+        metrics.margins(row_layout, 4, 8 if not stack else 4, 4, 2)
+        metrics.spacing(row_layout, 6)
         if stack:
             key = f"gates.stack.{stack}"
             label = make_label(

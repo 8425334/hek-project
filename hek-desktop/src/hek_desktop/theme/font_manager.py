@@ -11,9 +11,10 @@ Auto mode inspects the primary screen's logical resolution, DPI and device
 pixel ratio.  Compact, non-HiDPI displays favour system-hinted CJK faces for
 crisp small glyphs; standard and high-resolution displays use the bundled
 MiSans; high-resolution / HiDPI and ultra-wide 4K screens additionally scale
-typography up so the UI stays legible.  Changing either preference updates the
-application font, all existing widgets, QSS font sizes and Markdown documents
-in place.
+the whole UI (typography, icon glyphs, QSS pixel metrics, layout metrics and
+Markdown views) together so text never outgrows its containers.  Changing
+either preference updates the application font, all existing widgets, QSS
+metrics, layout metrics and Markdown documents in place.
 """
 
 from __future__ import annotations
@@ -362,6 +363,12 @@ class FontManager(QObject):
                 continue
             families = {str(name).casefold() for name in font.families()}
             if ICON_FAMILY.casefold() in families:
+                # Keep icon glyphs proportional to the scaled typography.
+                scaled_size = max(1, int(round(font.pixelSize() * size_ratio)))
+                if scaled_size != font.pixelSize():
+                    icon_font = QFont(font)
+                    icon_font.setPixelSize(scaled_size)
+                    widget.setFont(icon_font)
                 continue
             if families & _MONO_FAMILIES or font.styleHint() == QFont.StyleHint.Monospace:
                 # Preserve monospace families but keep their size in sync.
@@ -389,6 +396,12 @@ class FontManager(QObject):
 
             refresh_app_style()
         except Exception:  # noqa: BLE001 - style module may be importing
+            pass
+        try:
+            from ..ui.metrics import refresh_metrics
+
+            refresh_metrics()
+        except Exception:  # noqa: BLE001 - metrics module may be importing
             pass
 
 

@@ -40,8 +40,10 @@ from ..theme import (
     current_families,
     current_scale,
     current_theme,
+    font_manager,
     icon_font,
 )
+from ..ui import metrics
 from ..ui.style import (
     make_icon_button,
     make_label,
@@ -119,6 +121,7 @@ class MarkdownView(QWidget):
             view.setObjectName("markdownWebView")
             page = _MarkdownPage(view)
             view.setPage(page)
+            view.setZoomFactor(current_scale())
             settings = view.settings()
             settings.setAttribute(
                 QWebEngineSettings.WebAttribute.JavascriptEnabled, True
@@ -212,6 +215,10 @@ class MarkdownView(QWidget):
     def _render(self) -> None:
         if self._web is not None:
             theme = current_theme()
+            # The WebEngine view zooms the whole document (typography and
+            # spacing together) by the global UI scale; keep the CSS at its
+            # 100% design size so nothing is scaled twice.
+            self._web.setZoomFactor(current_scale())
             result = render_rich_markdown(
                 self._markdown_text,
                 title=self._markdown_title or self._doc_path or tr("workspace.docs.title"),
@@ -219,7 +226,7 @@ class MarkdownView(QWidget):
                 theme=theme,
                 palette=M3,
                 families=list(current_families()),
-                scale=current_scale(),
+                scale=1.0,
                 labels=self._labels(),
                 meta_labels=self._meta_labels(),
             )
@@ -329,8 +336,8 @@ class MarkdownReaderPanel(QFrame):
         super().__init__(parent)
         self.setObjectName("markdownReaderPanel")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setMinimumWidth(430)
-        self.resize(640, 600)
+        metrics.min_width(self, 430)
+        self.resize(metrics.px(640), metrics.px(600))
         self._files: list[dict[str, Any]] = []
         self._current_path = ""
         self._suppress_file_signal = False
@@ -339,16 +346,16 @@ class MarkdownReaderPanel(QFrame):
         self._files_open = False
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(10, 10, 10, 10)
-        layout.setSpacing(8)
+        metrics.margins(layout, 10, 10, 10, 10)
+        metrics.spacing(layout, 8)
 
         header = QHBoxLayout()
         header.setContentsMargins(0, 0, 0, 0)
-        header.setSpacing(4)
+        metrics.spacing(header, 4)
         self.icon_label = QLabel("description", self)
         self.icon_label.setObjectName("markdownReaderIcon")
         self.icon_label.setFont(icon_font(16))
-        self.icon_label.setFixedSize(20, 20)
+        metrics.fixed_size(self.icon_label, 20, 20)
         self.icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         set_label_color(self.icon_label, M3["primary"])
         header.addWidget(self.icon_label, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -375,7 +382,7 @@ class MarkdownReaderPanel(QFrame):
             object_name="markdownFilesButton",
             icon_size=16,
         )
-        self.files_button.setFixedSize(26, 26)
+        metrics.fixed_size(self.files_button, 26, 26)
         header.addWidget(self.files_button, 0, Qt.AlignmentFlag.AlignVCenter)
         self.refresh_button = make_icon_button(
             "refresh",
@@ -385,7 +392,7 @@ class MarkdownReaderPanel(QFrame):
             object_name="markdownRefreshButton",
             icon_size=16,
         )
-        self.refresh_button.setFixedSize(26, 26)
+        metrics.fixed_size(self.refresh_button, 26, 26)
         header.addWidget(self.refresh_button, 0, Qt.AlignmentFlag.AlignVCenter)
         self.close_button = make_icon_button(
             "close",
@@ -395,17 +402,17 @@ class MarkdownReaderPanel(QFrame):
             object_name="markdownCloseButton",
             icon_size=16,
         )
-        self.close_button.setFixedSize(26, 26)
+        metrics.fixed_size(self.close_button, 26, 26)
         header.addWidget(self.close_button, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addLayout(header)
 
         body = QHBoxLayout()
         body.setContentsMargins(0, 0, 0, 0)
-        body.setSpacing(8)
+        metrics.spacing(body, 8)
         self.file_list = QListWidget(self)
         self.file_list.setObjectName("markdownFileList")
         self.file_list.setFrameShape(QFrame.Shape.NoFrame)
-        self.file_list.setFixedWidth(172)
+        metrics.fixed_width(self.file_list, 172)
         self.file_list.setHorizontalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         )
@@ -426,7 +433,8 @@ class MarkdownReaderPanel(QFrame):
             wrap=True,
             align=Qt.AlignmentFlag.AlignCenter,
         )
-        self.state_label.setContentsMargins(12, 12, 12, 12)
+        pad = metrics.px(12)
+        self.state_label.setContentsMargins(pad, pad, pad, pad)
         self.view = MarkdownView(self.stack)
         self.view.link_clicked.connect(self.link_requested.emit)
         self.stack.addWidget(self.state_label)
@@ -436,6 +444,8 @@ class MarkdownReaderPanel(QFrame):
         layout.addLayout(body, 1)
 
         language_manager.language_changed.connect(self.retranslate)
+        font_manager.font_changed.connect(self.refresh_style)
+        font_manager.font_scale_changed.connect(self.refresh_style)
         self.retranslate()
 
     # ── public API ────────────────────────────────────────────────────────
@@ -475,7 +485,7 @@ class MarkdownReaderPanel(QFrame):
                 row = QListWidgetItem(item["path"])
                 row.setData(Qt.ItemDataRole.UserRole, item["path"])
                 row.setToolTip(item["path"])
-                row.setSizeHint(QSize(0, 30))
+                row.setSizeHint(QSize(0, metrics.px(30)))
                 self.file_list.addItem(row)
                 if item["path"] == self._current_path:
                     selected_row = index

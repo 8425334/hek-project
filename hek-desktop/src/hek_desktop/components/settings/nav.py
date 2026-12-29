@@ -6,6 +6,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QListWidget, QListWidgetItem, QVBoxLayout, QWidget
 
 from ...i18n import tr
+from ...ui import metrics
 from ...ui.style import make_icon_button, make_label
 
 SECTION_KEYS = ("settings.section_global", "settings.section_workspace", "settings.section_gates")
@@ -18,14 +19,14 @@ class SettingsNav(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("settingsNavPanel")
-        self.setFixedWidth(176)
+        metrics.fixed_width(self, 176)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 10, 12, 12)
-        layout.setSpacing(8)
+        metrics.margins(layout, 12, 10, 12, 12)
+        metrics.spacing(layout, 8)
 
         title_row = QHBoxLayout()
         title_row.setContentsMargins(0, 0, 0, 0)
-        title_row.setSpacing(4)
+        metrics.spacing(title_row, 4)
         self.back_button = make_icon_button(
             "arrow_back",
             tr("settings.back"),
@@ -34,7 +35,7 @@ class SettingsNav(QWidget):
             object_name="settingsBackButton",
             icon_size=18,
         )
-        self.back_button.setFixedSize(28, 28)
+        metrics.fixed_size(self.back_button, 28, 28)
         title_row.addWidget(self.back_button, 0, Qt.AlignmentFlag.AlignVCenter)
         self.title_label = make_label(tr("settings.title"), "title_medium", parent=self)
         self.title_label.setObjectName("settingsNavTitle")

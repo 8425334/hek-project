@@ -7,6 +7,7 @@ from typing import Any
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QVBoxLayout, QWidget
 
 from ...i18n import tr
+from ...ui import metrics
 from ...ui.style import apply_style, make_button, make_label
 from .catalog_text import gate_text
 
@@ -17,14 +18,14 @@ class GateInfoDialog(QDialog):
         self.gate = dict(gate)
         self.setObjectName("gateInfoDialog")
         self.setModal(True)
-        self.setMinimumWidth(520)
+        metrics.min_width(self, 520)
         apply_style(self)
         text = gate_text(gate)
         gate_id = str(gate.get("id") or "")
         self.setWindowTitle(tr("gates.info.title"))
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 20, 24, 18)
-        layout.setSpacing(10)
+        metrics.margins(layout, 24, 20, 24, 18)
+        metrics.spacing(layout, 10)
         self.title_label = make_label(text["title"], "headline_small", parent=self, wrap=True)
         self.id_label = make_label(gate_id, "body_small", parent=self)
         layout.addWidget(self.title_label)

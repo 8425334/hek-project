@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 
 from ..i18n import tr
 from ..theme import M3, make_font
+from . import metrics
 from .style import material_icon
 
 
@@ -77,13 +78,20 @@ class _ComboItemDelegate(QStyledItemDelegate):
 
     def __init__(self, parent: object | None = None, *, row_height: int = 36) -> None:
         super().__init__(parent)
-        self._row_height = int(row_height)
+        self._base_row_height = int(row_height)
+        self._row_height = metrics.px(row_height)
+
+    def apply_scale(self) -> None:
+        self._row_height = metrics.px(self._base_row_height)
 
     def paint(
         self, painter: QPainter, option: QStyleOptionViewItem, index: QModelIndex
     ) -> None:
         painter.save()
-        rect = option.rect.adjusted(6, 2, -6, -2)
+        radius = metrics.px(6)
+        rect = option.rect.adjusted(
+            metrics.px(6), metrics.px(2), -metrics.px(6), -metrics.px(2)
+        )
         view = self.parent()
         is_current = isinstance(view, QListView) and view.currentIndex().row() == index.row()
         highlighted = is_current or bool(
@@ -92,12 +100,12 @@ class _ComboItemDelegate(QStyledItemDelegate):
         if highlighted:
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor(M3["primary_container"]))
-            painter.drawRoundedRect(rect, 6, 6)
+            painter.drawRoundedRect(rect, radius, radius)
         text_color = M3["on_primary_container"] if highlighted else M3["on_surface"]
         painter.setPen(QColor(text_color))
         painter.setFont(option.font)
         painter.drawText(
-            rect.adjusted(10, 0, -10, 0),
+            rect.adjusted(metrics.px(10), 0, -metrics.px(10), 0),
             int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft),
             str(index.data()),
         )
@@ -136,24 +144,27 @@ def compute_popup_geometry(
     上方展开。高度取列表理想高度与可用空间中的较小值，宽度不小于触发控件
     并夹在屏幕可用区域内，避免弹层越界。
     """
-    margin = POPUP_SCREEN_MARGIN
+    margin = metrics.px(POPUP_SCREEN_MARGIN)
+    gap = metrics.px(gap)
+    min_width = metrics.px(120)
+    min_height = metrics.px(40)
     width = max(
         anchor.width(),
-        min(popup_size.width(), max(120, available.width() - margin * 2)),
+        min(popup_size.width(), max(min_width, available.width() - margin * 2)),
     )
-    width = min(width, max(120, available.width() - margin * 2))
-    max_height = max(80, available.height() - margin * 2)
-    desired_height = max(40, min(popup_size.height(), max_height))
+    width = min(width, max(min_width, available.width() - margin * 2))
+    max_height = max(metrics.px(80), available.height() - margin * 2)
+    desired_height = max(min_height, min(popup_size.height(), max_height))
 
     space_below = available.bottom() - anchor.bottom() - gap
     space_above = anchor.top() - available.top() - gap
     if space_below >= desired_height or space_below >= space_above:
         direction = "down"
-        height = max(40, min(desired_height, max(space_below, 40)))
-        y = anchor.bottom() + 1 + gap
+        height = max(min_height, min(desired_height, max(space_below, min_height)))
+        y = anchor.bottom() + metrics.px(1) + gap
     else:
         direction = "up"
-        height = max(40, min(desired_height, max(space_above, 40)))
+        height = max(min_height, min(desired_height, max(space_above, min_height)))
         y = anchor.top() - gap - height
 
     y = max(available.top() + margin, min(y, available.bottom() - margin - height + 1))
@@ -206,6 +217,7 @@ class MaterialComboBox(QComboBox):
         container.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         container.installEventFilter(self)
         self._popup_container = container
+        metrics.bind(self, self._delegate.apply_scale)
         self.set_size(size, font_role=font_role)
 
     @property
@@ -221,7 +233,8 @@ class MaterialComboBox(QComboBox):
         spec = COMBO_SIZES[normalized]
         self.setProperty("comboSize", normalized)
         view = self.view()
-        self._delegate._row_height = int(spec["row_height"])
+        self._delegate._base_row_height = int(spec["row_height"])
+        self._delegate.apply_scale()
         from ..ui.style import repolish
 
         repolish(self)
@@ -260,11 +273,16 @@ class MaterialComboBox(QComboBox):
         row_count = model.rowCount() if model is not None else 0
         # 容器会为上下滚动按钮预留空间，并叠加列表自身的内边距与边框，
         # 行高之和要加上这部分高度才不会出现多余的滚动箭头。
-        content_height = 34
+        content_height = metrics.px(34)
         for index in range(row_count):
             content_height += max(1, view.sizeHintForRow(index))
-        content_width = view.sizeHintForColumn(0) + 24 if row_count else self.width()
-        return QSize(max(content_width, 120), max(content_height, 40))
+        content_width = (
+            view.sizeHintForColumn(0) + metrics.px(24) if row_count else self.width()
+        )
+        return QSize(
+            max(content_width, metrics.px(120)),
+            max(content_height, metrics.px(40)),
+        )
 
     def _resolve_screen(self, anchor_rect: QRect) -> object:
         """优先取下拉框所在屏幕，取不到时回退到主屏。"""
@@ -285,10 +303,13 @@ class MaterialComboBox(QComboBox):
             popup_hint.height(),
         )
         geometry, direction = compute_popup_geometry(
-            anchor, popup_size, screen.availableGeometry()
+            anchor,
+            popup_size,
+            screen.availableGeometry(),
         )
         self._popup_direction = direction
-        offset = POPUP_SLIDE_PX if direction == "down" else -POPUP_SLIDE_PX
+        slide_px = metrics.px(POPUP_SLIDE_PX)
+        offset = slide_px if direction == "down" else -slide_px
         start_rect = geometry.translated(0, -offset)
         container.setGeometry(start_rect)
 

@@ -6,6 +6,7 @@ from PySide6.QtWidgets import QHBoxLayout, QLineEdit, QVBoxLayout, QWidget
 
 from ...i18n import tr
 from ...theme import M3
+from ...ui import metrics
 from ...ui.style import add_clear_action, make_label
 from ...ui.widgets import MaterialComboBox
 
@@ -29,7 +30,7 @@ class ConfigureStep(QWidget):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(12)
+        metrics.spacing(layout, 12)
 
         # Row 1: agent + tier
         self._agent_caption = make_label(
@@ -61,17 +62,17 @@ class ConfigureStep(QWidget):
 
         agent_column = QVBoxLayout()
         agent_column.setContentsMargins(0, 0, 0, 0)
-        agent_column.setSpacing(4)
+        metrics.spacing(agent_column, 4)
         agent_column.addWidget(self._agent_caption)
         agent_column.addWidget(self.agent_combo)
         tier_column = QVBoxLayout()
         tier_column.setContentsMargins(0, 0, 0, 0)
-        tier_column.setSpacing(4)
+        metrics.spacing(tier_column, 4)
         tier_column.addWidget(self._tier_caption)
         tier_column.addWidget(self.tier_combo)
         row1 = QHBoxLayout()
         row1.setContentsMargins(0, 0, 0, 0)
-        row1.setSpacing(12)
+        metrics.spacing(row1, 12)
         row1.addLayout(agent_column, 1)
         row1.addLayout(tier_column, 1)
         layout.addLayout(row1)
@@ -115,17 +116,17 @@ class ConfigureStep(QWidget):
 
         unit_column = QVBoxLayout()
         unit_column.setContentsMargins(0, 0, 0, 0)
-        unit_column.setSpacing(4)
+        metrics.spacing(unit_column, 4)
         unit_column.addWidget(self._unit_caption)
         unit_column.addWidget(self.unit_field)
         workspace_column = QVBoxLayout()
         workspace_column.setContentsMargins(0, 0, 0, 0)
-        workspace_column.setSpacing(4)
+        metrics.spacing(workspace_column, 4)
         workspace_column.addWidget(self._workspace_caption)
         workspace_column.addWidget(self.workspace_field)
         row2 = QHBoxLayout()
         row2.setContentsMargins(0, 0, 0, 0)
-        row2.setSpacing(12)
+        metrics.spacing(row2, 12)
         row2.addLayout(unit_column, 1)
         row2.addLayout(workspace_column, 1)
         layout.addLayout(row2)

@@ -7,6 +7,7 @@ from PySide6.QtWidgets import QCheckBox, QDialog, QFrame, QHBoxLayout, QVBoxLayo
 
 from ..i18n import language_manager, tr
 from ..theme import M3
+from ..ui import metrics
 from ..ui.style import apply_style, make_button, make_label, set_label_color
 
 
@@ -39,12 +40,12 @@ class ConfirmDialog(QDialog):
         self._server_error: str | None = None
 
         self.setModal(True)
-        self.setMinimumWidth(420)
+        metrics.min_width(self, 420)
         apply_style(self)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(20, 18, 20, 16)
-        root.setSpacing(10)
+        metrics.margins(root, 20, 18, 20, 16)
+        metrics.spacing(root, 10)
 
         self._heading_label = make_label("", "title_medium", parent=self)
         root.addWidget(self._heading_label)
@@ -63,7 +64,7 @@ class ConfirmDialog(QDialog):
         root.addWidget(divider)
         actions = QHBoxLayout()
         actions.setContentsMargins(0, 0, 0, 0)
-        actions.setSpacing(8)
+        metrics.spacing(actions, 8)
         actions.addStretch(1)
         self.cancel_button = make_button(
             "", "ghost", self.reject, parent=self, object_name=f"{title_key}Cancel"

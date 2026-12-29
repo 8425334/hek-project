@@ -7,6 +7,7 @@ from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
 from ..theme import M3, theme_manager
+from . import metrics
 
 
 class RingSpinner(QWidget):
@@ -22,19 +23,27 @@ class RingSpinner(QWidget):
         track_color: str | None = None,
     ) -> None:
         super().__init__(parent)
-        self._line_width = line_width
+        self._base_line_width = float(line_width)
+        self._line_width = float(line_width)
         self._use_theme_color = color is None
         self._use_theme_track = track_color is None
         self._color = color or M3["primary"]
         self._track_color = track_color or M3["surface_variant"]
         theme_manager.theme_changed.connect(self._on_theme_changed)
         self._angle = 0
-        self.setFixedSize(diameter, diameter)
+        metrics.fixed_size(self, diameter, diameter)
+        self._sync_scale()
+        metrics.bind(self, self._sync_scale)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self._timer = QTimer(self)
         self._timer.setInterval(16)
         self._timer.timeout.connect(self._advance)
         self.hide()
+
+    def _sync_scale(self) -> None:
+        factor = metrics.px(100) / 100.0
+        self._line_width = max(1.0, self._base_line_width * factor)
+        self.update()
 
     @property
     def spinning(self) -> bool:

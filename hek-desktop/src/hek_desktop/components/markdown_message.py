@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import QFrame, QSizePolicy, QTextBrowser, QTextEdit, QWidget
+from shiboken6 import isValid
+
+from ..ui import metrics
 
 
 class MarkdownMessageView(QTextBrowser):
@@ -33,11 +36,17 @@ class MarkdownMessageView(QTextBrowser):
         self.setStyleSheet("QTextBrowser { background: transparent; border: none; }")
         self._sync_pending = False
         self._syncing = False
+        # Parented single-shot timer: destroyed together with this widget so a
+        # pending sync never fires after the C++ object is gone.
+        self._sync_timer = QTimer(self)
+        self._sync_timer.setSingleShot(True)
+        self._sync_timer.setInterval(0)
+        self._sync_timer.timeout.connect(self._sync_height)
         self.document().setDocumentMargin(0)
         self.document().documentLayout().documentSizeChanged.connect(
             self._schedule_sync
         )
-        QTimer.singleShot(0, self._sync_height)
+        self._schedule_sync()
 
     def set_markdown_html(self, html: str) -> None:
         self.setHtml(str(html or ""))
@@ -52,14 +61,16 @@ class MarkdownMessageView(QTextBrowser):
         self._schedule_sync()
 
     def _schedule_sync(self, *_args: object) -> None:
+        if not isValid(self):
+            return
         if self._sync_pending:
             return
         self._sync_pending = True
-        QTimer.singleShot(0, self._sync_height)
+        self._sync_timer.start()
 
     def _sync_height(self) -> None:
         self._sync_pending = False
-        if self._syncing:
+        if not isValid(self) or self._syncing:
             return
         self._syncing = True
         try:
@@ -67,7 +78,7 @@ class MarkdownMessageView(QTextBrowser):
             doc = self.document()
             if abs(doc.textWidth() - width) > 0.5:
                 doc.setTextWidth(width)
-            height = max(18, int(doc.size().height()) + 2)
+            height = max(metrics.px(18), int(doc.size().height()) + metrics.px(2))
             if (
                 self.minimumHeight() != height
                 or self.maximumHeight() != height

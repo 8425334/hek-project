@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import Signal
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QStackedWidget, QVBoxLayout, QWidget
 
 from ...async_task import AsyncTaskSignals, submit
@@ -31,6 +32,7 @@ from ...services.onboarding_service import OnboardingService
 from ...services.project_service import Project
 from ...services.workspace_service import Workspace
 from ...theme import M3
+from ...ui import metrics
 from ...ui.style import apply_style, make_button, make_label
 from ..desktop_requests import PromptHost
 from .agent_monitor import AgentRunMonitor
@@ -141,13 +143,19 @@ class OnboardingWizard(QDialog):
 
         self.setWindowTitle(tr("onboarding.title"))
         self.setModal(True)
-        self.setMinimumSize(780, 680)
-        self.resize(820, 720)
+        min_w, min_h = metrics.px(780), metrics.px(680)
+        screen = QGuiApplication.primaryScreen()
+        if screen is not None:
+            available = screen.availableGeometry()
+            min_w = min(min_w, max(metrics.px(480), available.width() - metrics.px(48)))
+            min_h = min(min_h, max(metrics.px(420), available.height() - metrics.px(48)))
+        self.setMinimumSize(min_w, min_h)
+        self.resize(min(metrics.px(820), min_w), min(metrics.px(720), min_h))
         apply_style(self)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(24, 20, 24, 20)
-        root.setSpacing(12)
+        metrics.margins(root, 24, 20, 24, 20)
+        metrics.spacing(root, 12)
 
         self.title_label = make_label(tr("onboarding.title"), "headline_small", parent=self)
         self.subtitle_label = make_label(
@@ -180,7 +188,7 @@ class OnboardingWizard(QDialog):
         self._configure_page = QWidget(self)
         configure_layout = QVBoxLayout(self._configure_page)
         configure_layout.setContentsMargins(0, 0, 0, 0)
-        configure_layout.setSpacing(8)
+        metrics.spacing(configure_layout, 8)
         configure_layout.addWidget(self.inspect_step)
         configure_layout.addWidget(self.configure_step, 1)
         self._result_stack = QStackedWidget(self)
@@ -193,7 +201,7 @@ class OnboardingWizard(QDialog):
 
         buttons = QHBoxLayout()
         buttons.setContentsMargins(0, 0, 0, 0)
-        buttons.setSpacing(8)
+        metrics.spacing(buttons, 8)
         self.cancel_button = make_button(
             tr("common.cancel"), "ghost", self.reject, parent=self, object_name="onboardingCancel"
         )

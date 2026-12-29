@@ -211,43 +211,43 @@ body {{
     font-size: {px(14)};
     line-height: 1.68;
     margin: 0;
-    padding: 0 4px 12px 4px;
+    padding: 0 {px(4)} {px(12)} {px(4)};
 }}
-h1 {{ font-size: {px(21)}; font-weight: 700; margin: 6px 0 12px 0; border-bottom: 1px solid {border}; padding-bottom: 6px; }}
-h2 {{ font-size: {px(18)}; font-weight: 700; margin: 18px 0 8px 0; }}
-h3 {{ font-size: {px(15)}; font-weight: 650; margin: 15px 0 6px 0; }}
-h4, h5, h6 {{ font-size: {px(14)}; font-weight: 650; margin: 12px 0 4px 0; }}
-p {{ margin: 0 0 9px 0; }}
+h1 {{ font-size: {px(21)}; font-weight: 700; margin: {px(6)} 0 {px(12)} 0; border-bottom: 1px solid {border}; padding-bottom: {px(6)}; }}
+h2 {{ font-size: {px(18)}; font-weight: 700; margin: {px(18)} 0 {px(8)} 0; }}
+h3 {{ font-size: {px(15)}; font-weight: 650; margin: {px(15)} 0 {px(6)} 0; }}
+h4, h5, h6 {{ font-size: {px(14)}; font-weight: 650; margin: {px(12)} 0 {px(4)} 0; }}
+p {{ margin: 0 0 {px(9)} 0; }}
 a {{ color: {accent}; text-decoration: none; }}
-ul, ol {{ margin: 0 0 9px 0; padding-left: 22px; }}
-li {{ margin: 3px 0; }}
+ul, ol {{ margin: 0 0 {px(9)} 0; padding-left: {px(22)}; }}
+li {{ margin: {px(3)} 0; }}
 code {{
     background-color: {subtle};
     color: {ink};
     font-family: "Consolas", "Menlo", monospace;
     font-size: {px(13)};
-    padding: 1px 4px;
+    padding: 1px {px(4)};
 }}
 pre {{
     background-color: {subtle};
     border: 1px solid {border};
-    border-radius: 6px;
-    padding: 9px 11px;
-    margin: 9px 0;
+    border-radius: {px(6)};
+    padding: {px(9)} {px(11)};
+    margin: {px(9)} 0;
     white-space: pre-wrap;
 }}
 pre code {{ background-color: transparent; padding: 0; }}
 blockquote {{
-    border-left: 3px solid {accent};
+    border-left: {px(3)} solid {accent};
     background-color: {subtle};
     color: {ink};
-    margin: 9px 0;
-    padding: 4px 10px;
+    margin: {px(9)} 0;
+    padding: {px(4)} {px(10)};
 }}
-table {{ border-collapse: collapse; margin: 9px 0; }}
-th, td {{ border: 1px solid {border}; padding: 5px 8px; }}
+table {{ border-collapse: collapse; margin: {px(9)} 0; }}
+th, td {{ border: 1px solid {border}; padding: {px(5)} {px(8)}; }}
 th {{ background-color: {subtle}; font-weight: 600; }}
-hr {{ border: none; border-top: 1px solid {border}; margin: 14px 0; }}
+hr {{ border: none; border-top: 1px solid {border}; margin: {px(14)} 0; }}
 img {{ max-width: 100%; }}
 </style>
 </head>
@@ -571,13 +571,17 @@ def _chat_code_block(
             f'color: {colors["code_label"]}; font-size: {_px(10, scale)}px; '
             f'font-weight: 600; letter-spacing: 1px;">{_escape(display.upper())}</p>'
         )
+    # QTextBrowser does not apply the <pre> color to text nodes that are not
+    # wrapped in a styled span (plain identifiers rendered invisible on the
+    # code background). Wrap Pygments' output in an outer colored span so
+    # every token keeps the code ink color.
     pre = (
         f'<pre style="margin: 0 0 {_px(10, scale)}px 0; padding: {_px(8, scale)}px {_px(10, scale)}px; '
         f"background-color: {colors['code_bg']}; color: {colors['code_ink']}; "
         f"border: 1px solid {colors['code_border']}; "
         f"font-family: 'Consolas', 'Cascadia Code', 'Courier New', monospace; "
         f'font-size: {_px(12, scale)}px; white-space: pre-wrap;">'
-        f"{highlighted}</pre>\n"
+        f'<span style="color: {colors["code_ink"]};">{highlighted}</span></pre>\n'
     )
     return header + pre
 
@@ -612,7 +616,8 @@ def _chat_math_block_rule(self: Any, tokens: list[Any], idx: int, options: Any, 
         f"background-color: {colors['code_bg']}; color: {colors['code_ink']}; "
         f"border: 1px solid {colors['code_border']}; "
         f"font-family: 'Consolas', 'Courier New', monospace; "
-        f'font-size: {_px(12, scale)}px; white-space: pre-wrap;">{content}</pre>\n'
+        f'font-size: {_px(12, scale)}px; white-space: pre-wrap;">'
+        f'<span style="color: {colors["code_ink"]};">{content}</span></pre>\n'
     )
 
 
@@ -680,6 +685,14 @@ def render_chat_markdown(
         )
 
     body = _TASK_INPUT_RE.sub(replace_task, body)
+    # QTextBrowser ignores the CSS color for plain <code> text (inline code
+    # rendered blank on its tinted background). Wrap the content with an
+    # explicit colored span so inline code stays readable.
+    body = re.sub(
+        r"<code>([^<]*)</code>",
+        lambda match: f'<code><span style="color: {colors["ink"]};">{match.group(1)}</span></code>',
+        body,
+    )
     body = body.replace(
         '<ul class="contains-task-list">',
         '<ul style="margin: 3px 0 8px 0; padding-left: 4px; list-style-type: none;">',
@@ -692,23 +705,27 @@ def render_chat_markdown(
         "'Segoe UI', 'Microsoft YaHei UI', sans-serif"
     )
     base = _px(13, scale)
+
+    def p(value: int) -> int:
+        return max(1, int(round(value * float(scale or 1.0))))
+
     css = f"""
     body {{ color: {colors['ink']}; font-family: {family_css}; font-size: {base}px; }}
-    p {{ margin: 4px 0 8px 0; color: {colors['ink']}; }}
-    h1 {{ font-size: {_px(19, scale)}px; font-weight: 700; margin: 10px 0 8px 0; color: {colors['ink']}; }}
-    h2 {{ font-size: {_px(16, scale)}px; font-weight: 700; margin: 12px 0 6px 0; color: {colors['ink']}; }}
-    h3 {{ font-size: {_px(14, scale)}px; font-weight: 700; margin: 10px 0 5px 0; color: {colors['ink']}; }}
-    h4, h5, h6 {{ font-size: {base}px; font-weight: 700; margin: 8px 0 4px 0; color: {colors['ink']}; }}
+    p {{ margin: {p(4)}px 0 {p(8)}px 0; color: {colors['ink']}; }}
+    h1 {{ font-size: {_px(19, scale)}px; font-weight: 700; margin: {p(10)}px 0 {p(8)}px 0; color: {colors['ink']}; }}
+    h2 {{ font-size: {_px(16, scale)}px; font-weight: 700; margin: {p(12)}px 0 {p(6)}px 0; color: {colors['ink']}; }}
+    h3 {{ font-size: {_px(14, scale)}px; font-weight: 700; margin: {p(10)}px 0 {p(5)}px 0; color: {colors['ink']}; }}
+    h4, h5, h6 {{ font-size: {base}px; font-weight: 700; margin: {p(8)}px 0 {p(4)}px 0; color: {colors['ink']}; }}
     a {{ color: {colors['accent']}; text-decoration: underline; }}
     strong {{ font-weight: 700; color: {colors['ink']}; }}
-    ul, ol {{ margin: 3px 0 8px 0; padding-left: 22px; }}
-    li {{ margin: 2px 0; color: {colors['ink']}; }}
+    ul, ol {{ margin: {p(3)}px 0 {p(8)}px 0; padding-left: {p(22)}px; }}
+    li {{ margin: {p(2)}px 0; color: {colors['ink']}; }}
     code {{ background-color: {colors['subtle']}; color: {colors['ink']}; font-family: 'Consolas', 'Courier New', monospace; font-size: {_px(12, scale)}px; }}
-    blockquote {{ margin: 8px 0; padding: 6px 10px; background-color: {colors['accent_soft']}; border-left: 3px solid {colors['accent']}; color: {colors['ink']}; }}
-    table {{ border-collapse: collapse; margin: 8px 0; }}
-    th {{ background-color: {colors['accent_soft']}; color: {colors['ink']}; font-weight: 600; padding: 5px 8px; border: 1px solid {colors['border']}; }}
-    td {{ color: {colors['ink']}; padding: 5px 8px; border: 1px solid {colors['border']}; }}
-    hr {{ margin: 10px 0; }}
+    blockquote {{ margin: {p(8)}px 0; padding: {p(6)}px {p(10)}px; background-color: {colors['accent_soft']}; border-left: {p(3)}px solid {colors['accent']}; color: {colors['ink']}; }}
+    table {{ border-collapse: collapse; margin: {p(8)}px 0; }}
+    th {{ background-color: {colors['accent_soft']}; color: {colors['ink']}; font-weight: 600; padding: {p(5)}px {p(8)}px; border: 1px solid {colors['border']}; }}
+    td {{ color: {colors['ink']}; padding: {p(5)}px {p(8)}px; border: 1px solid {colors['border']}; }}
+    hr {{ margin: {p(10)}px 0; }}
     """
     return f"<style>{css}</style><body>{body}</body>"
 

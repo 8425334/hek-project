@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 
 from ...i18n import language_manager, tr
 from ...theme import M3
+from ...ui import metrics
 from ...ui.style import apply_style, make_button, make_label, set_label_color
 
 
@@ -57,12 +58,12 @@ class ChoiceDialog(QDialog):
         self._error: str | None = None
 
         self.setModal(True)
-        self.setMinimumWidth(480)
+        metrics.min_width(self, 480)
         apply_style(self)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(24, 24, 24, 20)
-        root.setSpacing(10)
+        metrics.margins(root, 24, 24, 24, 20)
+        metrics.spacing(root, 10)
 
         self.title_label = make_label("", "headline_small", parent=self, wrap=True)
         root.addWidget(self.title_label)
@@ -74,11 +75,11 @@ class ChoiceDialog(QDialog):
         self.scroll = QScrollArea(self)
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        self.scroll.setMaximumHeight(320)
+        metrics.max_height(self.scroll, 320)
         self._body_host = QWidget(self.scroll)
         self._body_layout = QVBoxLayout(self._body_host)
         self._body_layout.setContentsMargins(0, 0, 0, 0)
-        self._body_layout.setSpacing(8)
+        metrics.spacing(self._body_layout, 8)
         self.scroll.setWidget(self._body_host)
         root.addWidget(self.scroll, 1)
 
@@ -89,7 +90,7 @@ class ChoiceDialog(QDialog):
 
         actions = QHBoxLayout()
         actions.setContentsMargins(0, 0, 0, 0)
-        actions.setSpacing(8)
+        metrics.spacing(actions, 8)
         actions.addStretch(1)
         self.cancel_button = make_button(
             "", "ghost", self._cancel, parent=self, object_name="choiceDialogCancel"
@@ -308,7 +309,8 @@ class ChoiceDialog(QDialog):
                     parent=self._body_host,
                     wrap=True,
                 )
-                label.setContentsMargins(24, 0, 0, 0)
+                pad = metrics.px(24)
+                label.setContentsMargins(pad, 0, 0, 0)
                 self._body_layout.addWidget(label)
             self._option_controls.append(radio)
         self._body_layout.addStretch(1)
@@ -329,7 +331,8 @@ class ChoiceDialog(QDialog):
                     parent=self._body_host,
                     wrap=True,
                 )
-                label.setContentsMargins(24, 0, 0, 0)
+                pad = metrics.px(24)
+                label.setContentsMargins(pad, 0, 0, 0)
                 self._body_layout.addWidget(label)
             self._option_controls.append(checkbox)
         self._body_layout.addStretch(1)
@@ -386,7 +389,7 @@ class ChoiceDialog(QDialog):
                     host = QWidget(self._body_host)
                     layout = QVBoxLayout(host)
                     layout.setContentsMargins(0, 0, 0, 0)
-                    layout.setSpacing(4)
+                    metrics.spacing(layout, 4)
                     pairs: list[tuple[str, QCheckBox]] = []
                     options = field.get("options") if isinstance(field.get("options"), list) else []
                     for option in options:
@@ -425,7 +428,8 @@ class ChoiceDialog(QDialog):
                     parent=self._body_host,
                     wrap=True,
                 )
-                desc.setContentsMargins(24, 0, 0, 0)
+                pad = metrics.px(24)
+                desc.setContentsMargins(pad, 0, 0, 0)
                 self._body_layout.addWidget(desc)
         self._body_layout.addStretch(1)
 

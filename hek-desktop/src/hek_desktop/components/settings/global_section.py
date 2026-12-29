@@ -16,6 +16,7 @@ from ...theme import (
     available_font_codes,
     font_manager,
 )
+from ...ui import metrics
 from ...ui.style import make_label
 from ...ui.widgets import MaterialComboBox
 
@@ -47,18 +48,18 @@ class GlobalSettingsSection(QWidget):
         self._syncing_font_scale = False
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 16, 24, 24)
-        layout.setSpacing(12)
+        metrics.margins(layout, 24, 16, 24, 24)
+        metrics.spacing(layout, 12)
 
         self.heading_label = make_label(tr("settings.global_heading"), "title_medium", parent=self)
         layout.addWidget(self.heading_label)
 
         card = QFrame(self)
         card.setObjectName("card")
-        card.setMaximumWidth(680)
+        metrics.max_width(card, 680)
         card_layout = QVBoxLayout(card)
-        card_layout.setContentsMargins(20, 16, 20, 16)
-        card_layout.setSpacing(10)
+        metrics.margins(card_layout, 20, 16, 20, 16)
+        metrics.spacing(card_layout, 10)
 
         self.preferences_title = make_label(
             tr("settings.card_preferences"), "title_small", parent=card
@@ -67,12 +68,12 @@ class GlobalSettingsSection(QWidget):
 
         language_row = QHBoxLayout()
         language_row.setContentsMargins(0, 0, 0, 0)
-        language_row.setSpacing(12)
+        metrics.spacing(language_row, 12)
         self.language_label = make_label(tr("settings.language"), "body_small", parent=card)
         language_row.addWidget(self.language_label, 1, Qt.AlignmentFlag.AlignVCenter)
         self.language_combo = MaterialComboBox(card, size="medium")
         self.language_combo.setObjectName("settingsLanguageCombo")
-        self.language_combo.setFixedWidth(260)
+        metrics.fixed_width(self.language_combo, 260)
         for code, label in LANGUAGES:
             self.language_combo.addItem(label, code)
         self.language_combo.currentIndexChanged.connect(self._on_language_changed)
@@ -81,7 +82,7 @@ class GlobalSettingsSection(QWidget):
 
         agent_language_row = QHBoxLayout()
         agent_language_row.setContentsMargins(0, 0, 0, 0)
-        agent_language_row.setSpacing(12)
+        metrics.spacing(agent_language_row, 12)
         self.agent_language_label = make_label(
             tr("settings.agent_language"), "body_small", parent=card
         )
@@ -90,7 +91,7 @@ class GlobalSettingsSection(QWidget):
         )
         self.agent_language_combo = MaterialComboBox(card, size="medium")
         self.agent_language_combo.setObjectName("settingsAgentLanguageCombo")
-        self.agent_language_combo.setFixedWidth(260)
+        metrics.fixed_width(self.agent_language_combo, 260)
         for code in AGENT_LANGUAGES:
             self.agent_language_combo.addItem(tr(f"agent_language.{code}"), code)
         self.agent_language_combo.currentIndexChanged.connect(
@@ -103,12 +104,12 @@ class GlobalSettingsSection(QWidget):
 
         theme_row = QHBoxLayout()
         theme_row.setContentsMargins(0, 0, 0, 0)
-        theme_row.setSpacing(12)
+        metrics.spacing(theme_row, 12)
         self.theme_label = make_label(tr("settings.theme"), "body_small", parent=card)
         theme_row.addWidget(self.theme_label, 1, Qt.AlignmentFlag.AlignVCenter)
         self.theme_combo = MaterialComboBox(card, size="medium")
         self.theme_combo.setObjectName("settingsThemeCombo")
-        self.theme_combo.setFixedWidth(260)
+        metrics.fixed_width(self.theme_combo, 260)
         for code in THEMES:
             self.theme_combo.addItem(tr(f"theme.{code}"), code)
         self.theme_combo.currentIndexChanged.connect(self._on_theme_changed)
@@ -125,22 +126,22 @@ class GlobalSettingsSection(QWidget):
 
         font_card = QFrame(self)
         font_card.setObjectName("card")
-        font_card.setMaximumWidth(680)
+        metrics.max_width(font_card, 680)
         font_layout = QVBoxLayout(font_card)
-        font_layout.setContentsMargins(20, 16, 20, 16)
-        font_layout.setSpacing(10)
+        metrics.margins(font_layout, 20, 16, 20, 16)
+        metrics.spacing(font_layout, 10)
 
         self.font_title = make_label(tr("settings.card_font"), "title_small", parent=font_card)
         font_layout.addWidget(self.font_title)
 
         font_row = QHBoxLayout()
         font_row.setContentsMargins(0, 0, 0, 0)
-        font_row.setSpacing(12)
+        metrics.spacing(font_row, 12)
         self.font_label = make_label(tr("settings.font"), "body_small", parent=font_card)
         font_row.addWidget(self.font_label, 1, Qt.AlignmentFlag.AlignVCenter)
         self.font_combo = MaterialComboBox(font_card, size="medium")
         self.font_combo.setObjectName("settingsFontCombo")
-        self.font_combo.setFixedWidth(260)
+        metrics.fixed_width(self.font_combo, 260)
         for code in available_font_codes():
             self.font_combo.addItem(font_option_label(code), code)
         self.font_combo.currentIndexChanged.connect(self._on_font_changed)
@@ -149,12 +150,12 @@ class GlobalSettingsSection(QWidget):
 
         font_size_row = QHBoxLayout()
         font_size_row.setContentsMargins(0, 0, 0, 0)
-        font_size_row.setSpacing(12)
+        metrics.spacing(font_size_row, 12)
         self.font_size_label = make_label(tr("settings.font_size"), "body_small", parent=font_card)
         font_size_row.addWidget(self.font_size_label, 1, Qt.AlignmentFlag.AlignVCenter)
         self.font_scale_combo = MaterialComboBox(font_card, size="medium")
         self.font_scale_combo.setObjectName("settingsFontScaleCombo")
-        self.font_scale_combo.setFixedWidth(260)
+        metrics.fixed_width(self.font_scale_combo, 260)
         for code in FONT_SCALE_ORDER:
             self.font_scale_combo.addItem(font_scale_label(code), code)
         self.font_scale_combo.currentIndexChanged.connect(self._on_font_scale_changed)

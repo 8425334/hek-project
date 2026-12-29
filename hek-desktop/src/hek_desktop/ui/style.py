@@ -29,22 +29,31 @@ _ICON_DIR = Path(__file__).resolve().parent.parent / "assets" / "icons"
 _CHEVRON_URL = (_ICON_DIR / "chevron_down.svg").as_posix()
 _CHECK_URL = (_ICON_DIR / "check.svg").as_posix()
 
-_FONT_SIZE_RULE = re.compile(r"(font-size:\s*)(\d+)(px)")
+_PX_VALUE_RULE = re.compile(r"(-?\d+(?:\.\d+)?)px")
 
 
-def _scale_qss_font_sizes(qss: str) -> str:
-    """Scale fixed QSS font sizes with the active global font scale."""
+def _scale_qss_pixels(qss: str) -> str:
+    """Scale every pixel metric in QSS so layout follows the active UI scale.
+
+    Font sizes, paddings, heights, widths and radii must scale together;
+    scaling only ``font-size`` makes controls cramped at high/ultra tiers.
+    Zero stays zero and non-zero values never collapse below 1px.
+    """
     scale = current_scale()
     if abs(scale - 1.0) < 1e-6:
         return qss
-    return _FONT_SIZE_RULE.sub(
-        lambda match: f"{match.group(1)}{max(1, int(round(int(match.group(2)) * scale)))}{match.group(3)}",
-        qss,
-    )
+
+    def replace(match: re.Match[str]) -> str:
+        value = float(match.group(1))
+        if value == 0:
+            return "0px"
+        return f"{max(1, int(round(value * scale)))}px"
+
+    return _PX_VALUE_RULE.sub(replace, qss)
 
 
 def build_app_qss() -> str:
-    return _scale_qss_font_sizes(_build_app_qss_raw())
+    return _scale_qss_pixels(_build_app_qss_raw())
 
 
 def _build_app_qss_raw() -> str:
@@ -583,36 +592,19 @@ def _build_app_qss_raw() -> str:
     }}
     QListWidget::indicator:disabled {{ border-color: {M3['outline_variant']}; }}
     QListWidget#workspaceList::item {{ padding: 0px; margin: 0px; }}
-    QTreeWidget#conversationHistoryList {{
+    QScrollArea#conversationHistoryList,
+    QWidget#conversationHistoryContent {{
         background: transparent;
         border: none;
         outline: none;
     }}
-    QTreeWidget#conversationHistoryList QScrollBar:horizontal {{
+    QScrollArea#conversationHistoryList QScrollBar:horizontal {{
         height: 0px;
         max-height: 0px;
-    }}
-    QTreeWidget#conversationHistoryList::branch {{
-        background: transparent;
-        image: none;
-        border: none;
     }}
     QLabel#conversationTitleLabel {{
         color: {M3['on_surface']};
         padding: 0px;
-    }}
-    QTreeWidget#conversationHistoryList::item {{
-        padding: 0px;
-        margin: 1px 0px;
-        border-radius: 6px;
-        color: {M3['on_surface']};
-    }}
-    QTreeWidget#conversationHistoryList::item:hover {{
-        background: {M3['surface_container_high']};
-    }}
-    QTreeWidget#conversationHistoryList::item:selected {{
-        background: {M3['primary_container']};
-        color: {M3['on_primary_container']};
     }}
     QListWidget#workspaceMemberList::item {{
         padding: 6px 8px;
@@ -886,41 +878,76 @@ def _workspace_chat_qss() -> str:
         font-weight: 600;
         color: {M3['workspace_muted']};
     }}
-    #workspaceChatPage QPushButton#workspaceNewConversationButton {{
-        background: {M3['workspace_panel']};
-        color: {M3['workspace_ink']};
-        border: 1px solid {M3['workspace_border_strong']};
-        border-radius: 6px;
-        padding: 4px 10px;
-        font-size: 12px;
-    }}
-    #workspaceChatPage QPushButton#workspaceNewConversationButton:hover {{
-        background: {M3['workspace_accent_soft']};
-        color: {M3['workspace_accent_ink']};
-        border-color: {M3['primary']};
-    }}
-    #workspaceChatPage QTreeWidget#conversationHistoryList::branch {{
+    #workspaceChatPage QPushButton#conversationHistoryCollapseButton {{
         background: transparent;
-        image: none;
         border: none;
-    }}
-    #workspaceChatPage QTreeWidget#conversationHistoryList::item {{
+        border-radius: 14px;
         padding: 0px;
-        margin: 1px 0px;
-        border-radius: 6px;
-        color: {M3['workspace_ink']};
     }}
-    #workspaceChatPage QTreeWidget#conversationHistoryList::item:hover {{
+    #workspaceChatPage QPushButton#conversationHistoryCollapseButton:hover {{
         background: {M3['workspace_subtle']};
     }}
-    #workspaceChatPage QTreeWidget#conversationHistoryList::item:selected {{
+    #workspaceChatPage QPushButton#conversationHistoryCollapseButton:pressed {{
+        background: {M3['workspace_border']};
+    }}
+    #workspaceChatPage QPushButton#workspaceNewConversationButton {{
         background: {M3['workspace_accent_soft']};
         color: {M3['workspace_accent_ink']};
+        border: 1px solid transparent;
+        border-radius: 8px;
+        padding: 6px 10px;
+        font-size: 12px;
         font-weight: 600;
     }}
-    #workspaceChatPage QFrame#conversationGroupHeader {{
+    #workspaceChatPage QPushButton#workspaceNewConversationButton:hover {{
+        border-color: {M3['primary']};
+        color: {M3['workspace_accent_ink']};
+    }}
+    #workspaceChatPage QPushButton#workspaceNewConversationButton:pressed {{
+        background: {M3['primary']};
+        border-color: {M3['primary']};
+        color: {M3['on_primary']};
+    }}
+    #workspaceChatPage QPushButton#workspaceNewConversationButton:disabled {{
+        background: {M3['workspace_subtle']};
+        color: {M3['workspace_muted']};
+        border-color: transparent;
+    }}
+    #workspaceChatPage QPushButton#workspaceNewConversationRailButton {{
+        background: {M3['workspace_accent_soft']};
+        color: {M3['workspace_accent_ink']};
+        border: 1px solid transparent;
+        border-radius: 14px;
+        padding: 0px;
+    }}
+    #workspaceChatPage QPushButton#workspaceNewConversationRailButton:hover {{
+        border-color: {M3['primary']};
+    }}
+    #workspaceChatPage QPushButton#workspaceNewConversationRailButton:pressed {{
+        background: {M3['primary']};
+        border-color: {M3['primary']};
+        color: {M3['on_primary']};
+    }}
+    #workspaceChatPage QPushButton#workspaceNewConversationRailButton:disabled {{
+        background: {M3['workspace_subtle']};
+        color: {M3['workspace_muted']};
+        border-color: transparent;
+    }}
+    #workspaceChatPage QScrollArea#conversationHistoryList,
+    #workspaceChatPage QWidget#conversationHistoryContent {{
         background: transparent;
         border: none;
+        outline: none;
+    }}
+    #workspaceChatPage QPushButton#conversationGroupHeader {{
+        background: transparent;
+        border: none;
+        border-radius: 6px;
+        padding: 0px;
+        text-align: left;
+    }}
+    #workspaceChatPage QPushButton#conversationGroupHeader:hover {{
+        background: {M3['workspace_subtle']};
     }}
     #workspaceChatPage QLabel#conversationGroupIcon {{
         color: {M3['workspace_muted']};
@@ -939,12 +966,38 @@ def _workspace_chat_qss() -> str:
     #workspaceChatPage QLabel#conversationGroupCount {{
         font-size: 10px;
         color: {M3['workspace_muted']};
-        padding: 0px;
+        background: {M3['workspace_subtle']};
+        border-radius: 9px;
+        padding: 1px 6px;
+    }}
+    #workspaceChatPage QWidget#conversationGroupBody {{
+        background: transparent;
+        border: none;
+    }}
+    #workspaceChatPage QFrame#conversationRow {{
+        background: transparent;
+        border: 1px solid transparent;
+        border-radius: 8px;
+    }}
+    #workspaceChatPage QFrame#conversationRow:hover {{
+        background: {M3['workspace_subtle']};
+    }}
+    #workspaceChatPage QFrame#conversationRow[active="true"] {{
+        background: {M3['workspace_accent_soft']};
+    }}
+    #workspaceChatPage QFrame#conversationActiveIndicator {{
+        background: transparent;
+        border: none;
+        border-radius: 2px;
+    }}
+    #workspaceChatPage QFrame#conversationActiveIndicator[active="true"] {{
+        background: {M3['workspace_accent_ink']};
     }}
     #workspaceChatPage QLabel#conversationTitleLabel {{
         color: {M3['workspace_ink']};
         padding: 0px;
         font-size: 12px;
+        font-weight: 500;
     }}
     #workspaceChatPage QLabel#conversationTitleLabel[m3Color="workspace_accent_ink"] {{
         color: {M3['workspace_accent_ink']};
@@ -954,6 +1007,26 @@ def _workspace_chat_qss() -> str:
         color: {M3['workspace_muted']};
         font-size: 11px;
         padding: 0px;
+    }}
+    #workspaceChatPage QPushButton[conversationDelete="true"] {{
+        background: transparent;
+        border: none;
+        border-radius: 12px;
+        padding: 0px;
+        color: {M3['workspace_muted']};
+    }}
+    #workspaceChatPage QPushButton[conversationDelete="true"]:hover {{
+        background: {M3['error_container']};
+        color: {M3['error']};
+    }}
+    #workspaceChatPage QPushButton[conversationDelete="true"]:pressed {{
+        background: {M3['error']};
+        color: {M3['on_error']};
+    }}
+    #workspaceChatPage QLabel#conversationEmptyLabel {{
+        color: {M3['workspace_muted']};
+        font-size: 12px;
+        padding: 16px 8px;
     }}
     #workspaceChatPage QFrame#workspaceConfigBar {{
         background: transparent;
@@ -1667,7 +1740,9 @@ def make_icon_button(
     button.setToolTip(tooltip)
     button.setAccessibleName(tooltip)
     button.setCursor(Qt.CursorShape.PointingHandCursor)
-    button.setFixedSize(40, 40)
+    from . import metrics
+
+    metrics.fixed_size(button, 40, 40)
     if object_name:
         button.setObjectName(object_name)
     if on_click is not None:
@@ -1684,14 +1759,17 @@ def material_icon(name: str, color: str | None = None, size: int = 18) -> QIcon:
     app = QApplication.instance()
     screen = app.primaryScreen() if app is not None else None
     ratio = max(1.0, float(screen.devicePixelRatio())) if screen is not None else 1.0
-    physical = max(1, int(round(size * ratio)))
+    from . import metrics
+
+    logical = max(1, metrics.px(size))
+    physical = max(1, int(round(logical * ratio)))
     pixmap = QPixmap(physical, physical)
-    pixmap.setDevicePixelRatio(physical / size)
+    pixmap.setDevicePixelRatio(physical / logical)
     pixmap.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
     painter.setPen(QColor(color or M3["on_surface_variant"]))
-    painter.setFont(icon_font(physical))
+    painter.setFont(icon_font(physical, scaled=False))
     painter.drawText(pixmap.rect(), Qt.AlignmentFlag.AlignCenter, name)
     painter.end()
     return QIcon(pixmap)
@@ -1758,7 +1836,9 @@ def make_progress(parent: QWidget | None = None) -> QProgressBar:
     bar = QProgressBar(parent)
     bar.setRange(0, 0)
     bar.setTextVisible(False)
-    bar.setFixedSize(180, 4)
+    from . import metrics
+
+    metrics.fixed_size(bar, 180, 4)
     return bar
 
 

@@ -68,9 +68,17 @@ def make_font(role: str = "body_medium") -> QFont:
     return font
 
 
-def icon_font(size: int = 24) -> QFont:
+def icon_font(size: int = 24, *, scaled: bool = True) -> QFont:
+    """Material Icons glyph font.
+
+    Glyph sizes follow the active global UI scale together with typography so
+    icons never drift out of proportion with labels at high/ultra tiers.
+    ``scaled=False`` is used by ``material_icon`` when the size is already
+    expressed in physical pixels.
+    """
+    pixel_size = max(1, int(round(size * current_scale()))) if scaled else max(1, int(size))
     font = QFont(ICON_FAMILY)
-    font.setPixelSize(size)
+    font.setPixelSize(pixel_size)
     font.setWeight(QFont.Weight.Normal)
     return font
 

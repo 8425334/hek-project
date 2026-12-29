@@ -7,6 +7,7 @@ from typing import Any
 from PySide6.QtWidgets import QCheckBox, QDialog, QFormLayout, QHBoxLayout, QLineEdit, QVBoxLayout, QWidget
 
 from ...i18n import tr
+from ...ui import metrics
 from ...ui.style import apply_style, make_button, make_label
 
 
@@ -25,12 +26,12 @@ class GatesParamsDialog(QDialog):
         self._widgets: dict[str, QWidget] = {}
         self._error = ""
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 16, 20, 16)
-        layout.setSpacing(10)
+        metrics.margins(layout, 20, 16, 20, 16)
+        metrics.spacing(layout, 10)
         self.title_label = make_label(tr("gates.params.title"), "title_medium", parent=self)
         layout.addWidget(self.title_label)
         form = QFormLayout()
-        form.setSpacing(8)
+        metrics.spacing(form, 8)
         current = dict(values or {})
         for definition in self._definitions:
             name = str(definition.get("name"))

@@ -6,6 +6,7 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QWidget
 
 from ...i18n import tr
 from ...theme import M3, icon_font
+from ...ui import metrics
 from ...ui.style import make_label, set_label_color
 
 STEP_KEYS = (
@@ -21,7 +22,7 @@ class OnboardingStepper(QWidget):
         self._current = 0
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(8)
+        metrics.spacing(layout, 8)
         self.labels: list[QLabel] = []
         for index, _key in enumerate(STEP_KEYS):
             label = make_label("", "label_large", parent=self)

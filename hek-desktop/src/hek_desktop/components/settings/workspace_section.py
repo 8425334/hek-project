@@ -5,6 +5,7 @@ from __future__ import annotations
 from PySide6.QtWidgets import QFrame, QVBoxLayout, QWidget
 
 from ...i18n import tr
+from ...ui import metrics
 from ...ui.style import make_label, make_notice
 
 
@@ -12,8 +13,8 @@ class WorkspaceSettingsSection(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 16, 24, 24)
-        layout.setSpacing(12)
+        metrics.margins(layout, 24, 16, 24, 24)
+        metrics.spacing(layout, 12)
 
         self.heading_label = make_label(
             tr("settings.workspace_heading"), "title_medium", parent=self
@@ -22,10 +23,10 @@ class WorkspaceSettingsSection(QWidget):
 
         card = QFrame(self)
         card.setObjectName("card")
-        card.setMaximumWidth(680)
+        metrics.max_width(card, 680)
         card_layout = QVBoxLayout(card)
-        card_layout.setContentsMargins(20, 16, 20, 16)
-        card_layout.setSpacing(10)
+        metrics.margins(card_layout, 20, 16, 20, 16)
+        metrics.spacing(card_layout, 10)
         self.card_title = make_label(tr("settings.card_workspace"), "title_small", parent=card)
         card_layout.addWidget(self.card_title)
         self.notice_label = make_notice(tr("settings.workspace_notice"), "info", card)

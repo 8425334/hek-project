@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QMenuBar, QPushButton, QWidge
 
 from ..i18n import tr
 from ..theme import app_icon
+from ..ui import metrics
 from ..ui.style import make_icon_button, make_label
 
 # Title-bar glyphs are one step smaller than page-header icon buttons (22px).
@@ -23,14 +24,15 @@ class WindowTitleBar(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("windowTitleBar")
-        self.setFixedHeight(40)
+        metrics.fixed_height(self, 40)
 
         self._layout = QHBoxLayout(self)
-        self._layout.setContentsMargins(10, 0, 0, 0)
-        self._layout.setSpacing(8)
+        metrics.margins(self._layout, 10, 0, 0, 0)
+        metrics.spacing(self._layout, 8)
 
         self.icon_label = QLabel(self)
-        self.icon_label.setPixmap(app_icon().pixmap(18, 18))
+        icon_side = metrics.px(18)
+        self.icon_label.setPixmap(app_icon().pixmap(icon_side, icon_side))
         self.icon_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self._layout.addWidget(self.icon_label, 0, Qt.AlignmentFlag.AlignVCenter)
 
@@ -48,7 +50,7 @@ class WindowTitleBar(QWidget):
 
         self._actions_layout = QHBoxLayout()
         self._actions_layout.setContentsMargins(0, 0, 0, 0)
-        self._actions_layout.setSpacing(4)
+        metrics.spacing(self._actions_layout, 4)
         self._layout.addLayout(self._actions_layout)
         self._action_homes: dict[QWidget, QWidget | None] = {}
         self._action_hidden: dict[QWidget, bool] = {}
@@ -133,7 +135,7 @@ class WindowTitleBar(QWidget):
             object_name=object_name,
             icon_size=TITLE_BAR_ICON_SIZE,
         )
-        button.setFixedSize(42, 40)
+        metrics.fixed_size(button, 42, 40)
         button.setProperty("titleBarControl", "default")
         return button
 

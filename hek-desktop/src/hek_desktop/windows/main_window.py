@@ -9,7 +9,7 @@ import json
 from typing import Any
 
 from PySide6.QtCore import QEvent, QRect, QSettings, Qt
-from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtGui import QAction, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (
     QMainWindow,
     QMenuBar,
@@ -60,6 +60,7 @@ from ..theme import (
     set_font_scale_mode,
     set_theme,
 )
+from ..ui import metrics
 from ..ui.style import apply_style
 
 KEY_LAST_WORKSPACE = "last_workspace_id"
@@ -138,7 +139,8 @@ class MainWindow(QMainWindow):
 
         self.setWindowTitle("HEK Desktop")
         self.setWindowIcon(app_icon())
-        self.setMinimumSize(*MINIMUM_SIZE)
+        self._apply_minimum_size()
+        metrics.bind(self, self._apply_minimum_size)
         # Custom title bar (Windows-style caption with page actions).
         self.setWindowFlag(Qt.WindowType.FramelessWindowHint, True)
         self._title_bar = WindowTitleBar(self)
@@ -183,6 +185,23 @@ class MainWindow(QMainWindow):
         self._title_bar.retranslate()
 
     # ── frameless window chrome ───────────────────────────────────────────
+    @staticmethod
+    def _available_screen_geometry() -> QRect:
+        screen = QGuiApplication.primaryScreen()
+        if screen is None:
+            return QRect()
+        return screen.availableGeometry()
+
+    def _apply_minimum_size(self) -> None:
+        """Scale the minimum window size without exceeding the active screen."""
+        width = metrics.px(MINIMUM_SIZE[0])
+        height = metrics.px(MINIMUM_SIZE[1])
+        available = self._available_screen_geometry()
+        if available.isValid():
+            width = min(width, max(320, available.width() - metrics.px(24)))
+            height = min(height, max(240, available.height() - metrics.px(24)))
+        self.setMinimumSize(width, height)
+
     def _build_resize_handles(self) -> None:
         edge = Qt.Edge
         cursor = Qt.CursorShape
@@ -224,7 +243,7 @@ class MainWindow(QMainWindow):
             return
         visible = not (self.isMaximized() or self.isFullScreen())
         width, height = self.width(), self.height()
-        border, corner = _RESIZE_BORDER, _RESIZE_CORNER
+        border, corner = metrics.px(_RESIZE_BORDER), metrics.px(_RESIZE_CORNER)
         geometry = {
             "left": QRect(0, corner, border, max(0, height - 2 * corner)),
             "right": QRect(
@@ -287,7 +306,20 @@ class MainWindow(QMainWindow):
         if geometry is not None and not isinstance(geometry, str):
             if self.restoreGeometry(geometry):
                 return
-        self.resize(*DEFAULT_SIZE)
+        width = metrics.px(DEFAULT_SIZE[0])
+        height = metrics.px(DEFAULT_SIZE[1])
+        available = self._available_screen_geometry()
+        if available.isValid():
+            # Fit the first-run window inside the available work area at every
+            # resolution (e.g. 1366x768 laptops with a taskbar).
+            width = min(width, available.width() - metrics.px(48))
+            height = min(height, available.height() - metrics.px(48))
+            self.resize(width, height)
+            frame = self.frameGeometry()
+            frame.moveCenter(available.center())
+            self.move(frame.topLeft())
+            return
+        self.resize(width, height)
 
     def _restore_splitter_sizes(self) -> None:
         raw = self._settings.value(KEY_SPLITTER_SIZES)

@@ -12,6 +12,7 @@ from ...services.core_i18n import (
     localize_recommended,
 )
 from ...theme import M3
+from ...ui import metrics
 from ...ui.spinner import RingSpinner
 from ...ui.style import make_label, make_notice, set_chip_tone
 
@@ -38,13 +39,13 @@ class InspectStep(QWidget):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(10)
+        metrics.spacing(layout, 10)
 
         # Loading row
         self._loading_host = QWidget(self)
         loading_row = QHBoxLayout(self._loading_host)
-        loading_row.setContentsMargins(0, 12, 0, 0)
-        loading_row.setSpacing(8)
+        metrics.margins(loading_row, 0, 12, 0, 0)
+        metrics.spacing(loading_row, 8)
         self.spinner = RingSpinner(18, 2.5, self._loading_host)
         self.loading_label = make_label(
             tr("onboarding.detecting"),
@@ -61,7 +62,7 @@ class InspectStep(QWidget):
         self._content = QWidget(self)
         content_layout = QVBoxLayout(self._content)
         content_layout.setContentsMargins(0, 0, 0, 0)
-        content_layout.setSpacing(10)
+        metrics.spacing(content_layout, 10)
         self._target_caption = make_label("", "body_small", color=M3["on_surface_variant"], parent=self._content)
         self.target_label = make_label("", "body_medium", parent=self._content, wrap=True)
         content_layout.addWidget(self._target_caption)

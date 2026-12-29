@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 from ..i18n import tr
 from ..navigation import Navigator
 from ..theme import M3, icon_font, make_font
+from ..ui import metrics
 from ..ui.spinner import RingSpinner
 from ..ui.style import (
     apply_style,
@@ -121,10 +122,10 @@ class WorkspaceChatPage(Page):
 
         top_bar = QFrame(main_host)
         top_bar.setObjectName("workspaceTopBar")
-        top_bar.setFixedHeight(50)
+        metrics.fixed_height(top_bar, 50)
         bar_layout = QHBoxLayout(top_bar)
-        bar_layout.setContentsMargins(16, 0, 12, 0)
-        bar_layout.setSpacing(10)
+        metrics.margins(bar_layout, 16, 0, 12, 0)
+        metrics.spacing(bar_layout, 10)
 
         self.heading_label = make_label(
             "",
@@ -156,7 +157,7 @@ class WorkspaceChatPage(Page):
 
         self.status_dot = QFrame(top_bar)
         self.status_dot.setObjectName("workspaceStatusDot")
-        self.status_dot.setFixedSize(6, 6)
+        metrics.fixed_size(self.status_dot, 6, 6)
         self.status_dot.setProperty("statusTone", "neutral")
         bar_layout.addWidget(self.status_dot, 0, Qt.AlignmentFlag.AlignVCenter)
         self.status_label = make_label(
@@ -176,7 +177,7 @@ class WorkspaceChatPage(Page):
             icon_size=18,
         )
         self.refresh_button.setFont(icon_font(18))
-        self.refresh_button.setFixedSize(28, 28)
+        metrics.fixed_size(self.refresh_button, 28, 28)
         bar_layout.addWidget(self.refresh_button, 0, Qt.AlignmentFlag.AlignVCenter)
         self.status_spinner = RingSpinner(16, 2.0, top_bar)
         self.status_spinner.setVisible(False)
@@ -187,7 +188,7 @@ class WorkspaceChatPage(Page):
         self.config_bar.setObjectName("workspaceConfigBar")
         config_layout = QHBoxLayout(self.config_bar)
         config_layout.setContentsMargins(0, 0, 0, 0)
-        config_layout.setSpacing(4)
+        metrics.spacing(config_layout, 4)
         self.workspace_panel_button = make_icon_button(
             "dashboard",
             tr("session_workspace.title"),
@@ -196,7 +197,7 @@ class WorkspaceChatPage(Page):
             object_name="workspacePanelToggle",
             icon_size=18,
         )
-        self.workspace_panel_button.setFixedSize(28, 28)
+        metrics.fixed_size(self.workspace_panel_button, 28, 28)
         config_layout.addWidget(self.workspace_panel_button)
         self.docs_button = make_icon_button(
             "description",
@@ -206,7 +207,7 @@ class WorkspaceChatPage(Page):
             object_name="workspaceDocsButton",
             icon_size=18,
         )
-        self.docs_button.setFixedSize(28, 28)
+        metrics.fixed_size(self.docs_button, 28, 28)
         config_layout.addWidget(self.docs_button)
         self.settings_button = make_button(
             "",
@@ -216,15 +217,15 @@ class WorkspaceChatPage(Page):
             object_name="workspaceSettingsButton",
         )
         self.settings_button.setFont(make_font("label_medium"))
-        self.settings_button.setFixedHeight(28)
+        metrics.fixed_height(self.settings_button, 28)
         config_layout.addWidget(self.settings_button)
         bar_layout.addWidget(self.config_bar, 0, Qt.AlignmentFlag.AlignVCenter)
         main_layout.addWidget(top_bar)
 
         content_host = QWidget(main_host)
         content_layout = QHBoxLayout(content_host)
-        content_layout.setContentsMargins(16, 12, 16, 12)
-        content_layout.setSpacing(10)
+        metrics.margins(content_layout, 16, 12, 16, 12)
+        metrics.spacing(content_layout, 10)
         self.chat_dock = AgentDock(content_host)
         self.chat_dock.setObjectName("workspaceChatDock")
         self.chat_dock.configure_presentation(
@@ -262,7 +263,7 @@ class WorkspaceChatPage(Page):
         self.content_splitter = QSplitter(Qt.Orientation.Horizontal, content_host)
         self.content_splitter.setObjectName("workspaceContentSplitter")
         self.content_splitter.setChildrenCollapsible(False)
-        self.content_splitter.setHandleWidth(6)
+        self.content_splitter.setHandleWidth(metrics.px(6))
         self.content_splitter.addWidget(self.chat_dock)
         self.content_splitter.addWidget(self.markdown_panel)
         self.content_splitter.setStretchFactor(0, 1)
@@ -273,9 +274,9 @@ class WorkspaceChatPage(Page):
         # ── composer tools: project selector, browse folder, agent selector
         self.project_combo = MaterialComboBox(self.chat_dock, size="small")
         self.project_combo.setObjectName("workspaceComposerProjectCombo")
-        self.project_combo.setMinimumWidth(140)
-        self.project_combo.setMaximumWidth(220)
-        self.project_combo.setFixedHeight(32)
+        metrics.min_width(self.project_combo, 140)
+        metrics.max_width(self.project_combo, 220)
+        metrics.fixed_height(self.project_combo, 32)
         self.project_combo.currentIndexChanged.connect(
             self._on_project_index_changed
         )
@@ -289,14 +290,14 @@ class WorkspaceChatPage(Page):
             object_name="workspaceComposerBrowseButton",
             icon_size=16,
         )
-        self.project_browse_button.setFixedSize(32, 32)
+        metrics.fixed_size(self.project_browse_button, 32, 32)
         self.chat_dock.add_composer_tool(self.project_browse_button)
 
         self.agent_combo = MaterialComboBox(self.chat_dock, size="small")
         self.agent_combo.setObjectName("workspaceAgentCombo")
-        self.agent_combo.setMinimumWidth(112)
-        self.agent_combo.setMaximumWidth(168)
-        self.agent_combo.setFixedHeight(32)
+        metrics.min_width(self.agent_combo, 112)
+        metrics.max_width(self.agent_combo, 168)
+        metrics.fixed_height(self.agent_combo, 32)
         self.agent_combo.currentIndexChanged.connect(self._on_agent_index_changed)
         self.chat_dock.add_composer_tool(self.agent_combo)
 
@@ -671,8 +672,8 @@ class WorkspaceChatPage(Page):
         total = self.content_splitter.width()
         if total <= 0:
             return
-        target = min(700, max(480, int(total * 0.6)))
-        target = min(target, max(430, total - 340))
+        target = min(metrics.px(700), max(metrics.px(480), int(total * 0.6)))
+        target = min(target, max(metrics.px(430), total - metrics.px(340)))
         self.content_splitter.setSizes([max(0, total - target), target])
 
     def hide_markdown_panel(self) -> None:

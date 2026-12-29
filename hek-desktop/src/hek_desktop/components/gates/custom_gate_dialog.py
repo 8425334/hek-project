@@ -9,6 +9,7 @@ from typing import Any
 from PySide6.QtWidgets import QCheckBox, QComboBox, QDialog, QFormLayout, QHBoxLayout, QLineEdit, QVBoxLayout, QWidget
 
 from ...i18n import tr
+from ...ui import metrics
 from ...ui.style import apply_style, make_button, make_label
 
 CUSTOM_ID_RE = re.compile(r"^custom\.[a-z0-9][a-z0-9._-]*$")
@@ -33,12 +34,12 @@ class CustomGateDialog(QDialog):
         self._original_id = str((gate or {}).get("id") or "")
         data = dict(gate or {})
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 16, 20, 16)
-        layout.setSpacing(10)
+        metrics.margins(layout, 20, 16, 20, 16)
+        metrics.spacing(layout, 10)
         self.title_label = make_label(self.windowTitle(), "title_medium", parent=self)
         layout.addWidget(self.title_label)
         form = QFormLayout()
-        form.setSpacing(8)
+        metrics.spacing(form, 8)
         self.id_edit = QLineEdit(str(data.get("id") or "custom."), self)
         self.id_edit.setPlaceholderText("custom.my-check")
         form.addRow(tr("gates.custom.id"), self.id_edit)

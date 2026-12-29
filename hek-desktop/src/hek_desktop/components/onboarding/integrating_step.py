@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 
 from ...i18n import tr
 from ...theme import M3
+from ...ui import metrics
 from ...ui.spinner import RingSpinner
 from ...ui.style import make_button, make_label, set_label_color
 from ..output_log import OutputLogPanel
@@ -28,7 +29,7 @@ class IntegratingStep(QWidget):
         self._expanded = False
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(8)
+        metrics.spacing(layout, 8)
 
         self.title_label = make_label(
             tr("onboarding.integrating_title"), "title_large", parent=self
@@ -47,7 +48,7 @@ class IntegratingStep(QWidget):
         self.status_label = make_label("", "body_medium", parent=self, wrap=True)
         status_row = QHBoxLayout()
         status_row.setContentsMargins(0, 0, 0, 0)
-        status_row.setSpacing(10)
+        metrics.spacing(status_row, 10)
         status_row.addWidget(self.spinner, 0, Qt.AlignmentFlag.AlignVCenter)
         status_row.addWidget(self.status_label, 1, Qt.AlignmentFlag.AlignVCenter)
         layout.addLayout(status_row)
@@ -56,7 +57,7 @@ class IntegratingStep(QWidget):
             self,
             show_header=True,
         )
-        self.output_panel.setMinimumHeight(260)
+        metrics.min_height(self.output_panel, 260)
         self.output_panel.expand_toggled.connect(self._on_expand_toggled)
         layout.addWidget(self.output_panel, 1)
 

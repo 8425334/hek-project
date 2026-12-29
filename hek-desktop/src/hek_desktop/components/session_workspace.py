@@ -37,6 +37,7 @@ from ..theme import (
     make_font,
 )
 from .markdown_message import MarkdownMessageView
+from ..ui import metrics
 from ..ui.style import (
     make_button,
     make_icon_button,
@@ -132,7 +133,7 @@ class SessionWorkspacePanel(QFrame):
         super().__init__(parent)
         self.setObjectName("sessionWorkspacePanel")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setFixedWidth(348)
+        metrics.fixed_width(self, 348)
         self._events: list[dict[str, Any]] = []
         self._context: dict[str, Any] = {}
         self._insight: dict[str, Any] = {"requirements": [], "gates": [], "errors": []}
@@ -148,16 +149,16 @@ class SessionWorkspacePanel(QFrame):
         self._status = "idle"
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(10, 10, 10, 10)
-        layout.setSpacing(8)
+        metrics.margins(layout, 10, 10, 10, 10)
+        metrics.spacing(layout, 8)
 
         header = QHBoxLayout()
         header.setContentsMargins(0, 0, 0, 0)
-        header.setSpacing(6)
+        metrics.spacing(header, 6)
         self.icon_label = QLabel("dashboard", self)
         self.icon_label.setObjectName("sessionWorkspaceIcon")
         self.icon_label.setFont(icon_font(16))
-        self.icon_label.setFixedSize(20, 20)
+        metrics.fixed_size(self.icon_label, 20, 20)
         self.icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         set_label_color(self.icon_label, M3["primary"])
         header.addWidget(self.icon_label, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -176,7 +177,7 @@ class SessionWorkspacePanel(QFrame):
             object_name="sessionWorkspaceRefreshButton",
             icon_size=16,
         )
-        self.refresh_button.setFixedSize(26, 26)
+        metrics.fixed_size(self.refresh_button, 26, 26)
         header.addWidget(self.refresh_button, 0, Qt.AlignmentFlag.AlignVCenter)
         self.close_button = make_icon_button(
             "close",
@@ -186,7 +187,7 @@ class SessionWorkspacePanel(QFrame):
             object_name="sessionWorkspaceCloseButton",
             icon_size=16,
         )
-        self.close_button.setFixedSize(26, 26)
+        metrics.fixed_size(self.close_button, 26, 26)
         header.addWidget(self.close_button, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addLayout(header)
 
@@ -195,13 +196,13 @@ class SessionWorkspacePanel(QFrame):
         self.pending_host.setObjectName("sessionWorkspacePending")
         self.pending_layout = QVBoxLayout(self.pending_host)
         self.pending_layout.setContentsMargins(0, 0, 0, 0)
-        self.pending_layout.setSpacing(6)
+        metrics.spacing(self.pending_layout, 6)
         self.pending_host.hide()
         layout.addWidget(self.pending_host, 0)
 
         tabs = QHBoxLayout()
         tabs.setContentsMargins(0, 0, 0, 0)
-        tabs.setSpacing(4)
+        metrics.spacing(tabs, 4)
         self.tab_buttons: dict[str, Any] = {}
         for key in _TABS:
             button = make_button(
@@ -215,7 +216,7 @@ class SessionWorkspacePanel(QFrame):
             button.setAutoExclusive(True)
             button.setProperty("sessionTab", "true")
             button.setFont(make_font("label_medium"))
-            button.setFixedHeight(28)
+            metrics.fixed_height(button, 28)
             button.clicked.connect(lambda _checked=False, k=key: self.set_tab(k))
             tabs.addWidget(button, 1)
             self.tab_buttons[key] = button
@@ -236,8 +237,8 @@ class SessionWorkspacePanel(QFrame):
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
         )
         self.content_layout = QVBoxLayout(self.content)
-        self.content_layout.setContentsMargins(0, 0, 0, 4)
-        self.content_layout.setSpacing(8)
+        metrics.margins(self.content_layout, 0, 0, 0, 4)
+        metrics.spacing(self.content_layout, 8)
         self.scroll.setWidget(self.content)
         layout.addWidget(self.scroll, 1)
 
@@ -443,11 +444,11 @@ class SessionWorkspacePanel(QFrame):
         card = QFrame(self.pending_host)
         card.setObjectName("sessionWorkspacePendingCard")
         layout = QVBoxLayout(card)
-        layout.setContentsMargins(10, 8, 10, 8)
-        layout.setSpacing(6)
+        metrics.margins(layout, 10, 8, 10, 8)
+        metrics.spacing(layout, 6)
         header = QHBoxLayout()
         header.setContentsMargins(0, 0, 0, 0)
-        header.setSpacing(6)
+        metrics.spacing(header, 6)
         icon = QLabel("help", card)
         icon.setFont(icon_font(16))
         set_label_color(icon, M3["warning"])
@@ -487,7 +488,7 @@ class SessionWorkspacePanel(QFrame):
             )
             button.setProperty("compact", "true")
             button.setFont(make_font("label_medium"))
-            button.setFixedHeight(28)
+            metrics.fixed_height(button, 28)
             button.setMinimumWidth(0)
             button.setSizePolicy(
                 QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed
@@ -680,7 +681,7 @@ class SessionWorkspacePanel(QFrame):
     def _build_process_filters(self) -> QHBoxLayout:
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(3)
+        metrics.spacing(row, 3)
         for key in _FILTERS:
             button = make_button(
                 tr(f"session_workspace.filter_{key}"),
@@ -694,7 +695,7 @@ class SessionWorkspacePanel(QFrame):
             button.setChecked(key == self._process_filter)
             button.setProperty("sessionFilter", "true")
             button.setFont(make_font("label_small"))
-            button.setFixedHeight(24)
+            metrics.fixed_height(button, 24)
             button.clicked.connect(
                 lambda _checked=False, f=key: self._set_process_filter(f)
             )
@@ -740,19 +741,19 @@ class SessionWorkspacePanel(QFrame):
         row = QFrame(self.content)
         row.setObjectName("sessionWorkspaceRow")
         layout = QHBoxLayout(row)
-        layout.setContentsMargins(4, 4, 4, 4)
-        layout.setSpacing(6)
+        metrics.margins(layout, 4, 4, 4, 4)
+        metrics.spacing(layout, 6)
         icon = QLabel(str(event.get("icon") or "edit_note"), row)
         icon.setFont(icon_font(15))
         set_label_color(
             icon,
             M3["workspace_muted"] if thinking else M3["on_surface_variant"],
         )
-        icon.setFixedWidth(18)
+        metrics.fixed_width(icon, 18)
         layout.addWidget(icon, 0, Qt.AlignmentFlag.AlignTop)
         column = QVBoxLayout()
         column.setContentsMargins(0, 0, 0, 0)
-        column.setSpacing(1)
+        metrics.spacing(column, 1)
         text = self._wrap_label(
             str(event.get("text") or ""),
             "body_small",
@@ -794,18 +795,18 @@ class SessionWorkspacePanel(QFrame):
         header.setProperty("variant", "ghost")
         header.setProperty("compact", "true")
         header.setCursor(Qt.CursorShape.PointingHandCursor)
-        header.setFixedHeight(30)
+        metrics.fixed_height(header, 30)
         header.setMinimumWidth(0)
         header.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
         )
         row = QHBoxLayout(header)
-        row.setContentsMargins(8, 0, 6, 0)
-        row.setSpacing(6)
+        metrics.margins(row, 8, 0, 6, 0)
+        metrics.spacing(row, 6)
         icon = QLabel(icon_name, header)
         icon.setFont(icon_font(15))
         set_label_color(icon, icon_color or M3["workspace_accent_ink"])
-        icon.setFixedWidth(18)
+        metrics.fixed_width(icon, 18)
         icon.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         row.addWidget(icon, 0, Qt.AlignmentFlag.AlignVCenter)
         title_label = make_label(
@@ -851,8 +852,8 @@ class SessionWorkspacePanel(QFrame):
         body = QWidget(card)
         body.setObjectName("sessionWorkspaceCollapseBody")
         body_layout = QVBoxLayout(body)
-        body_layout.setContentsMargins(10, 0, 10, 8)
-        body_layout.setSpacing(4)
+        metrics.margins(body_layout, 10, 0, 10, 8)
+        metrics.spacing(body_layout, 4)
         layout.addWidget(body)
 
         def apply_state() -> None:
@@ -898,12 +899,12 @@ class SessionWorkspacePanel(QFrame):
         card = QFrame(self.content)
         card.setObjectName("sessionWorkspaceCard")
         layout = QVBoxLayout(card)
-        layout.setContentsMargins(10, 8, 10, 8)
-        layout.setSpacing(4)
+        metrics.margins(layout, 10, 8, 10, 8)
+        metrics.spacing(layout, 4)
         live = bool(event.get("live"))
         header = QHBoxLayout()
         header.setContentsMargins(0, 0, 0, 0)
-        header.setSpacing(6)
+        metrics.spacing(header, 6)
         header.addWidget(
             make_label(
                 str(event.get("agent") or tr("workspace.chat.title")),
@@ -928,7 +929,7 @@ class SessionWorkspacePanel(QFrame):
         toggle.setObjectName("sessionWorkspaceCollapseToggle")
         toggle.setProperty("variant", "icon")
         toggle.setFont(icon_font(18))
-        toggle.setFixedSize(22, 22)
+        metrics.fixed_size(toggle, 22, 22)
         toggle.setCursor(Qt.CursorShape.PointingHandCursor)
         toggle.setCheckable(False)
         header.addWidget(toggle, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -1041,11 +1042,11 @@ class SessionWorkspacePanel(QFrame):
         card.setObjectName("sessionWorkspaceCard")
         card.setProperty("tone", "error")
         layout = QVBoxLayout(card)
-        layout.setContentsMargins(10, 8, 10, 8)
-        layout.setSpacing(4)
+        metrics.margins(layout, 10, 8, 10, 8)
+        metrics.spacing(layout, 4)
         header = QHBoxLayout()
         header.setContentsMargins(0, 0, 0, 0)
-        header.setSpacing(6)
+        metrics.spacing(header, 6)
         icon = QLabel("error", card)
         icon.setFont(icon_font(15))
         set_label_color(icon, M3["error"])
@@ -1077,15 +1078,16 @@ class SessionWorkspacePanel(QFrame):
             parent=self.content,
             align=Qt.AlignmentFlag.AlignCenter,
         )
-        label.setContentsMargins(12, 24, 12, 24)
+        pad_h, pad_v = metrics.px(12), metrics.px(24)
+        label.setContentsMargins(pad_h, pad_v, pad_h, pad_v)
         return label
 
     def _card(self) -> tuple[QFrame, QVBoxLayout]:
         card = QFrame(self.content)
         card.setObjectName("sessionWorkspaceCard")
         layout = QVBoxLayout(card)
-        layout.setContentsMargins(10, 8, 10, 8)
-        layout.setSpacing(4)
+        metrics.margins(layout, 10, 8, 10, 8)
+        metrics.spacing(layout, 4)
         return card, layout
 
     def _section_title(self, layout: QVBoxLayout, text: str) -> None:
@@ -1208,7 +1210,7 @@ class SessionWorkspacePanel(QFrame):
             card, layout = self._card()
             header = QHBoxLayout()
             header.setContentsMargins(0, 0, 0, 0)
-            header.setSpacing(6)
+            metrics.spacing(header, 6)
             header.addWidget(
                 self._wrap_label(
                     str(item.get("requirement_id") or "—"),
@@ -1288,7 +1290,7 @@ class SessionWorkspacePanel(QFrame):
             card, layout = self._card()
             header = QHBoxLayout()
             header.setContentsMargins(0, 0, 0, 0)
-            header.setSpacing(6)
+            metrics.spacing(header, 6)
             stage = str(item.get("stage") or "—")
             tier = str(item.get("tier") or "")
             header.addWidget(

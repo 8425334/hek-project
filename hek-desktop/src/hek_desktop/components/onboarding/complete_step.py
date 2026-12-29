@@ -7,6 +7,7 @@ from PySide6.QtWidgets import QListWidget, QListWidgetItem, QVBoxLayout, QWidget
 from ...i18n import tr
 from ...services.core_i18n import localize_check_message, localize_check_name
 from ...theme import M3
+from ...ui import metrics
 from ...ui.style import make_label
 from ..output_log import OutputLogPanel
 
@@ -25,7 +26,7 @@ class CompleteStep(QWidget):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(8)
+        metrics.spacing(layout, 8)
 
         self.title_label = make_label(tr("onboarding.done.title"), "title_large", parent=self)
         self.summary_label = make_label(
@@ -42,7 +43,7 @@ class CompleteStep(QWidget):
         layout.addWidget(self.checks_title)
         self.checks_list = QListWidget(self)
         self.checks_list.setObjectName("onboardingCheckList")
-        self.checks_list.setFixedHeight(190)
+        metrics.fixed_height(self.checks_list, 190)
         self.checks_list.setSelectionMode(QListWidget.SelectionMode.NoSelection)
         layout.addWidget(self.checks_list)
 
@@ -79,7 +80,7 @@ class CompleteStep(QWidget):
             self.output_host.setVisible(False)
             return
         panel.set_expand_visible(False)
-        panel.setMinimumHeight(240)
+        metrics.min_height(panel, 240)
         self._output_layout.addWidget(panel)
         panel.show()
         self.output_title.setVisible(True)
@@ -108,7 +109,9 @@ class CompleteStep(QWidget):
             item.setToolTip(message)
             self.checks_list.addItem(item)
         rows = max(1, self.checks_list.count())
-        self.checks_list.setFixedHeight(min(190, max(44, rows * 26 + 10)))
+        self.checks_list.setFixedHeight(
+            min(metrics.px(190), max(metrics.px(44), rows * metrics.px(26) + metrics.px(10)))
+        )
         placeholders = self._check_result.get("placeholders") or []
         self.placeholders_label.setVisible(bool(placeholders))
 

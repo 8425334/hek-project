@@ -5,6 +5,7 @@ from __future__ import annotations
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 
 from ...i18n import tr
+from ...ui import metrics
 from ...ui.style import make_label
 from ..gates.panel import GatesConfigPanel
 
@@ -13,8 +14,8 @@ class GatesSettingsSection(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 16, 24, 24)
-        layout.setSpacing(10)
+        metrics.margins(layout, 24, 16, 24, 24)
+        metrics.spacing(layout, 10)
         self.heading_label = make_label(tr("gates.settings.heading"), "title_medium", parent=self)
         self.hint_label = make_label(tr("gates.settings.hint"), "body_small", parent=self, wrap=True)
         layout.addWidget(self.heading_label)

@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from ...i18n import tr
+from ...ui import metrics
 from ...ui.style import make_button, make_label, make_progress, set_label_color
 from ...ui.time_format import format_display_time
 from ...ui.widgets import MaterialLineEdit
@@ -33,9 +34,9 @@ class GatesRunPanel(QWidget):
         self._running = False
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(10)
+        metrics.spacing(layout, 10)
         controls = QHBoxLayout()
-        controls.setSpacing(8)
+        metrics.spacing(controls, 8)
         self.stage_combo = QComboBox(self)
         for stage in ("review", "sync"):
             self.stage_combo.addItem(stage, stage)
@@ -83,7 +84,7 @@ class GatesRunPanel(QWidget):
         history_header.addWidget(self.refresh_reports_button)
         layout.addLayout(history_header)
         self.reports_list = QListWidget(self)
-        self.reports_list.setFixedHeight(110)
+        metrics.fixed_height(self.reports_list, 110)
         layout.addWidget(self.reports_list)
 
     def _start(self) -> None:

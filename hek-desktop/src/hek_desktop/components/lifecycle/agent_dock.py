@@ -41,6 +41,7 @@ from ...theme import (
     theme_manager,
 )
 from ..markdown_message import MarkdownMessageView
+from ...ui import metrics
 from ...ui.spinner import RingSpinner
 from ...ui.style import (
     make_button,
@@ -204,7 +205,7 @@ class AgentDock(QFrame):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("card")
-        self.setMinimumWidth(340)
+        metrics.min_width(self, 340)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self._agent_name = "Claude Code"
         self._context_id = ""
@@ -240,16 +241,16 @@ class AgentDock(QFrame):
     # ── layout ────────────────────────────────────────────────────────────
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 12, 16, 12)
-        layout.setSpacing(8)
+        metrics.margins(layout, 16, 12, 16, 12)
+        metrics.spacing(layout, 8)
 
         header = QHBoxLayout()
         header.setContentsMargins(0, 0, 0, 0)
-        header.setSpacing(8)
+        metrics.spacing(header, 8)
         self.agent_icon = QLabel("smart_toy", self)
         self.agent_icon.setObjectName("agentDockIcon")
         self.agent_icon.setFont(icon_font(17))
-        self.agent_icon.setFixedSize(24, 24)
+        metrics.fixed_size(self.agent_icon, 24, 24)
         self.agent_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
         header.addWidget(self.agent_icon)
         titles = QVBoxLayout()
@@ -279,8 +280,8 @@ class AgentDock(QFrame):
         self.feed = QWidget(self.scroll)
         self.feed.setObjectName("agentFeed")
         self.feed_layout = QVBoxLayout(self.feed)
-        self.feed_layout.setContentsMargins(0, 4, 2, 4)
-        self.feed_layout.setSpacing(10)
+        metrics.margins(self.feed_layout, 0, 4, 2, 4)
+        metrics.spacing(self.feed_layout, 10)
         self.feed_layout.addStretch(1)
         self.scroll.setWidget(self.feed)
         scrollbar = self.scroll.verticalScrollBar()
@@ -293,7 +294,7 @@ class AgentDock(QFrame):
         self.quick_row_host.setVisible(False)
         self.quick_row = QHBoxLayout(self.quick_row_host)
         self.quick_row.setContentsMargins(0, 0, 0, 0)
-        self.quick_row.setSpacing(6)
+        metrics.spacing(self.quick_row, 6)
         self.quick_buttons: list[QPushButton] = []
         for index, key in enumerate(_QUICK_PROMPTS):
             button = _compact_button("", "outlined", None, self.quick_row_host)
@@ -308,15 +309,15 @@ class AgentDock(QFrame):
 
         composer_field = QVBoxLayout()
         composer_field.setContentsMargins(0, 0, 0, 0)
-        composer_field.setSpacing(6)
+        metrics.spacing(composer_field, 6)
         self.auxiliary_tag = QFrame(self)
         self.auxiliary_tag.setObjectName("agentAuxTag")
         self.auxiliary_tag.setSizePolicy(
             QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
         )
         tag_layout = QHBoxLayout(self.auxiliary_tag)
-        tag_layout.setContentsMargins(8, 2, 4, 2)
-        tag_layout.setSpacing(4)
+        metrics.margins(tag_layout, 8, 2, 4, 2)
+        metrics.spacing(tag_layout, 4)
         self.auxiliary_tag_icon = QLabel("", self.auxiliary_tag)
         self.auxiliary_tag_icon.setFont(icon_font(14))
         set_label_color(self.auxiliary_tag_icon, M3["primary"])
@@ -329,7 +330,7 @@ class AgentDock(QFrame):
         self.auxiliary_tag_remove = QPushButton("close", self.auxiliary_tag)
         self.auxiliary_tag_remove.setProperty("variant", "icon")
         self.auxiliary_tag_remove.setFont(icon_font(14))
-        self.auxiliary_tag_remove.setFixedSize(18, 18)
+        metrics.fixed_size(self.auxiliary_tag_remove, 18, 18)
         self.auxiliary_tag_remove.setCursor(Qt.CursorShape.PointingHandCursor)
         self.auxiliary_tag_remove.clicked.connect(self.clear_auxiliary_action)
         tag_layout.addWidget(self.auxiliary_tag_remove)
@@ -353,11 +354,11 @@ class AgentDock(QFrame):
             Qt.WidgetAttribute.WA_StyledBackground, True
         )
         prompt_layout = QVBoxLayout(self.permission_prompt)
-        prompt_layout.setContentsMargins(10, 8, 10, 8)
-        prompt_layout.setSpacing(6)
+        metrics.margins(prompt_layout, 10, 8, 10, 8)
+        metrics.spacing(prompt_layout, 6)
         prompt_header = QHBoxLayout()
         prompt_header.setContentsMargins(0, 0, 0, 0)
-        prompt_header.setSpacing(6)
+        metrics.spacing(prompt_header, 6)
         self.permission_prompt_icon = QLabel("help", self.permission_prompt)
         self.permission_prompt_icon.setFont(icon_font(16))
         set_label_color(self.permission_prompt_icon, M3["warning"])
@@ -383,7 +384,7 @@ class AgentDock(QFrame):
         prompt_layout.addWidget(self.permission_prompt_message)
         self.permission_prompt_options = QHBoxLayout()
         self.permission_prompt_options.setContentsMargins(0, 0, 0, 0)
-        self.permission_prompt_options.setSpacing(6)
+        metrics.spacing(self.permission_prompt_options, 6)
         prompt_layout.addLayout(self.permission_prompt_options)
         self.permission_prompt.hide()
         input_layout.addWidget(self.permission_prompt)
@@ -391,8 +392,15 @@ class AgentDock(QFrame):
         self.input_field.setObjectName("agentInputField")
         input_font = make_font("body_medium")
         self.input_field.setFont(input_font)
-        line_height = QFontMetrics(input_font).lineSpacing()
-        self.input_field.setFixedHeight(max(72, line_height * 3 + 16))
+
+        def _apply_input_height() -> None:
+            line_height = QFontMetrics(self.input_field.font()).lineSpacing()
+            self.input_field.setFixedHeight(
+                max(metrics.px(72), line_height * 3 + metrics.px(16))
+            )
+
+        _apply_input_height()
+        metrics.bind(self.input_field, _apply_input_height)
         self.input_field.returnPressed.connect(self._try_send)
         self.input_field.activated.connect(self._show_auxiliary_popup)
         self.input_field.dismissed.connect(self._hide_auxiliary_popup)
@@ -400,11 +408,11 @@ class AgentDock(QFrame):
         self.input_field.focusChanged.connect(self._on_input_focus_changed)
         input_layout.addWidget(self.input_field)
         toolbar = QHBoxLayout()
-        toolbar.setContentsMargins(10, 2, 8, 8)
-        toolbar.setSpacing(6)
+        metrics.margins(toolbar, 10, 2, 8, 8)
+        metrics.spacing(toolbar, 6)
         self.permission_combo = MaterialComboBox(self.composer_frame, size="small")
         self.permission_combo.setObjectName("agentPermissionModeCombo")
-        self.permission_combo.setMinimumWidth(150)
+        metrics.min_width(self.permission_combo, 150)
         for mode, _label_key, _desc_key in _PERMISSION_MODES:
             self.permission_combo.addItem("", mode)
         default_index = self.permission_combo.findData("approve-reads")
@@ -420,7 +428,7 @@ class AgentDock(QFrame):
         self.send_button.setProperty("variant", "primary")
         self.send_button.setProperty("action", "send")
         self.send_button.setFont(icon_font(15))
-        self.send_button.setFixedSize(26, 26)
+        metrics.fixed_size(self.send_button, 26, 26)
         self.send_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.send_button.clicked.connect(self._on_send_button_clicked)
         toolbar.addWidget(self.send_button, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -450,8 +458,8 @@ class AgentDock(QFrame):
         shadow.setColor(QColor(0, 0, 0, 60))
         popup.setGraphicsEffect(shadow)
         outer = QVBoxLayout(popup)
-        outer.setContentsMargins(12, 10, 12, 12)
-        outer.setSpacing(8)
+        metrics.margins(outer, 12, 10, 12, 12)
+        metrics.spacing(outer, 8)
         self.auxiliary_title_label = make_label(
             "", "label_medium", color=M3["on_surface_variant"], parent=popup
         )
@@ -461,7 +469,7 @@ class AgentDock(QFrame):
         outer.addWidget(self.auxiliary_title_label)
         cards = QHBoxLayout()
         cards.setContentsMargins(0, 0, 0, 0)
-        cards.setSpacing(8)
+        metrics.spacing(cards, 8)
         self.auxiliary_action_buttons: dict[str, QPushButton] = {}
         self._auxiliary_action_labels: dict[str, tuple[QLabel, QLabel]] = {}
         for action, key, desc_key, icon_name in _AUXILIARY_ITEMS:
@@ -471,17 +479,17 @@ class AgentDock(QFrame):
             button.setSizePolicy(
                 QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
             )
-            button.setMinimumHeight(76)
+            metrics.min_height(button, 76)
             inner = QVBoxLayout(button)
-            inner.setContentsMargins(10, 9, 10, 9)
-            inner.setSpacing(4)
+            metrics.margins(inner, 10, 9, 10, 9)
+            metrics.spacing(inner, 4)
             head = QHBoxLayout()
             head.setContentsMargins(0, 0, 0, 0)
-            head.setSpacing(6)
+            metrics.spacing(head, 6)
             icon = QLabel(icon_name, button)
             icon.setFont(icon_font(18))
             set_label_color(icon, M3["primary"])
-            icon.setFixedSize(22, 22)
+            metrics.fixed_size(icon, 22, 22)
             icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
             title_label = make_label("", "label_medium", parent=button)
             head.addWidget(icon)
@@ -843,12 +851,14 @@ class AgentDock(QFrame):
         preview = self._collapsed_stream_preview(text)
         if not preview:
             return ""
-        if label is not None and label.width() > 40:
-            metrics = QFontMetrics(label.font())
+        if label is not None and label.width() > metrics.px(40):
+            font_metrics = QFontMetrics(label.font())
             # Account for the QLabel stylesheet padding/border so the elided
             # line is never clipped by the card edge.
-            available = max(24, label.width() - 20)
-            return metrics.elidedText(preview, Qt.TextElideMode.ElideRight, available)
+            available = max(metrics.px(24), label.width() - metrics.px(20))
+            return font_metrics.elidedText(
+                preview, Qt.TextElideMode.ElideRight, available
+            )
         if len(preview) > 100:
             return preview[:99].rstrip() + "…"
         return preview
@@ -1129,8 +1139,8 @@ class AgentDock(QFrame):
         if popup is None:
             return
         width = min(
-            max(320, self.input_field.width()),
-            max(280, self.width() - 16),
+            max(metrics.px(320), self.input_field.width()),
+            max(metrics.px(280), self.width() - metrics.px(16)),
         )
         popup.setFixedWidth(width)
         layout = popup.layout()
@@ -1142,15 +1152,17 @@ class AgentDock(QFrame):
         )
         origin = self.input_field.mapTo(self, QPoint(0, 0))
         x = origin.x()
-        if x + width > self.width() - 8:
-            x = max(8, self.width() - width - 8)
-        y = origin.y() - height - 10
-        if y < 8:
+        margin = metrics.px(8)
+        gap = metrics.px(10)
+        if x + width > self.width() - margin:
+            x = max(margin, self.width() - width - margin)
+        y = origin.y() - height - gap
+        if y < margin:
             y = min(
-                self.height() - height - 8,
-                origin.y() + self.input_field.height() + 10,
+                self.height() - height - margin,
+                origin.y() + self.input_field.height() + gap,
             )
-        popup.setGeometry(x, max(8, y), width, height)
+        popup.setGeometry(x, max(margin, y), width, height)
 
     def _choose_auxiliary_action(self, action: str) -> None:
         self._hide_auxiliary_popup()
@@ -1243,7 +1255,7 @@ class AgentDock(QFrame):
                     align=Qt.AlignmentFlag.AlignCenter,
                 )
                 self.empty_label.setText(tr(self._empty_key))
-                self.feed_layout.addSpacing(28)
+                self.feed_layout.addSpacing(metrics.px(28))
                 self.feed_layout.addWidget(self.empty_label)
                 self.feed_layout.addStretch(1)
             else:
@@ -1284,14 +1296,14 @@ class AgentDock(QFrame):
     def _build_user_bubble(self, text: str) -> QWidget:
         row = QWidget(self.feed)
         layout = QHBoxLayout(row)
-        layout.setContentsMargins(64, 0, 0, 0)
+        metrics.margins(layout, 64, 0, 0, 0)
         layout.setSpacing(0)
         layout.addStretch(1)
         bubble = QFrame(row)
         bubble.setObjectName("agentUserBubble")
-        bubble.setMaximumWidth(620)
+        metrics.max_width(bubble, 620)
         bubble_layout = QVBoxLayout(bubble)
-        bubble_layout.setContentsMargins(10, 7, 10, 7)
+        metrics.margins(bubble_layout, 10, 7, 10, 7)
         label = make_label(text, "body_medium", parent=bubble, wrap=True)
         bubble_layout.addWidget(label)
         layout.addWidget(bubble, 0)
@@ -1301,20 +1313,20 @@ class AgentDock(QFrame):
         card = QFrame(self.feed)
         card.setObjectName("agentMessageCard")
         outer = QHBoxLayout(card)
-        outer.setContentsMargins(0, 2, 0, 2)
-        outer.setSpacing(8)
+        metrics.margins(outer, 0, 2, 0, 2)
+        metrics.spacing(outer, 8)
         avatar = QLabel("smart_toy", card)
         avatar.setObjectName("agentMessageAvatar")
         avatar.setFont(icon_font(16))
-        avatar.setFixedSize(22, 22)
+        metrics.fixed_size(avatar, 22, 22)
         avatar.setAlignment(Qt.AlignmentFlag.AlignCenter)
         outer.addWidget(avatar, 0, Qt.AlignmentFlag.AlignTop)
         column = QVBoxLayout()
         column.setContentsMargins(0, 0, 0, 0)
-        column.setSpacing(4)
+        metrics.spacing(column, 4)
         meta = QHBoxLayout()
         meta.setContentsMargins(0, 0, 0, 0)
-        meta.setSpacing(6)
+        metrics.spacing(meta, 6)
         name = make_label(
             str(event.get("agent") or self._agent_name), "label_medium", parent=card
         )
@@ -1358,11 +1370,11 @@ class AgentDock(QFrame):
         card.setObjectName("agentQuestionCard")
         card.setProperty("resolved", "true" if resolved else "false")
         layout = QVBoxLayout(card)
-        layout.setContentsMargins(12, 10, 12, 10)
-        layout.setSpacing(6)
+        metrics.margins(layout, 12, 10, 12, 10)
+        metrics.spacing(layout, 6)
         header = QHBoxLayout()
         header.setContentsMargins(0, 0, 0, 0)
-        header.setSpacing(6)
+        metrics.spacing(header, 6)
         icon = QLabel(
             "cancel" if cancelled else ("check_circle" if resolved else "help"), card
         )
@@ -1402,7 +1414,7 @@ class AgentDock(QFrame):
             for label in labels:
                 row = QHBoxLayout()
                 row.setContentsMargins(0, 0, 0, 0)
-                row.setSpacing(6)
+                metrics.spacing(row, 6)
                 check = QLabel("check", card)
                 check.setFont(icon_font(16))
                 set_label_color(check, M3["success"])
@@ -1465,16 +1477,16 @@ class AgentDock(QFrame):
         card.setProperty("expanded", "true" if expanded else "false")
         layout = QVBoxLayout(card)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(2)
+        metrics.spacing(layout, 2)
         toggle = QPushButton(card)
         toggle.setObjectName("agentPermissionToggle")
         toggle.setProperty("variant", "ghost")
         toggle.setProperty("compact", "true")
         toggle.setCursor(Qt.CursorShape.PointingHandCursor)
-        toggle.setFixedHeight(28)
+        metrics.fixed_height(toggle, 28)
         header = QHBoxLayout(toggle)
-        header.setContentsMargins(4, 0, 4, 0)
-        header.setSpacing(6)
+        metrics.margins(header, 4, 0, 4, 0)
+        metrics.spacing(header, 6)
         icon = QLabel(
             "cancel" if cancelled else ("check_circle" if resolved else "help"),
             toggle,
@@ -1510,8 +1522,8 @@ class AgentDock(QFrame):
         detail_host = QWidget(card)
         detail_host.setObjectName("agentPermissionDetails")
         details = QVBoxLayout(detail_host)
-        details.setContentsMargins(26, 0, 4, 4)
-        details.setSpacing(2)
+        metrics.margins(details, 26, 0, 4, 4)
+        metrics.spacing(details, 2)
         if event.get("text"):
             details.addWidget(
                 make_label(
@@ -1536,7 +1548,7 @@ class AgentDock(QFrame):
             for label in labels:
                 row = QHBoxLayout()
                 row.setContentsMargins(0, 0, 0, 0)
-                row.setSpacing(6)
+                metrics.spacing(row, 6)
                 check = QLabel("check", detail_host)
                 check.setFont(icon_font(16))
                 set_label_color(check, M3["success"])
@@ -1610,16 +1622,16 @@ class AgentDock(QFrame):
         card.setProperty("expanded", "true" if expanded else "false")
         layout = QVBoxLayout(card)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(2)
+        metrics.spacing(layout, 2)
         toggle = QPushButton(card)
         toggle.setObjectName("agentToolGroupToggle")
         toggle.setProperty("variant", "ghost")
         toggle.setProperty("compact", "true")
         toggle.setCursor(Qt.CursorShape.PointingHandCursor)
-        toggle.setFixedHeight(28)
+        metrics.fixed_height(toggle, 28)
         header = QHBoxLayout(toggle)
-        header.setContentsMargins(4, 0, 4, 0)
-        header.setSpacing(6)
+        metrics.margins(header, 4, 0, 4, 0)
+        metrics.spacing(header, 6)
         icon = QLabel("build", toggle)
         icon.setFont(icon_font(16))
         set_label_color(icon, M3["on_surface_variant"])
@@ -1643,14 +1655,14 @@ class AgentDock(QFrame):
         detail_host = QWidget(card)
         detail_host.setObjectName("agentToolGroupDetails")
         details = QVBoxLayout(detail_host)
-        details.setContentsMargins(26, 0, 4, 4)
-        details.setSpacing(2)
+        metrics.margins(details, 26, 0, 4, 4)
+        metrics.spacing(details, 2)
         for label in labels:
             item = QWidget(detail_host)
             item.setObjectName("agentToolCallRow")
             item_layout = QHBoxLayout(item)
             item_layout.setContentsMargins(0, 0, 0, 0)
-            item_layout.setSpacing(6)
+            metrics.spacing(item_layout, 6)
             dot = QLabel("build", item)
             dot.setFont(icon_font(14))
             set_label_color(dot, M3["on_surface_variant"])
@@ -1696,11 +1708,11 @@ class AgentDock(QFrame):
         card.setObjectName("agentGateCard")
         card.setProperty("tone", "success" if ok else "error")
         layout = QVBoxLayout(card)
-        layout.setContentsMargins(10, 6, 10, 6)
-        layout.setSpacing(3)
+        metrics.margins(layout, 10, 6, 10, 6)
+        metrics.spacing(layout, 3)
         header = QHBoxLayout()
         header.setContentsMargins(0, 0, 0, 0)
-        header.setSpacing(6)
+        metrics.spacing(header, 6)
         icon = QLabel("check_circle" if ok else "error", card)
         icon.setFont(icon_font(18))
         set_label_color(icon, M3["success"] if ok else M3["error"])
@@ -1727,20 +1739,20 @@ class AgentDock(QFrame):
         card = QFrame(self.feed)
         card.setObjectName("agentMessageCard")
         outer = QHBoxLayout(card)
-        outer.setContentsMargins(0, 2, 0, 2)
-        outer.setSpacing(8)
+        metrics.margins(outer, 0, 2, 0, 2)
+        metrics.spacing(outer, 8)
         avatar = QLabel("smart_toy", card)
         avatar.setObjectName("agentMessageAvatar")
         avatar.setFont(icon_font(16))
-        avatar.setFixedSize(22, 22)
+        metrics.fixed_size(avatar, 22, 22)
         avatar.setAlignment(Qt.AlignmentFlag.AlignCenter)
         outer.addWidget(avatar, 0, Qt.AlignmentFlag.AlignTop)
         column = QVBoxLayout()
         column.setContentsMargins(0, 0, 0, 0)
-        column.setSpacing(4)
+        metrics.spacing(column, 4)
         header = QHBoxLayout()
         header.setContentsMargins(0, 0, 0, 0)
-        header.setSpacing(6)
+        metrics.spacing(header, 6)
         header.addWidget(
             make_label(
                 str(event.get("agent") or self._agent_name), "label_medium", parent=card
@@ -1762,7 +1774,7 @@ class AgentDock(QFrame):
         toggle.setObjectName("agentStreamToggle")
         toggle.setProperty("variant", "icon")
         toggle.setFont(icon_font(18))
-        toggle.setFixedSize(24, 24)
+        metrics.fixed_size(toggle, 24, 24)
         toggle.setCursor(Qt.CursorShape.PointingHandCursor)
         toggle_tip = tr(
             "workflow.agent.expand_output"
@@ -1801,8 +1813,8 @@ class AgentDock(QFrame):
         row = QFrame(self.feed)
         row.setObjectName("agentActivityRow")
         layout = QHBoxLayout(row)
-        layout.setContentsMargins(4, 2, 4, 2)
-        layout.setSpacing(6)
+        metrics.margins(layout, 4, 2, 4, 2)
+        metrics.spacing(layout, 6)
         icon = QLabel(str(event.get("icon") or "edit_note"), row)
         icon.setFont(icon_font(16))
         set_label_color(icon, M3["on_surface_variant"])
@@ -1849,8 +1861,8 @@ class AgentDock(QFrame):
     def _build_thinking_row(self, text: str) -> QWidget:
         row = QWidget(self.feed)
         layout = QHBoxLayout(row)
-        layout.setContentsMargins(4, 4, 4, 4)
-        layout.setSpacing(8)
+        metrics.margins(layout, 4, 4, 4, 4)
+        metrics.spacing(layout, 8)
         spinner = RingSpinner(14, 2.0, row)
         spinner.start()
         layout.addWidget(spinner)
@@ -1869,8 +1881,8 @@ class AgentDock(QFrame):
         card = QFrame(self.feed)
         card.setObjectName("agentErrorCard")
         layout = QHBoxLayout(card)
-        layout.setContentsMargins(10, 8, 10, 8)
-        layout.setSpacing(6)
+        metrics.margins(layout, 10, 8, 10, 8)
+        metrics.spacing(layout, 6)
         icon = QLabel("error", card)
         icon.setFont(icon_font(18))
         set_label_color(icon, M3["error"])
@@ -1885,8 +1897,8 @@ class AgentDock(QFrame):
 
     def _build_actions_row(self, parent: QWidget, actions: list[Any]) -> QHBoxLayout:
         row = QHBoxLayout()
-        row.setContentsMargins(0, 2, 0, 0)
-        row.setSpacing(6)
+        metrics.margins(row, 0, 2, 0, 0)
+        metrics.spacing(row, 6)
         for action in actions:
             if not isinstance(action, dict):
                 continue
