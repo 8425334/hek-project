@@ -205,6 +205,7 @@ class ConversationStore:
             return state
         conversations: list[dict[str, Any]] = []
         seen: set[str] = set()
+        preferred_active: list[str] = []
         try:
             paths = sorted(self._base.glob("*.json"))
         except OSError:
@@ -222,6 +223,7 @@ class ConversationStore:
             raw = payload.get("conversations")
             if not isinstance(raw, list):
                 continue
+            preferred_active.append(str(payload.get("active_id") or ""))
             for item in raw:
                 conversation = _normalize_conversation(item)
                 if conversation is None or conversation["id"] in seen:
@@ -232,7 +234,15 @@ class ConversationStore:
         conversations.sort(key=lambda item: str(item.get("updated_at") or ""), reverse=True)
         state["conversations"] = conversations[:_MAX_CONVERSATIONS]
         if conversations:
-            state["active_id"] = str(conversations[0]["id"])
+            active_id = next(
+                (
+                    candidate
+                    for candidate in reversed(preferred_active)
+                    if any(item["id"] == candidate for item in conversations)
+                ),
+                "",
+            )
+            state["active_id"] = active_id or str(conversations[0]["id"])
         return state
 
     def save(self, key: str = WORKBENCH_KEY, state: dict[str, Any] | None = None) -> Path:

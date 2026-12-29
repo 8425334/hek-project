@@ -20,6 +20,16 @@ _INLINE_CODE_RE = re.compile(r"`([^`]+)`")
 _BOLD_RE = re.compile(r"\*\*([^*]+)\*\*")
 _ITALIC_RE = re.compile(r"(?<!\*)\*([^*]+)\*(?!\*)")
 _LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
+_TABLE_SEP_RE = re.compile(r"^\s*\|?[\s:-]+\|[\s|:-]*$")
+
+
+def _table_cells(line: str) -> list[str]:
+    stripped = line.strip()
+    if stripped.startswith("|"):
+        stripped = stripped[1:]
+    if stripped.endswith("|"):
+        stripped = stripped[:-1]
+    return [cell.strip() for cell in stripped.split("|")]
 
 
 def _fallback_inline(text: str) -> str:
@@ -59,7 +69,7 @@ def _fallback_markdown(text: str) -> str:
             list_items.clear()
             list_tag = ""
 
-    for line in lines:
+    for index, line in enumerate(lines):
         if _FENCE_RE.match(line.strip()):
             flush_paragraph()
             flush_list()
@@ -97,6 +107,36 @@ def _fallback_markdown(text: str) -> str:
                 + _fallback_inline(stripped.lstrip("> ").strip())
                 + "</blockquote>"
             )
+            continue
+        if (
+            "|" in stripped
+            and index + 1 < len(lines)
+            and _TABLE_SEP_RE.match(lines[index + 1])
+        ):
+            flush_paragraph()
+            flush_list()
+            headers = _table_cells(stripped)
+            header_html = "".join(
+                f"<th>{_fallback_inline(cell)}</th>" for cell in headers
+            )
+            rows: list[str] = []
+            cursor = index + 2
+            while cursor < len(lines) and "|" in lines[cursor] and lines[cursor].strip():
+                rows.append(
+                    "<tr>"
+                    + "".join(
+                        f"<td>{_fallback_inline(cell)}</td>"
+                        for cell in _table_cells(lines[cursor])
+                    )
+                    + "</tr>"
+                )
+                cursor += 1
+            blocks.append(
+                "<table><thead><tr>" + header_html + "</tr></thead><tbody>"
+                + "".join(rows)
+                + "</tbody></table>"
+            )
+            index = cursor - 1
             continue
         unordered = _UL_RE.match(line)
         ordered = _OL_RE.match(line)

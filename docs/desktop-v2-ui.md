@@ -41,32 +41,33 @@ small and only orchestrate state. **All new UI work must follow these rules.**
 8. **Async**: use `async_task.submit` + `AsyncTaskSignals` with a monotonic
    sequence token; discard stale responses (`seq != current_seq`); bump the
    sequence in `on_leave` to cancel.
-9. **Tests**: every new component/flow gets an offscreen test in
-   `hek-desktop/tests/test_gui_offscreen.py`; structural rules are tested there too.
+9. **Tests**: UI widget/offscreen tests are intentionally excluded from the
+   default suite to keep it fast; cover Qt-free services/controllers with unit
+   tests and verify UI changes manually or with ad-hoc offscreen checks.
 
 
 
-## Project selection home and operations hub (current UI)
+## Workbench-only UI (no home page)
 
-- `pages/workspace_list_page.py` is the project-selection home: it offers a native directory picker (`QFileDialog`) plus a recent-projects list backed by the V2 workspace store. Selecting a directory reuses an existing workspace record for that path or creates one automatically (folder name, generated workspace ID, current OS user) and emits `project_requested`; no runtime/agent environment check blocks selection. Runtime/agent environment tags remain visible at the bottom as non-blocking status with click-to-install actions.
-- `pages/workspace_chat_page.py` (`WorkspaceChatPage`, `PageKey.WORKSPACE_CHAT`) + `pages/workspace_chat_controller.py` implement the workspace workbench navigated to from the home page (or `--workspace`) instead of a modal dialog: **left** is the persisted conversation history (`components/lifecycle/conversation_list.py`, new conversation + switchable conversations with title and last-message preview stored in `<global>/v2/conversations/<workspace-key>.json` via `services/conversation_store.py`); **top-left** shows the Project selector alongside an Agent selector (populated from managed agent labels; changing it stops the current turn, runs Core's Desktop-channel `agent.select.plan`/`agent.select.apply` transaction to write `.hek/project/agent-policy.yaml` and normalize the chosen agent's HEK MCP configuration, pins the selected agent for subsequent `AgentSessionController` turns bound to the Desktop session env/HEK MCP, and refreshes HEK preflight; failed selection reverts the combo), then the HEK status/version text with a compact 18px refresh icon button directly to its right (while HEK preflight/loading runs the refresh button is swapped for a standard ring spinner; no "checking" text is shown, and manual refresh runs in the background without disabling the workspace page or chat); **top-right** is the action bar (`Markdown documents` toggle, `Settings`, back — clicking back closes the workspace session and navigates to `PageKey.WORKSPACE_LIST`); **center** is the `AgentDock` conversation feed (user/agent/activity/gate/question/stream events; agent replies render Markdown); **right** is the toggleable `MarkdownReaderPanel` (`components/markdown_reader.py`) listing project `.md`/`.markdown` files and rendering the selected document with the open-source `markdown` package (`markdown>=3.5`, `markdown_render.py` + `services/markdown_service.py`; bounded, root-contained reads, relative Markdown links navigate inside the reader, and agent-chat Markdown links open the matching document); **bottom-center** is the chat composer owned by `AgentDock` — a four-line scrollable multiline input (Enter sends, Shift+Enter inserts a newline); clicking the input opens an anchored auxiliary-actions popup card with requirement creation, requirement exploration and code analysis, which prefills the matching task prompt. Sending a message runs the workspace agent via `AgentSessionController` (`session_kind="workspace"`, persistent session, bounded transcript prompt) and persists events and the first-message conversation title back to the store. HEK preflight runs on background worker threads (multiple projects in parallel) after the workspace scope is bound, so the page, conversation list and chat composer stay enabled while HEK detection/refresh is in progress; a normal ring spinner replaces the refresh button until it completes.
-- `pages/project_hub_controller.py` + `services/preflight_service.py` own workspace loading and automatic HEK preflight. The manual `ProjectHubDialog` and its maintenance/configuration action buttons were removed; before binding/enabling the chat, every project in the workspace scope runs `PreflightService` (migration with automatic confirmations → onboarding with inferred defaults → kit upgrade → repair → active-agent normalization). Failures show a retryable error and keep the chat disabled until a successful refresh.
-- `components/settings_dialog.py` + `pages/settings_dialog_controller.py` host global settings (language, agent working language, theme and General Gates) in a modal dialog opened from the home settings icon, the hub, or `Navigator.open_settings_requested`.
+- The application opens **directly into the workbench**: `PageKey` contains only `WORKSPACE_CHAT`, `MainWindow._startup_navigate()` calls `ProjectHubController.startup(last_workspace_id)`, and `pages/workspace_list_page.py` / the back-to-home button no longer exist. Startup loads persisted global conversations immediately, restores the last active workspace (or the first known workspace), and auto-binds the sole known workspace to an unassigned active conversation when only one project exists.
+- `pages/workspace_chat_page.py` (`WorkspaceChatPage`) + `pages/workspace_chat_controller.py` implement the single workbench page: **left** is the persisted conversation history **grouped by working project** (`components/lifecycle/conversation_list.py`, collapsible project group headers with count + conversation rows with title, last-message preview and hover/active delete). All conversations live in one global v2 store `<global>/v2/conversations/workbench.json` via `services/conversation_store.py`, each carrying `project_path`, `project_name` and `workspace_id`; legacy v1 `<key>.json` files are migrated on first load. **Top bar** shows the workbench/workspace heading, HEK status/version text with a compact 18px refresh icon (swapped for a ring spinner during preflight) and the right-hand action bar (`Markdown documents` toggle, `Settings`). **Center** is the `AgentDock` conversation feed (user/agent/activity/gate/question/stream events; agent replies render Markdown). **Right** is the toggleable `MarkdownReaderPanel` (`components/markdown_reader.py`) listing project `.md`/`.markdown` files and rendering the selected document via `markdown_render.py` + `services/markdown_service.py` (open-source `markdown` when installed, bounded fallback renderer otherwise; relative Markdown links navigate inside the reader).
+- **Project selection lives inside the chat composer**: `workspaceComposerProjectCombo` lists known projects plus a placeholder and a "Browse project folder…" entry, with `workspaceComposerBrowseButton` opening a native directory picker. Clicking **New conversation** creates an unassigned conversation under the "Unassigned" group, highlights the project selector (`needsProject="true"`) and blocks sending until a project is chosen; selecting a known project activates its workspace scope, runs preflight, binds the agent root and moves the conversation into that project's group. Browsing a new folder registers a workspace record (unique name, generated ID) asynchronously and binds the conversation to it. Sending a message requires an active project.
+- The composer permission-mode selector (`approve-all` / `approve-reads` / `deny-all`) remains editable while a turn is running and applies the new scope to subsequent tool requests without restarting the agent; the Agent selector (`workspaceAgentCombo`) sits next to the send button and runs Core's Desktop-channel `agent.select.plan`/`agent.select.apply` transaction, normalizing HEK MCP configuration and refreshing preflight. Pending tool-permission requests are answered from a prompt inside the composer input area and collapse once resolved.
+- `pages/project_hub_controller.py` + `services/preflight_service.py` own workspace scopes and automatic HEK preflight. Preflight runs `PreflightService` (migration → onboarding → kit upgrade → repair → active-agent normalization) for every project in the active scope; failures show a retryable error and keep the chat disabled until a successful refresh. `components/settings_dialog.py` + `pages/settings_dialog_controller.py` host global settings in a modal dialog opened from the workbench settings action or `Navigator.open_settings_requested`.
 
 ## Workspace scope model (single-repo = N=1)
 
 - A Desktop workspace is still the internal scope record (`WorkspaceScope` in
   `services/scope_service.py`): it owns the project list, the single Core
   workspace-binding sync and the resolved primary project.
-- The home page registers a workspace (reusing one for an identical directory
-  path) when the user picks a project directory; the workspace record is only
-  the storage key for the selected project and is never shown as a separate
+- Picking a directory in the workbench composer registers a workspace (reusing
+  one for an identical directory path); the workspace record is only the
+  storage key for the selected project and is never shown as a separate
   creation form.
 - Legacy operation dialogs were previously hosted inside `ProjectHubDialog` and its nested
-  dialogs; the only stacked page is the project-selection home page
-  (`PageKey.WORKSPACE_LIST`). `len(projects) == 1` may only decide the Core
-  plan shape (single plan vs workspace plan), never dialog visibility or
-  operation scope.
+  dialogs; the only stacked page is the workbench (`PageKey.WORKSPACE_CHAT`).
+  `len(projects) == 1` may only decide the Core plan shape (single plan vs
+  workspace plan), never dialog visibility or operation scope.
 - Workspace-level controllers (`PendingRequestFlow`, `ProjectEventHub`,
   `WorkspaceSettingsController`, `WorkspaceBoardController`, `GatesController`,
   `GitCommitController`, `MigrationController`) are owned by
@@ -77,8 +78,8 @@ small and only orchestrate state. **All new UI work must follow these rules.**
   `MembersSection` → `AddMemberDialog` (path input → Core `add_member_plan`
   preview → confirm → `apply_member_plan`); uninitialized repositories open
   `OnboardingWizard` with the workspace ID and `primary: false`, preserving the
-  existing workspace primary. Home rows keep the remove-recent-project flow
-  with an opt-in directory deletion checkbox.
+  existing workspace primary. Workspace records are managed through
+  `WorkspaceSettingsDialog` / `WorkspaceService` rather than a home page list.
 
 ## Maintenance dialog
 

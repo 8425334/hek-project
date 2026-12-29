@@ -296,11 +296,13 @@ class WorkspaceChatPage(Page):
         return self._selected_agent_id
 
     def set_project_options(
-        self, projects: list[dict[str, str]], selected_path: str = ""
+        self, projects: list[dict[str, str]], selected_path: str | None = None
     ) -> None:
         """Populate the in-composer project selector with known projects."""
         self._projects = [dict(item) for item in projects if isinstance(item, dict)]
-        selected = str(selected_path or self._selected_path or "")
+        selected = str(
+            selected_path if selected_path is not None else (self._selected_path or "")
+        )
         self._selecting_project = True
         self.project_combo.blockSignals(True)
         try:
@@ -321,10 +323,10 @@ class WorkspaceChatPage(Page):
             )
             index = self.project_combo.findData(selected) if selected else -1
             self.project_combo.setCurrentIndex(index if index >= 0 else 0)
+            self._selected_path = str(self.project_combo.currentData() or "")
         finally:
             self.project_combo.blockSignals(False)
             self._selecting_project = False
-        self._selected_path = self.current_project_path()
         self._sync_project_prompt()
         self._sync_actions()
 
@@ -335,10 +337,10 @@ class WorkspaceChatPage(Page):
         try:
             index = self.project_combo.findData(target)
             self.project_combo.setCurrentIndex(index if index >= 0 else 0)
+            self._selected_path = str(self.project_combo.currentData() or "")
         finally:
             self.project_combo.blockSignals(False)
             self._selecting_project = False
-        self._selected_path = self.current_project_path()
         self._sync_project_prompt()
         self._sync_actions()
 
@@ -671,12 +673,12 @@ class WorkspaceChatPage(Page):
                 text = tr("hub.status_initialized", version=self._hek_version)
                 tone = "ready"
             set_label_color(self.status_label, M3["workspace_muted"])
+        elif self._status_hint and not self._workspace_name:
+            text = self._status_hint
+            tone = "neutral"
+            set_label_color(self.status_label, M3["workspace_muted"])
         else:
-            text = (
-                self._status_hint or tr("workspace.chat.select_project")
-                if not self._selected_path
-                else tr("hub.status_not_initialized")
-            )
+            text = tr("hub.status_not_initialized")
             tone = "neutral"
             set_label_color(self.status_label, M3["workspace_muted"])
         self.status_label.setText(text)

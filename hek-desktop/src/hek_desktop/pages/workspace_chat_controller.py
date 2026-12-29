@@ -105,6 +105,7 @@ class WorkspaceChatController(QObject):
         self._selected_path = ""
         self._root = ""
         self._state: dict[str, Any] = self._store.load(self._key)
+        self._ensure_active_conversation()
         self._enrich_legacy_projects()
 
         self._agent = AgentSessionController(
@@ -227,7 +228,7 @@ class WorkspaceChatController(QObject):
         combined = list(self._projects) + scope_projects
         self.set_projects(combined)
         wanted = str(selected_path or "")
-        if wanted and not self.active_project_path():
+        if wanted and not _same_path(wanted, self.active_project_path()):
             self.set_active_project(
                 wanted,
                 name=self._project_name_for(wanted),
@@ -307,6 +308,20 @@ class WorkspaceChatController(QObject):
             raw = []
             self._state["conversations"] = raw
         return raw
+
+    def _ensure_active_conversation(self) -> None:
+        conversations = self._conversations_list()
+        conversations[:] = [
+            item
+            for item in conversations
+            if isinstance(item, dict) and item.get("id")
+        ]
+        if not conversations:
+            conversations.append(self._new_conversation_record())
+        active_id = str(self._state.get("active_id") or "")
+        if not any(str(item.get("id") or "") == active_id for item in conversations):
+            active_id = str(conversations[0].get("id") or "")
+        self._state["active_id"] = active_id
 
     def _active_conversation(self) -> dict[str, Any] | None:
         active_id = self.active_id

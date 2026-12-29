@@ -627,80 +627,7 @@ class V2DesktopTests(unittest.TestCase):
         self.addCleanup(self._cleanup_window, window)
         return window
 
-    def _row_for(self, list_page, workspace_id: str):
-        from PySide6.QtCore import Qt
-
-        for row_index in range(list_page.list_widget.count()):
-            item = list_page.list_widget.item(row_index)
-            if item.data(Qt.ItemDataRole.UserRole) == workspace_id:
-                return list_page.list_widget.itemWidget(item)
-        raise AssertionError(f"row not found: {workspace_id}")
-
     # ── home (workspace page) ─────────────────────────────────────────────
-    def test_home_is_workspace_page_with_settings_icon(self) -> None:
-        from hek_desktop.navigation import PageKey
-
-        window = self._make_window()
-        self.assertEqual(window.navigator.current, PageKey.WORKSPACE_LIST)
-        self.assertEqual(window.stack.count(), 2)
-
-        page = window.workspace_list_page
-        # Linear glyph keeps the title-bar icons visually consistent (line style).
-        self.assertEqual(page.settings_button.text(), "tune")
-        self.assertEqual(page.settings_button.toolTip(), "Settings")
-        self.assertEqual(page.settings_button.font().family(), "Material Icons")
-        self.assertEqual(page.settings_button.font().pixelSize(), 18)
-        self.assertTrue(page.settings_button.isEnabled())
-        # Add and Settings icons live in the custom window title bar.
-        title_bar = window._title_bar
-        self.assertEqual(page.header._layout.indexOf(page.settings_button), -1)
-        self.assertEqual(page.header._layout.indexOf(page.new_button), -1)
-        self.assertEqual(title_bar.title_bar_actions(), [page.new_button, page.settings_button])
-        self.assertIs(page.new_button.parentWidget(), title_bar)
-        self.assertIs(page.settings_button.parentWidget(), title_bar)
-        self.assertGreaterEqual(title_bar._actions_layout.indexOf(page.new_button), 0)
-        self.assertGreaterEqual(title_bar._actions_layout.indexOf(page.settings_button), 0)
-        self.assertIs(window.menuWidget(), title_bar)
-        self.assertFalse(title_bar.title_label.isVisible())
-        self.assertEqual(window.windowTitle(), "")
-        # Window controls replace the native caption.
-        self.assertEqual(title_bar.minimize_button.toolTip(), "Minimize")
-        self.assertEqual(title_bar.maximize_button.toolTip(), "Maximize")
-        self.assertEqual(title_bar.close_button.toolTip(), "Close")
-        self.assertEqual(title_bar.close_button.property("titleBarControl"), "close")
-        # Title-bar glyphs are one size smaller than page-header icons (22px) and
-        # share the same linear Material Icons style.
-        for button in (
-            page.new_button,
-            page.settings_button,
-            title_bar.minimize_button,
-            title_bar.maximize_button,
-            title_bar.close_button,
-        ):
-            self.assertEqual(button.font().family(), "Material Icons")
-            self.assertEqual(button.font().pixelSize(), 18)
-        # Bottom status bar only carries environment tags.
-        bottom_bar = page.layout().itemAt(2).layout()
-        self.assertEqual(bottom_bar.indexOf(page.new_button), -1)
-        self.assertEqual(bottom_bar.indexOf(page.settings_button), -1)
-        self.assertEqual(page.layout().count(), 3)
-        self.assertTrue(_wait(lambda: page.state == "empty"))
-        self.assertTrue(_wait(lambda: page.runtime_tags.runtime_ready))
-        self.assertEqual(self.service.calls, [("list",)])
-        # Runtime environment detection now lives at the bottom-left as tags.
-        runtime = page.runtime_tags
-        self.assertEqual(
-            runtime.tags,
-            ["Python 3.11.8", "Node.js 22.11.0", "OpenSpec 1.12.0", "HEK Core 2.0.0"],
-        )
-        self.assertEqual(runtime.install_buttons, {})
-        # Header action selects a local project directory (no environment gate).
-        self.assertEqual(page.new_button.text(), "folder_open")
-        self.assertEqual(page.new_button.toolTip(), "Select project")
-        self.assertEqual(page.new_button.font().family(), "Material Icons")
-        self.assertTrue(page.new_button.isVisible())
-        self.assertTrue(page.new_button.isEnabled())
-        self.assertTrue(page.empty_create_button.isEnabled())
 
     def test_workspace_open_runs_auto_preflight_before_enabling_chat(self) -> None:
         from hek_desktop.navigation import PageKey
@@ -722,9 +649,6 @@ class V2DesktopTests(unittest.TestCase):
             desktop_request_service=FakeDesktopRequestService(),
             preflight_service=preflight,
         )
-        page = window.workspace_list_page
-        self.assertTrue(_wait(lambda: page.state == "ready"))
-        self._row_for(page, workspace.workspace_id).enter_button.click()
         hub = window.project_hub_controller
         self.assertTrue(
             _wait(
@@ -745,18 +669,10 @@ class V2DesktopTests(unittest.TestCase):
         self.assertTrue(dialog.chat_dock.isEnabled())
         self.assertFalse(hasattr(dialog, "config_button"))
         self.assertNotIn("config", dialog.action_buttons)
-        self.assertIn("back", dialog.action_buttons)
-        self.assertEqual(dialog.back_button.toolTip(), "Back")
+        self.assertNotIn("back", dialog.action_buttons)
         self.assertFalse(dialog.status_spinner.spinning)
         self.assertTrue(dialog.status_spinner.isHidden())
         self.assertFalse(dialog.refresh_button.isHidden())
-        dialog.back_button.click()
-        self.assertTrue(
-            _wait(
-                lambda: hub.dialog is None
-                and window.navigator.current == PageKey.WORKSPACE_LIST
-            )
-        )
 
     def test_workspace_open_shows_spinner_while_checking_hek_drift(self) -> None:
         from hek_desktop.navigation import PageKey
@@ -783,9 +699,6 @@ class V2DesktopTests(unittest.TestCase):
         preflight = FakePreflightService(handler=handler)
         window = self._make_window(preflight_service=preflight)
         self.addCleanup(gate.set)
-        page = window.workspace_list_page
-        self.assertTrue(_wait(lambda: page.state == "ready"))
-        self._row_for(page, workspace.workspace_id).enter_button.click()
         hub = window.project_hub_controller
         self.assertTrue(_wait(lambda: started.is_set()))
         self.assertEqual(window.navigator.current, PageKey.WORKSPACE_CHAT)
@@ -805,8 +718,6 @@ class V2DesktopTests(unittest.TestCase):
         self.assertFalse(hub.page.refresh_button.isHidden())
         self.assertTrue(hub.page.chat_dock.isEnabled())
         self.assertIn("HEK 2.0.0", hub.page.status_label.text())
-        hub.page.back_button.click()
-        self.assertTrue(_wait(lambda: hub.dialog is None))
 
     def test_workspace_preflight_loads_once_until_manual_refresh(self) -> None:
         from hek_desktop.navigation import PageKey
@@ -818,9 +729,6 @@ class V2DesktopTests(unittest.TestCase):
         workspace = self.service.create_workspace("PreflightCache", str(root))
         preflight = FakePreflightService()
         window = self._make_window(preflight_service=preflight)
-        page = window.workspace_list_page
-        self.assertTrue(_wait(lambda: page.state == "ready"))
-        self._row_for(page, workspace.workspace_id).enter_button.click()
         hub = window.project_hub_controller
         self.assertTrue(
             _wait(
@@ -831,16 +739,8 @@ class V2DesktopTests(unittest.TestCase):
         )
         self.assertEqual(len(preflight.calls), 1)
 
-        # Back to list and re-open the same workspace: reuse session cache.
-        hub.page.back_button.click()
-        self.assertTrue(
-            _wait(
-                lambda: hub.dialog is None
-                and window.navigator.current == PageKey.WORKSPACE_LIST
-                and page.state == "ready"
-            )
-        )
-        self._row_for(page, workspace.workspace_id).enter_button.click()
+        # Reloading the same workspace reuses the session preflight cache.
+        hub.reload()
         self.assertTrue(_wait(lambda: hub.scope is not None))
         self.assertTrue(_wait(lambda: not hub.page.status_spinner.spinning))
         self.assertEqual(len(preflight.calls), 1)
@@ -855,8 +755,6 @@ class V2DesktopTests(unittest.TestCase):
         )
         self.assertFalse(hub.page.refresh_button.isHidden())
         self.assertEqual(len(preflight.calls), 2)
-        hub.page.back_button.click()
-        self.assertTrue(_wait(lambda: hub.dialog is None))
 
     def test_workspace_manual_refresh_keeps_page_interactive(self) -> None:
         root = self.tmp_path / "preflight-refresh-bg"
@@ -884,9 +782,6 @@ class V2DesktopTests(unittest.TestCase):
         preflight = FakePreflightService(handler=handler)
         window = self._make_window(preflight_service=preflight)
         self.addCleanup(gate.set)
-        page = window.workspace_list_page
-        self.assertTrue(_wait(lambda: page.state == "ready"))
-        self._row_for(page, workspace.workspace_id).enter_button.click()
         hub = window.project_hub_controller
         self.assertTrue(
             _wait(
@@ -912,8 +807,6 @@ class V2DesktopTests(unittest.TestCase):
         self.assertTrue(_wait(lambda: not dialog.status_spinner.spinning))
         self.assertTrue(dialog.chat_dock.isEnabled())
         self.assertFalse(dialog.refresh_button.isHidden())
-        dialog.back_button.click()
-        self.assertTrue(_wait(lambda: hub.dialog is None))
 
     def test_workspace_preflight_runs_projects_in_parallel_threads(self) -> None:
         root = self.tmp_path / "preflight-multi"
@@ -945,9 +838,6 @@ class V2DesktopTests(unittest.TestCase):
 
         preflight = FakePreflightService(handler=handler)
         window = self._make_window(preflight_service=preflight)
-        page = window.workspace_list_page
-        self.assertTrue(_wait(lambda: page.state == "ready"))
-        self._row_for(page, workspace.workspace_id).enter_button.click()
         hub = window.project_hub_controller
         self.assertTrue(
             _wait(
@@ -961,8 +851,6 @@ class V2DesktopTests(unittest.TestCase):
         self.assertTrue(both.is_set())
         # Page/chat remain responsive while the parallel HEK checks run.
         self.assertTrue(hub.page.chat_dock.isEnabled())
-        hub.page.back_button.click()
-        self.assertTrue(_wait(lambda: hub.dialog is None))
 
     def test_workspace_preflight_failure_blocks_chat_until_retry(self) -> None:
         root = self.tmp_path / "preflight-fail"
@@ -985,9 +873,6 @@ class V2DesktopTests(unittest.TestCase):
 
         preflight = FakePreflightService(handler=handler)
         window = self._make_window(preflight_service=preflight)
-        page = window.workspace_list_page
-        self.assertTrue(_wait(lambda: page.state == "ready"))
-        self._row_for(page, workspace.workspace_id).enter_button.click()
         hub = window.project_hub_controller
         self.assertTrue(_wait(lambda: hub.dialog is not None))
         dialog = hub.dialog
@@ -1007,40 +892,6 @@ class V2DesktopTests(unittest.TestCase):
         )
         self.assertTrue(dialog.chat_dock.isEnabled())
         self.assertEqual(attempts["count"], 2)
-        dialog.back_button.click()
-        self.assertTrue(_wait(lambda: hub.dialog is None))
-
-    def test_pages_package_registers_home_and_workspace_chat_pages(self) -> None:
-        import ast
-        import inspect
-
-        from hek_desktop.navigation import PageKey
-        from hek_desktop.pages import workspace_chat_page, workspace_list_page
-
-        self.assertEqual(
-            [key.name for key in PageKey], ["WORKSPACE_LIST", "WORKSPACE_CHAT"]
-        )
-        tree = ast.parse(inspect.getsource(workspace_list_page))
-        classes = [node.name for node in tree.body if isinstance(node, ast.ClassDef)]
-        self.assertEqual(classes, ["WorkspaceListPage"])
-        base = next(
-            node for node in tree.body
-            if isinstance(node, ast.ClassDef) and node.name == "WorkspaceListPage"
-        )
-        self.assertEqual([ast.unparse(item) for item in base.bases], ["Page"])
-        chat_tree = ast.parse(inspect.getsource(workspace_chat_page))
-        chat_classes = [
-            node.name for node in chat_tree.body if isinstance(node, ast.ClassDef)
-        ]
-        self.assertEqual(chat_classes, ["WorkspaceChatPage"])
-        chat_base = next(
-            node for node in chat_tree.body
-            if isinstance(node, ast.ClassDef) and node.name == "WorkspaceChatPage"
-        )
-        self.assertEqual([ast.unparse(item) for item in chat_base.bases], ["Page"])
-        self.assertFalse(
-            (Path(__file__).resolve().parents[1] / "src" / "hek_desktop" / "pages" / "workspace_overview_page.py").exists()
-        )
 
     def test_workspace_chat_layout_history_switch_and_new_conversation(self) -> None:
         from PySide6.QtCore import QPoint
@@ -1081,9 +932,6 @@ class V2DesktopTests(unittest.TestCase):
             },
         )
         window = self._make_window(conversation_store=store)
-        page = window.workspace_list_page
-        self.assertTrue(_wait(lambda: page.state == "ready"))
-        self._row_for(page, workspace.workspace_id).enter_button.click()
         hub = window.project_hub_controller
         self.assertTrue(
             _wait(
@@ -1098,8 +946,9 @@ class V2DesktopTests(unittest.TestCase):
 
         # Layout: left history sidebar, center agent chat, top-right config bar,
         # bottom-center composer.
-        self.assertEqual(dialog.conversation_list.count(), 2)
+        self.assertEqual(dialog.conversation_list.count(), 3)  # 1 group header + 2 rows
         self.assertEqual(dialog.current_conversation_id(), "conv-two")
+        self.assertEqual(len(dialog.conversation_history.groups), 1)
         self.assertEqual(dialog.history_title_label.text(), "Conversation history")
         self.assertIsNotNone(dialog.chat_dock)
         self.assertTrue(dialog.chat_dock.input_field.isVisible())
@@ -1170,27 +1019,52 @@ class V2DesktopTests(unittest.TestCase):
         )
 
         # Clicking a history item loads its messages and persists active_id.
-        dialog.conversation_list.setCurrentRow(0)
+        from hek_desktop.services.conversation_store import WORKBENCH_KEY
+
+        conv_one_row = next(
+            index
+            for index in range(dialog.conversation_list.count())
+            if dialog.conversation_list.item(index).data(Qt.ItemDataRole.UserRole)
+            == "conv-one"
+        )
+        dialog.conversation_list.setCurrentRow(conv_one_row)
         self.assertTrue(
             _wait(
                 lambda: [e.get("text") for e in dialog.chat_dock.events]
                 == ["Hello", "Hi there"]
             )
         )
-        self.assertEqual(store.load(key)["active_id"], "conv-one")
+        self.assertEqual(store.load(WORKBENCH_KEY)["active_id"], "conv-one")
 
-        # New conversation appears in history and starts empty.
+        # New conversation appears in the unassigned group and waits for a
+        # working project to be selected inside the chat composer.
         dialog.new_conversation_button.click()
-        self.assertTrue(_wait(lambda: dialog.conversation_list.count() == 3))
+        self.assertTrue(_wait(lambda: dialog.conversation_list.count() == 5))
         active_id = dialog.current_conversation_id()
         self.assertNotIn(active_id, ("conv-one", "conv-two"))
         self.assertEqual(dialog.chat_dock.events, [])
-        saved = store.load(key)
+        self.assertEqual(dialog.current_project_path(), "")
+        self.assertEqual(dialog.project_combo.property("needsProject"), "true")
+        self.assertFalse(dialog.chat_dock.send_button.isEnabled())
+        self.assertEqual(
+            [group["name"] for group in dialog.conversation_history.groups],
+            ["ChatLayout", "Unassigned"],
+        )
+        saved = store.load(WORKBENCH_KEY)
         self.assertEqual(saved["active_id"], active_id)
         self.assertEqual(len(saved["conversations"]), 3)
+        # Selecting a project in the chat composer binds the conversation and
+        # moves it into that project's history group.
+        dialog.project_combo.setCurrentIndex(
+            dialog.project_combo.findData(str(root.resolve()))
+        )
+        self.assertTrue(
+            _wait(lambda: dialog.current_project_path() == str(root.resolve()))
+        )
+        self.assertEqual(dialog.conversation_history.groups[0]["name"], "ChatLayout")
+        self.assertEqual(len(dialog.conversation_history.groups[0]["conversations"]), 3)
+        self.assertFalse(dialog.chat_dock._send_blocked)
 
-        dialog.back_button.click()
-        self.assertTrue(_wait(lambda: hub.dialog is None))
 
     def test_workspace_chat_delete_conversation_and_no_horizontal_scroll(self) -> None:
         from PySide6.QtCore import Qt
@@ -1228,9 +1102,6 @@ class V2DesktopTests(unittest.TestCase):
             },
         )
         window = self._make_window(conversation_store=store)
-        page = window.workspace_list_page
-        self.assertTrue(_wait(lambda: page.state == "ready"))
-        self._row_for(page, workspace.workspace_id).enter_button.click()
         hub = window.project_hub_controller
         self.assertTrue(_wait(lambda: hub.dialog is not None and hub.scope is not None))
         dialog = hub.dialog
@@ -1246,12 +1117,18 @@ class V2DesktopTests(unittest.TestCase):
         self.assertTrue(
             dialog.conversation_delete_button("conv-one").toolTip()
         )
-        # Clicking a row widget (not the delete button) selects the conversation.
-        item = dialog.conversation_list.item(0)
+        # Clicking a conversation row widget (not the delete button) selects it.
+        item = next(
+            dialog.conversation_list.item(index)
+            for index in range(dialog.conversation_list.count())
+            if dialog.conversation_list.item(index).data(Qt.ItemDataRole.UserRole)
+            == "conv-one"
+        )
         row_widget = dialog.conversation_list.itemWidget(item)
         self.assertIsNotNone(row_widget)
         assert row_widget is not None
         from PySide6.QtTest import QTest
+        from hek_desktop.services.conversation_store import WORKBENCH_KEY
 
         QTest.mouseClick(row_widget, Qt.MouseButton.LeftButton)
         self.assertTrue(
@@ -1260,22 +1137,21 @@ class V2DesktopTests(unittest.TestCase):
 
         # Delete inactive conversation: persisted and remains on current one.
         dialog.conversation_delete_button("conv-one").click()
-        self.assertTrue(_wait(lambda: dialog.conversation_list.count() == 1))
-        saved = store.load(key)
+        self.assertTrue(_wait(lambda: dialog.conversation_list.count() == 2))
+        saved = store.load(WORKBENCH_KEY)
         self.assertEqual([item["id"] for item in saved["conversations"]], ["conv-two"])
         self.assertEqual(saved["active_id"], "conv-two")
 
-        # Delete active/last conversation: creates a fresh empty conversation.
+        # Delete active/last conversation: creates a fresh empty unassigned
+        # conversation, rendered under its own group header.
         dialog.conversation_delete_button("conv-two").click()
-        self.assertTrue(_wait(lambda: dialog.conversation_list.count() == 1))
-        saved = store.load(key)
+        self.assertTrue(_wait(lambda: dialog.conversation_list.count() == 2))
+        saved = store.load(WORKBENCH_KEY)
         self.assertEqual(len(saved["conversations"]), 1)
         self.assertNotEqual(saved["conversations"][0]["id"], "conv-two")
         self.assertEqual(saved["active_id"], saved["conversations"][0]["id"])
         self.assertEqual(dialog.chat_dock.events, [])
         self.assertEqual(dialog.conversation_list.horizontalScrollBar().maximum(), 0)
-        dialog.back_button.click()
-        self.assertTrue(_wait(lambda: hub.dialog is None))
 
     def test_workspace_chat_composer_multiline_scroll_and_auxiliary_actions(self) -> None:
         from PySide6.QtCore import QPoint, Qt
@@ -1291,9 +1167,6 @@ class V2DesktopTests(unittest.TestCase):
         workspace = self.service.create_workspace("ChatComposer", str(root))
         store = ConversationStore(self.tmp_path / "chat-composer-conversations")
         window = self._make_window(conversation_store=store)
-        page = window.workspace_list_page
-        self.assertTrue(_wait(lambda: page.state == "ready"))
-        self._row_for(page, workspace.workspace_id).enter_button.click()
         hub = window.project_hub_controller
         self.assertTrue(_wait(lambda: hub.dialog is not None and hub.scope is not None))
         dialog = hub.dialog
@@ -1362,8 +1235,6 @@ class V2DesktopTests(unittest.TestCase):
             self.assertEqual(dock.auxiliary_tag_label.text(), title)
             self.assertTrue(dock.send_button.isEnabled())
 
-        dialog.back_button.click()
-        self.assertTrue(_wait(lambda: hub.dialog is None))
 
     def test_agent_dock_permission_mode_combo_embedded_below_input(self) -> None:
         from PySide6.QtCore import QPoint, Qt
@@ -1478,9 +1349,6 @@ class V2DesktopTests(unittest.TestCase):
             conversation_store=store,
             desktop_request_service=requests,
         )
-        page = window.workspace_list_page
-        self.assertTrue(_wait(lambda: page.state == "ready"))
-        self._row_for(page, workspace.workspace_id).enter_button.click()
         hub = window.project_hub_controller
         self.assertTrue(_wait(lambda: hub.dialog is not None and hub.scope is not None))
         dialog = hub.dialog
@@ -1515,9 +1383,12 @@ class V2DesktopTests(unittest.TestCase):
             self.assertIn("Explain the project layout", driver.requests[0].prompt)
             self.assertEqual(driver.requests[0].permission_mode, "deny-all")
             self.assertTrue(driver_for.called)
-        saved = store.load(key)
+        from hek_desktop.services.conversation_store import WORKBENCH_KEY
+
+        saved = store.load(WORKBENCH_KEY)
         conversation = saved["conversations"][0]
         self.assertEqual(conversation["title"], "Explain the project layout")
+        self.assertEqual(conversation["project_path"], str(root.resolve()))
         self.assertTrue(
             any(
                 event.get("type") == "user"
@@ -1526,8 +1397,6 @@ class V2DesktopTests(unittest.TestCase):
             )
         )
         hub.chat_controller.agent.stop(silent=True)
-        dialog.back_button.click()
-        self.assertTrue(_wait(lambda: hub.dialog is None))
 
     def test_workspace_chat_markdown_reader_panel_and_links(self) -> None:
         from hek_desktop.services.conversation_store import (
@@ -1568,9 +1437,6 @@ class V2DesktopTests(unittest.TestCase):
             },
         )
         window = self._make_window(conversation_store=store)
-        page = window.workspace_list_page
-        self.assertTrue(_wait(lambda: page.state == "ready"))
-        self._row_for(page, workspace.workspace_id).enter_button.click()
         hub = window.project_hub_controller
         self.assertTrue(
             _wait(
@@ -1618,8 +1484,6 @@ class V2DesktopTests(unittest.TestCase):
         QApplication.processEvents()
         self.assertFalse(dialog.is_markdown_panel_open())
         self.assertFalse(dialog.markdown_panel.isVisible())
-        dialog.back_button.click()
-        self.assertTrue(_wait(lambda: hub.dialog is None))
 
     def test_theme_fonts_registered(self) -> None:
         from PySide6.QtGui import QFontDatabase
@@ -1630,194 +1494,45 @@ class V2DesktopTests(unittest.TestCase):
         self.assertIn("Material Icons", families)
         # Home page omits the software name from the window title bar.
         self.assertEqual(window.windowTitle(), "")
-        self.assertEqual(window.workspace_list_page.title_label.font().family(), "MiSans")
+        self.assertEqual(window.workspace_chat_page.heading_label.font().family(), "MiSans")
 
     # ── workspace list ────────────────────────────────────────────────────
-    def test_list_empty_state_and_load_request(self) -> None:
-        window = self._make_window()
-        page = window.workspace_list_page
-        self.assertEqual(page.state, "loading")
-        self.assertFalse(page.new_button.isEnabled())
-        self.assertTrue(page.new_button.isVisible())
-        self.assertTrue(_wait(lambda: page.state == "empty"))
-        self.assertTrue(_wait(lambda: page.runtime_tags.runtime_ready))
-        self.assertEqual(self.service.calls, [("list",)])
-        self.assertTrue(page.new_button.isVisible())
-        self.assertTrue(page.new_button.isEnabled())
-        self.assertTrue(page.empty_create_button.isEnabled())
-
-    def test_list_error_state_and_retry_without_modal(self) -> None:
-        from hek_desktop.navigation import PageKey
-
-        service = FlakyListService(self.store_path)
-        window = self._make_window(service=service)
-        page = window.workspace_list_page
-        self.assertTrue(_wait(lambda: page.state == "error"))
-        self.assertIn("磁盘读取失败", page.error_label.text())
-        self.assertEqual(service.list_calls, 1)
-
-        service.fail = False
-        page.retry_button.click()
-        self.assertTrue(_wait(lambda: page.state == "empty"))
-        self.assertEqual(service.list_calls, 2)
-
-    def test_list_ready_enter_opens_project_hub_and_double_click(self) -> None:
-        from hek_desktop.navigation import PageKey
-        from hek_desktop.windows.main_window import KEY_LAST_WORKSPACE
-
-        root = self.tmp_path / "hub-demo-repo"
-        (root / ".git").mkdir(parents=True)
-        (root / ".hek").mkdir()
-        (root / ".hek" / "VERSION").write_text("2.0.0", encoding="utf-8")
-        workspace = self.service.create_workspace("Demo", str(root), owner="alice")
-        window = self._make_window()
-        page = window.workspace_list_page
-        self.assertTrue(_wait(lambda: page.state == "ready"))
-        self.assertTrue(_wait(lambda: page.runtime_tags.runtime_ready))
-        self.assertEqual(page.list_widget.count(), 1)
-        self.assertTrue(page.new_button.isVisible())
-        self.assertTrue(page.new_button.isEnabled())
-
-        row = self._row_for(page, workspace.workspace_id)
-        self.assertEqual(row.owner_label.text(), "Owner: alice")
-        self.assertEqual(row.id_label.text(), workspace.workspace_id)
-        self.assertEqual(row.path_label.text(), workspace.path)
-        self.assertEqual(row.icon_label.text(), "folder_open")
-        row.enter_button.click()
-        hub = window.project_hub_controller
-        self.assertTrue(_wait(lambda: hub.dialog is not None and hub.scope is not None))
-        self.assertEqual(window.navigator.current, PageKey.WORKSPACE_CHAT)
-        self.assertEqual(self.settings.value(KEY_LAST_WORKSPACE), workspace.workspace_id)
-        dialog = hub.dialog
-        assert dialog is not None
-        self.assertTrue(dialog.isVisible())
-        self.assertEqual(dialog.heading_label.text(), "Demo")
-        self.assertEqual(dialog.current_project_path(), str(root.resolve()))
-        self.assertIn("HEK 2.0.0", dialog.status_label.text())
-        self.assertEqual(dialog.conversation_list.count(), 1)
-        self.assertIsNotNone(dialog.chat_dock)
-        self.assertEqual(
-            dialog.chat_dock.input_field.placeholderText(),
-            "Message the agent…",
-        )
-        dialog.back_button.click()
-        self.assertTrue(
-            _wait(
-                lambda: hub.dialog is None
-                and window.navigator.current == PageKey.WORKSPACE_LIST
-                and page.state == "ready"
-            )
-        )
-
-        item = page.list_widget.item(0)
-        page.list_widget.itemDoubleClicked.emit(item)
-        self.assertTrue(_wait(lambda: hub.dialog is not None and hub.scope is not None))
-        hub.dialog.back_button.click()
-        self.assertTrue(_wait(lambda: hub.dialog is None))
-
 
     # ── create ────────────────────────────────────────────────────────────
     def test_select_project_creates_workspace_and_opens_hub(self) -> None:
+        """Browsing a folder from the chat composer registers and opens it."""
         from hek_desktop.windows.main_window import KEY_LAST_WORKSPACE
 
-        self.service.create_workspace("Existing", str(self.tmp_path))
         service = GatedCreateService(self.store_path)
         project_dir = self.tmp_path / "团队项目"
         (project_dir / ".git").mkdir(parents=True)
         window = self._make_window(service=service)
-        page = window.workspace_list_page
-        self.assertTrue(_wait(lambda: page.state == "ready"))
-        self.assertTrue(_wait(lambda: page.runtime_tags.runtime_ready))
+        hub = window.project_hub_controller
+        page = window.workspace_chat_page
+        hub.directory_picker = lambda: str(project_dir)
+        self.assertEqual(page.project_combo.currentData(), "")
 
-        page.directory_picker = lambda: str(project_dir)
-        page.new_button.click()
+        page.project_browse_button.click()
         self.assertTrue(service.started.wait(2.0))
         _wait(lambda: False, timeout=0.05)
-        self.assertFalse(page.new_button.isEnabled())
-        self.assertFalse(page.list_widget.isEnabled())
+        self.assertFalse(page.project_browse_button.isEnabled())
         self.assertEqual(window.statusBar().currentMessage(), "Opening project…")
 
         service.gate.set()
-        hub = window.project_hub_controller
-        self.assertTrue(_wait(lambda: hub.dialog is not None and hub.scope is not None))
+        self.assertTrue(_wait(lambda: hub.scope is not None and hub.dialog is not None))
         dialog = hub.dialog
         assert dialog is not None
         self.assertTrue(dialog.isVisible())
         self.assertEqual(dialog.current_project_path(), str(project_dir.resolve()))
-        saved = self.service.list_workspaces()
-        self.assertEqual([item.name for item in saved], ["Existing", "团队项目"])
-        self.assertEqual(saved[1].path, str(project_dir.resolve()))
-        self.assertEqual(self.settings.value(KEY_LAST_WORKSPACE), saved[1].workspace_id)
-        dialog.back_button.click()
-        self.assertTrue(_wait(lambda: hub.dialog is None))
+        self.assertEqual(
+            hub.chat_controller.active_project_path(), str(project_dir.resolve())
+        )
+        saved = service.list_workspaces()
+        self.assertEqual([item.name for item in saved], ["团队项目"])
+        self.assertEqual(saved[0].path, str(project_dir.resolve()))
+        self.assertEqual(self.settings.value(KEY_LAST_WORKSPACE), saved[0].workspace_id)
 
     # ── delete ────────────────────────────────────────────────────────────
-    def test_delete_workspace_via_row_icon_requires_confirmation(self) -> None:
-        from hek_desktop.services.workspace_service import WorkspaceNotFound
-
-        work_dir = self.tmp_path / "proj"
-        work_dir.mkdir()
-        first = self.service.create_workspace("First", str(work_dir))
-        second = self.service.create_workspace("Second", str(self.tmp_path))
-        window = self._make_window()
-        page = window.workspace_list_page
-        self.assertTrue(_wait(lambda: page.state == "ready"))
-        self.assertEqual(page.list_widget.count(), 2)
-
-        row = self._row_for(page, first.workspace_id)
-        self.assertEqual(row.delete_button.text(), "delete")
-        self.assertEqual(row.delete_button.toolTip(), "Remove from recent projects")
-        self.assertEqual(row.delete_button.font().family(), "Material Icons")
-
-        # Cancel keeps the workspace.
-        row.delete_button.click()
-        dialog = page._delete_dialog
-        self.assertIsNotNone(dialog)
-        self.assertEqual(dialog.windowTitle(), "Remove recent project")
-        self.assertIn("First", dialog._message_label.text())
-        self.assertEqual(dialog.confirm_button.text(), "Delete")
-        # Deleting the working directory is opt-in and unchecked by default.
-        self.assertIsNotNone(dialog.checkbox)
-        self.assertFalse(dialog.checkbox.isChecked())
-        self.assertIn("delete the project directory", dialog.checkbox.text())
-        dialog.cancel_button.click()
-        _wait(lambda: False, timeout=0.05)
-        self.assertIsNone(page._delete_dialog)
-        self.assertEqual(len(self.service.list_workspaces()), 2)
-
-        # Confirm removes only the workspace record; files stay untouched.
-        row.delete_button.click()
-        dialog = page._delete_dialog
-        dialog.confirm_button.click()
-        self.assertTrue(_wait(lambda: page.state == "ready" and page.list_widget.count() == 1))
-        self.assertIsNone(page._delete_dialog)
-        self.assertEqual(
-            [item.workspace_id for item in self.service.list_workspaces()],
-            [second.workspace_id],
-        )
-        self.assertTrue(work_dir.is_dir())
-        with self.assertRaises(WorkspaceNotFound):
-            self.service.get_workspace(first.workspace_id)
-
-    def test_delete_with_directory_checkbox_removes_files(self) -> None:
-        work_dir = self.tmp_path / "remove-me"
-        nested = work_dir / "sub"
-        nested.mkdir(parents=True)
-        (nested / "file.txt").write_text("data", encoding="utf-8")
-        workspace = self.service.create_workspace("Removable", str(work_dir))
-        window = self._make_window()
-        page = window.workspace_list_page
-        self.assertTrue(_wait(lambda: page.state == "ready"))
-
-        self._row_for(page, workspace.workspace_id).delete_button.click()
-        dialog = page._delete_dialog
-        self.assertFalse(dialog.checkbox.isChecked())
-        dialog.checkbox.setChecked(True)
-        dialog.confirm_button.click()
-        self.assertTrue(_wait(lambda: page.state == "empty"))
-        self.assertIsNone(page._delete_dialog)
-        self.assertFalse(work_dir.exists())
-        self.assertEqual(self.service.list_workspaces(), [])
 
     def test_delete_directory_refuses_protected_location(self) -> None:
         from hek_desktop.services.workspace_service import WorkspaceValidationError
@@ -1828,28 +1543,6 @@ class V2DesktopTests(unittest.TestCase):
             self.service.delete_workspace(workspace.workspace_id, delete_directory=True)
         self.assertTrue(self.tmp_path.is_dir())
         self.assertEqual(len(self.service.list_workspaces()), 1)
-
-    def test_delete_failure_keeps_dialog_open_with_error(self) -> None:
-        service = FailingDeleteService(self.store_path)
-        workspace = service.create_workspace("Keep", str(self.tmp_path))
-        window = self._make_window(service=service)
-        page = window.workspace_list_page
-        self.assertTrue(_wait(lambda: page.state == "ready"))
-
-        self._row_for(page, workspace.workspace_id).delete_button.click()
-        dialog = page._delete_dialog
-        self.assertIsNotNone(dialog)
-        dialog.confirm_button.click()
-        self.assertTrue(_wait(lambda: "disk locked" in dialog.helper_label.text()))
-        self.assertIs(page._delete_dialog, dialog)
-        self.assertIn("Failed to remove project", dialog.helper_label.text())
-        self.assertTrue(dialog.confirm_button.isEnabled())
-        self.assertEqual(len(service.list_workspaces()), 1)
-
-        service.fail = False
-        dialog.confirm_button.click()
-        self.assertTrue(_wait(lambda: page.state == "empty"))
-        self.assertIsNone(page._delete_dialog)
 
     def test_create_workspace_stores_explicit_id_and_owner(self) -> None:
         from hek_desktop.services.workspace_service import (
@@ -2013,85 +1706,6 @@ class V2DesktopTests(unittest.TestCase):
         self.assertFalse(spinner.spinning)
         self.assertTrue(spinner.isHidden())
 
-    def test_runtime_detection_on_home_shows_ring_spinner_while_loading(self) -> None:
-        gate = threading.Event()
-        started = threading.Event()
-
-        def gated_probe():
-            started.set()
-            gate.wait(3.0)
-            return list(self.fake_tools)
-
-        with patch(
-            "hek_desktop.components.runtime_environment_tags.probe_tools", side_effect=gated_probe
-        ):
-            window = self._make_window()
-            page = window.workspace_list_page
-            panel = page.runtime_tags
-            self.assertTrue(started.wait(2.0))
-            self.assertTrue(panel.detecting)
-            # While loading, env names stay visible with an inline spinner each.
-            self.assertEqual(panel.tags, ["Python", "Node.js", "OpenSpec", "HEK Core"])
-            self.assertTrue(panel._tags_host.isVisible())
-            loading_widgets = panel.tag_widgets
-            self.assertEqual(len(loading_widgets), 4)
-            for widget in loading_widgets:
-                self.assertTrue(widget.spinner.spinning)
-                self.assertFalse(widget.spinner.isHidden())
-                self.assertFalse(widget.icon_label.pixmap().isNull())
-                self.assertEqual(widget.toolTip(), widget.text())
-            self.assertFalse(page.empty_create_button.isEnabled())
-
-            gate.set()
-            self.assertTrue(_wait(lambda: page.state == "empty" and panel.runtime_ready))
-            self.assertEqual(
-                panel.tags,
-                ["Python 3.11.8", "Node.js 22.11.0", "OpenSpec 1.12.0", "HEK Core 2.0.0"],
-            )
-            for widget in panel.tag_widgets:
-                self.assertFalse(hasattr(widget, "spinner"))
-            self.assertTrue(page.empty_create_button.isEnabled())
-
-    def test_agent_tags_show_names_with_spinners_while_loading(self) -> None:
-        gate = threading.Event()
-        started = threading.Event()
-
-        def gated_probe():
-            started.set()
-            gate.wait(3.0)
-            return [tool for tool in self.fake_tools if tool.key in ("claude", "codex")]
-
-        with patch(
-            "hek_desktop.components.agent_environment_tags.probe_agents",
-            side_effect=gated_probe,
-        ):
-            window = self._make_window()
-            page = window.workspace_list_page
-            tags = page.agent_tags
-            self.assertTrue(started.wait(2.0))
-            self.assertTrue(tags.detecting)
-            self.assertEqual(
-                tags.tags,
-                ["Claude Code", "Codex", "OpenCode", "Cursor", "Gemini CLI"],
-            )
-            self.assertTrue(tags._tags_host.isVisible())
-            loading_widgets = tags.tag_widgets
-            self.assertEqual(len(loading_widgets), 5)
-            for widget in loading_widgets:
-                self.assertTrue(widget.spinner.spinning)
-                self.assertFalse(widget.spinner.isHidden())
-
-            gate.set()
-            self.assertTrue(_wait(lambda: not tags.detecting))
-            self.assertEqual(tags.tags, ["Claude Code 2.0.14", "Codex 0.42.0"])
-            for widget, expected_name, expected_version in zip(
-                tags.tag_widgets, ("Claude Code", "Codex"), ("2.0.14", "0.42.0")
-            ):
-                self.assertFalse(hasattr(widget, "spinner"))
-                self.assertEqual(widget.text_label.text(), expected_version)
-                self.assertIn(expected_name, widget.toolTip())
-                self.assertFalse(widget.icon_label.pixmap().isNull())
-
     def test_install_tool_builds_package_manager_commands(self) -> None:
         from hek_desktop.services import environment_service as env
 
@@ -2119,195 +1733,7 @@ class V2DesktopTests(unittest.TestCase):
         self.assertFalse(missing.ok)
         self.assertTrue(missing.message)
 
-    def test_home_runtime_tags_do_not_block_project_selection(self) -> None:
-        from hek_desktop.i18n import set_language
-        from hek_desktop.services.environment_service import InstallResult
-
-        self.fake_tools = [
-            ToolInfo("python", "Python", "3.11.8"),
-            ToolInfo("node", "Node.js", "22.11.0"),
-            ToolInfo("openspec", "OpenSpec", None),
-            ToolInfo("core", "HEK Core", "2.0.0"),
-            ToolInfo("claude", "Claude Code", "2.0.14"),
-            ToolInfo("codex", "Codex", "0.42.0"),
-        ]
-        install_calls: list[str] = []
-
-        def fake_install(key: str) -> InstallResult:
-            install_calls.append(key)
-            if len(install_calls) == 1:
-                return InstallResult(False, "network down")
-            self.fake_tools = [
-                ToolInfo("python", "Python", "3.11.8"),
-                ToolInfo("node", "Node.js", "22.11.0"),
-                ToolInfo("openspec", "OpenSpec", "1.12.0"),
-                ToolInfo("core", "HEK Core", "2.0.0"),
-                ToolInfo("claude", "Claude Code", "2.0.14"),
-                ToolInfo("codex", "Codex", "0.42.0"),
-            ]
-            return InstallResult(True)
-
-        with patch(
-            "hek_desktop.components.runtime_environment_tags.install_tool", side_effect=fake_install
-        ):
-            window = self._make_window()
-            page = window.workspace_list_page
-            panel = page.runtime_tags
-            self.assertTrue(_wait(lambda: page.state == "empty" and not panel.detecting))
-            self.assertEqual(panel.refresh_button.toolTip(), "Refresh Environment")
-            self.assertEqual(
-                panel.tags,
-                ["Python 3.11.8", "Node.js 22.11.0", "OpenSpec Not installed", "HEK Core 2.0.0"],
-            )
-            self.assertNotIn("python", panel.install_buttons)
-            self.assertNotIn("node", panel.install_buttons)
-            install_button = panel.install_buttons["openspec"]
-            self.assertEqual(install_button.toolTip(), "Install OpenSpec")
-
-            # Missing runtime no longer blocks selecting a project.
-            self.assertFalse(panel.runtime_ready)
-            self.assertTrue(page.empty_create_button.isEnabled())
-            self.assertTrue(page.new_button.isEnabled())
-            picked: list[str] = []
-            page.directory_picker = lambda: picked.append("picked") or ""
-            page.empty_create_button.click()
-            self.assertEqual(picked, ["picked"])
-            self.assertIsNone(window.project_hub_controller.dialog)
-
-            # First install attempt fails -> error shown, still non-blocking.
-            install_button.click()
-            self.assertTrue(
-                _wait(lambda: not panel.installing and panel.error_label.isVisible())
-            )
-            self.assertIn("network down", panel.error_label.text())
-            self.assertTrue(page.empty_create_button.isEnabled())
-            self.assertEqual(install_calls, ["openspec"])
-
-            # Second attempt succeeds -> auto re-detect.
-            panel.install_buttons["openspec"].click()
-            self.assertTrue(_wait(lambda: not panel.detecting and panel.runtime_ready))
-            self.assertEqual(install_calls, ["openspec", "openspec"])
-            self.assertEqual(
-                panel.tags,
-                ["Python 3.11.8", "Node.js 22.11.0", "OpenSpec 1.12.0", "HEK Core 2.0.0"],
-            )
-            self.assertNotIn("openspec", panel.install_buttons)
-
-            # AGENT environment lives on the home page as compact tags (no label).
-            agent_tags = page.agent_tags
-            self.assertTrue(_wait(lambda: not agent_tags.detecting))
-            self.assertEqual(agent_tags.tags, ["Claude Code 2.0.14", "Codex 0.42.0"])
-            self.assertTrue(agent_tags._tags_host.isVisible())
-
-            set_language("zh-CN")
-            self.assertEqual(panel.refresh_button.toolTip(), "刷新环境")
-
-    def test_home_status_bar_icons_are_compact_consistent_material_glyphs(self) -> None:
-        from PySide6.QtCore import QSize
-        from hek_desktop.components.tag import TAG_ICON_SIZE, LoadingTag, ToolTag
-        from hek_desktop.components.tool_icons import tool_icon, tool_icon_path
-        from hek_desktop.services.environment_service import CORE_TOOLS, OPTIONAL_AGENT_TOOLS
-
-        for key, _name, _command in (*CORE_TOOLS, *OPTIONAL_AGENT_TOOLS):
-            self.assertIsNotNone(tool_icon_path(key), key)
-            self.assertFalse(tool_icon(key).isNull(), key)
-
-        self.fake_tools = [
-            ToolInfo("python", "Python", "3.11.8"),
-            ToolInfo("node", "Node.js", "22.11.0"),
-            ToolInfo("openspec", "OpenSpec", None),
-            ToolInfo("core", "HEK Core", "2.0.0"),
-        ]
-        window = self._make_window()
-        page = window.workspace_list_page
-        panel = page.runtime_tags
-        self.assertTrue(_wait(lambda: page.state == "empty" and not panel.detecting))
-
-        # Refresh glyph: Material Icons family like the title-bar actions, one size smaller.
-        refresh = panel.refresh_button
-        self.assertEqual(refresh.text(), "refresh")
-        self.assertEqual(refresh.font().family(), "Material Icons")
-        self.assertEqual(refresh.font().pixelSize(), 18)
-        self.assertEqual(refresh.size(), QSize(28, 28))
-
-        # Detected tools show brand icons plus version only; the name lives in tooltip/accessibility.
-        tool_tags = [widget for widget in panel.tag_widgets if isinstance(widget, ToolTag)]
-        self.assertEqual(len(tool_tags), 3)
-        for tag, expected_name, expected_version in zip(
-            tool_tags,
-            ("Python", "Node.js", "HEK Core"),
-            ("3.11.8", "22.11.0", "2.0.0"),
-        ):
-            self.assertEqual(tag.text_label.text(), expected_version)
-            self.assertNotIn(expected_name, tag.text_label.text())
-            self.assertIn(expected_name, tag.toolTip())
-            self.assertEqual(tag.accessibleName(), f"{expected_name} {expected_version}")
-            self.assertFalse(tag.icon_label.pixmap().isNull())
-            self.assertEqual(tag.icon_label.size(), QSize(TAG_ICON_SIZE, TAG_ICON_SIZE))
-            self.assertIsNotNone(tool_icon_path(tag.tool_key))
-
-        # Missing installable tool: brand icon + status text, name only in tooltip.
-        button = panel.install_buttons["openspec"]
-        self.assertEqual(button.text(), "Not installed")
-        self.assertEqual(button.iconSize(), QSize(TAG_ICON_SIZE, TAG_ICON_SIZE))
-        self.assertFalse(button.icon().isNull())
-        self.assertIsNotNone(tool_icon_path("openspec"))
-
-        # Agent tags and loading tags use brand icons too.
-        agent_tags = page.agent_tags
-        self.assertTrue(_wait(lambda: not agent_tags.detecting))
-        loading = LoadingTag("gemini", "Gemini CLI")
-        self.addCleanup(loading.deleteLater)
-        self.addCleanup(loading.stop)
-        self.assertFalse(loading.icon_label.pixmap().isNull())
-        self.assertEqual(loading.text(), "Gemini CLI")
-        self.assertIsNotNone(tool_icon_path("gemini"))
-
-    def test_project_selection_not_blocked_while_runtime_missing(self) -> None:
-        self.service.create_workspace("Existing", str(self.tmp_path))
-        self.fake_tools = [
-            ToolInfo("python", "Python", "3.11.8"),
-            ToolInfo("node", "Node.js", "22.11.0"),
-            ToolInfo("openspec", "OpenSpec", None),
-            ToolInfo("core", "HEK Core", "2.0.0"),
-        ]
-        window = self._make_window()
-        page = window.workspace_list_page
-        self.assertTrue(
-            _wait(lambda: page.state == "ready" and not page.runtime_tags.detecting)
-        )
-        self.assertTrue(_wait(lambda: not page.agent_tags.detecting))
-        self.assertEqual(page.agent_tags.tags, [])
-        self.assertFalse(page.agent_tags._tags_host.isVisible())
-        self.assertTrue(page.new_button.isVisible())
-        self.assertTrue(page.new_button.isEnabled())
-        picked: list[str] = []
-        page.directory_picker = lambda: picked.append("picked") or ""
-        page.new_button.click()
-        self.assertEqual(picked, ["picked"])
-        self.assertIsNone(window.project_hub_controller.dialog)
-
     # ── project detail & single-project routing ───────────────────────────
-
-
-
-
-    def test_startup_does_not_auto_enter_single_project_workspace(self) -> None:
-        from hek_desktop.navigation import PageKey
-        from hek_desktop.windows.main_window import KEY_LAST_WORKSPACE
-
-        root = self.tmp_path / "restored_single"
-        root.mkdir()
-        (root / "svc" / ".git").mkdir(parents=True)
-        workspace = self.service.create_workspace("RestoredSingle", str(root))
-        self.settings.setValue(KEY_LAST_WORKSPACE, workspace.workspace_id)
-        self.settings.sync()
-
-        window = self._make_window()
-        list_page = window.workspace_list_page
-        self.assertEqual(window.navigator.current, PageKey.WORKSPACE_LIST)
-        self.assertTrue(_wait(lambda: list_page.state == "ready"))
-        self.assertEqual(list_page.list_widget.count(), 1)
 
     # ── HEK onboarding guide (single-repo workspace project) ──────────────
 
@@ -3506,19 +2932,18 @@ class V2DesktopTests(unittest.TestCase):
         self.assertEqual(panel.text(), "verify output")
 
     # ── settings window ───────────────────────────────────────────────────
-    def test_settings_dialog_opens_from_home_and_closes(self) -> None:
+    def test_settings_dialog_opens_from_workbench_and_closes(self) -> None:
         from hek_desktop.i18n import set_language
         from hek_desktop.navigation import PageKey
 
         window = self._make_window()
-        window.workspace_list_page.settings_button.click()
+        window.workspace_chat_page.settings_button.click()
         controller = window.settings_dialog_controller
         self.assertTrue(_wait(lambda: controller.dialog is not None))
         dialog = controller.dialog
         assert dialog is not None
         self.assertTrue(dialog.isVisible())
-        self.assertEqual(window.navigator.current, PageKey.WORKSPACE_LIST)
-        self.assertEqual(dialog.back_button.toolTip(), "Back")
+        self.assertEqual(window.navigator.current, PageKey.WORKSPACE_CHAT)
         self.assertEqual(dialog.title_label.text(), "Settings")
         self.assertEqual(dialog.windowTitle(), "Settings")
 
@@ -3534,10 +2959,11 @@ class V2DesktopTests(unittest.TestCase):
         self.assertEqual(dialog.title_label.text(), "设置")
         self.assertEqual(dialog.back_button.toolTip(), "返回")
         set_language("en")
+        self.assertEqual(dialog.back_button.toolTip(), "Back")
 
         dialog.back_button.click()
         self.assertTrue(_wait(lambda: controller.dialog is None))
-        window.workspace_list_page.settings_button.click()
+        window.workspace_chat_page.settings_button.click()
         self.assertTrue(_wait(lambda: controller.dialog is not None))
 
     # ── i18n ──────────────────────────────────────────────────────────────
@@ -3559,7 +2985,7 @@ class V2DesktopTests(unittest.TestCase):
         self.assertEqual(M3["surface"], LIGHT_M3["surface"])
         self.assertIn(LIGHT_M3["surface"], style_mod.APP_QSS)
 
-        window.workspace_list_page.settings_button.click()
+        window.workspace_chat_page.settings_button.click()
         self.assertTrue(_wait(lambda: window.settings_dialog_controller.dialog is not None))
         settings_win = window.settings_dialog_controller.dialog
         self.assertEqual(settings_win.theme_combo.currentData(), "light")
@@ -3598,7 +3024,7 @@ class V2DesktopTests(unittest.TestCase):
         window2 = self._make_window(settings=self.settings)
         self.assertEqual(current_theme(), "dark")
         self.assertEqual(M3["surface"], DARK_M3["surface"])
-        window2.workspace_list_page.settings_button.click()
+        window2.workspace_chat_page.settings_button.click()
         self.assertTrue(_wait(lambda: window2.settings_dialog_controller.dialog is not None))
         settings_win2 = window2.settings_dialog_controller.dialog
         self.assertEqual(settings_win2.theme_combo.currentData(), "dark")
@@ -3643,8 +3069,7 @@ class V2DesktopTests(unittest.TestCase):
         )
 
         window = self._make_window()
-        page = window.workspace_list_page
-        self.assertTrue(_wait(lambda: page.state == "empty"))
+        page = window.workspace_chat_page
         page.settings_button.click()
         self.assertTrue(_wait(lambda: window.settings_dialog_controller.dialog is not None))
         settings_win = window.settings_dialog_controller.dialog
@@ -3742,7 +3167,7 @@ class V2DesktopTests(unittest.TestCase):
         set_agent_language("auto")
         window2 = self._make_window()
         self.assertEqual(current_agent_language(), "en")
-        self.assertEqual(window2.workspace_list_page.title_label.text(), "选择项目")
+        self.assertEqual(window2.workspace_chat_page.heading_label.text(), "工作台")
 
         # Prompt fragment does not duplicate when already present.
         once = append_agent_language_instruction("Prompt")
@@ -3773,35 +3198,12 @@ class V2DesktopTests(unittest.TestCase):
         self.settings.sync()
         window = self._make_window()
         self.assertEqual(current_language(), "en")
-        self.assertEqual(window.workspace_list_page.new_button.toolTip(), "Select project")
+        self.assertEqual(
+            window.workspace_chat_page.project_browse_button.toolTip(),
+            "Browse project folder…",
+        )
 
     # ── startup & close persistence ───────────────────────────────────────
-    def test_startup_always_opens_workspace_list_for_user_choice(self) -> None:
-        from hek_desktop.navigation import PageKey
-        from hek_desktop.windows.main_window import KEY_LAST_WORKSPACE
-
-        workspace = self.service.create_workspace("Restored", str(self.tmp_path))
-        self.settings.setValue(KEY_LAST_WORKSPACE, workspace.workspace_id)
-        self.settings.sync()
-
-        window = self._make_window()
-        self.assertEqual(window.navigator.current, PageKey.WORKSPACE_LIST)
-        list_page = window.workspace_list_page
-        self.assertTrue(_wait(lambda: list_page.state == "ready"))
-        self.assertEqual(self.service.calls, [("list",)])
-
-    def test_startup_ignores_stale_last_workspace_id(self) -> None:
-        from hek_desktop.navigation import PageKey
-        from hek_desktop.windows.main_window import KEY_LAST_WORKSPACE
-
-        self.settings.setValue(KEY_LAST_WORKSPACE, "ws-gone")
-        self.settings.sync()
-
-        window = self._make_window()
-        self.assertEqual(window.navigator.current, PageKey.WORKSPACE_LIST)
-        self.assertTrue(_wait(lambda: window.workspace_list_page.state == "empty"))
-        self.assertEqual(window.statusBar().currentMessage(), "")
-        self.assertEqual(self.service.calls, [("list",)])
 
     def test_close_saves_geometry_splitters_and_last_workspace(self) -> None:
         from PySide6.QtCore import QSize
@@ -3815,9 +3217,6 @@ class V2DesktopTests(unittest.TestCase):
 
         workspace = self.service.create_workspace("Persisted", str(self.tmp_path))
         window = self._make_window()
-        page = window.workspace_list_page
-        self.assertTrue(_wait(lambda: page.state == "ready"))
-        self._row_for(page, workspace.workspace_id).enter_button.click()
         self.assertTrue(_wait(lambda: window.project_hub_controller.dialog is not None))
         self.assertEqual(window.navigator.current, PageKey.WORKSPACE_CHAT)
         window.resize(960, 720)
@@ -3830,14 +3229,15 @@ class V2DesktopTests(unittest.TestCase):
         self.assertIsNotNone(self.settings.value(KEY_SPLITTER_SIZES))
         self.assertEqual(self.settings.value(KEY_SPLITTER_SIZES), "[]")
 
-        # New window restores geometry but still shows the workspace chooser.
+        # New window restores geometry and opens directly into the workbench.
         service2 = SpyService(self.store_path)
         window2 = self._make_window(service=service2)
-        self.assertEqual(window2.navigator.current, PageKey.WORKSPACE_LIST)
-        list_page2 = window2.workspace_list_page
-        self.assertTrue(_wait(lambda: list_page2.state == "ready"))
+        self.assertEqual(window2.navigator.current, PageKey.WORKSPACE_CHAT)
         self.assertEqual(window2.size(), expected_size)
-        self.assertEqual(list_page2.list_widget.count(), 1)
+        self.assertEqual(window2.stack.count(), 1)
+        self.assertEqual(
+            window2.project_hub_controller.workspace_id, workspace.workspace_id
+        )
 
     def test_external_workspace_argument_opens_project_hub(self) -> None:
         from hek_desktop.navigation import PageKey
@@ -3850,8 +3250,6 @@ class V2DesktopTests(unittest.TestCase):
         self.assertTrue(_wait(lambda: hub.dialog is not None and hub.scope is not None))
         assert hub.dialog is not None
         self.assertTrue(hub.dialog.isVisible())
-        hub.dialog.back_button.click()
-        self.assertTrue(_wait(lambda: hub.dialog is None))
 
     # ── single instance ───────────────────────────────────────────────────
     def test_single_instance_forwards_args_to_primary(self) -> None:

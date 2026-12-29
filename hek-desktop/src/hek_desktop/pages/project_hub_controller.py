@@ -97,6 +97,10 @@ class ProjectHubController(QObject):
         self._load_signals = AsyncTaskSignals(self)
         self._load_signals.finished.connect(self._on_load_finished)
         self._load_signals.failed.connect(self._on_load_failed)
+        self._create_seq = 0
+        self._create_signals = AsyncTaskSignals(self)
+        self._create_signals.finished.connect(self._on_create_finished)
+        self._create_signals.failed.connect(self._on_create_failed)
 
         self._events: ProjectEventHub | None = None
         self._request_flow: PendingRequestFlow | None = None
@@ -163,6 +167,14 @@ class ProjectHubController(QObject):
         )
         if not chosen and workspaces:
             chosen = workspaces[0].workspace_id
+        if len(workspaces) == 1 and not self._chat.active_project_path():
+            only = workspaces[0]
+            self._chat.set_active_project(
+                only.path,
+                name=only.name,
+                workspace_id=only.workspace_id,
+                emit_change=False,
+            )
         if chosen:
             self.open(chosen)
         else:
@@ -190,6 +202,7 @@ class ProjectHubController(QObject):
         self._request_flow.onboarding_requested.connect(
             self._start_onboarding_from_request
         )
+        self.workspace_changed.emit(key)
         self._load_scope()
 
     def close_scope(self) -> None:
@@ -320,21 +333,40 @@ class ProjectHubController(QObject):
             )
             return
         target = self._find_workspace_for_path(resolved)
-        if target is None:
-            name = self._unique_workspace_name(Path(resolved).name or "project")
-            try:
-                target = self._workspace_service.create_workspace(name, resolved)
-            except Exception as exc:  # noqa: BLE001 - surface to status bar
-                self.status_message.emit(
-                    tr(
-                        "workspace.chat.project_create_failed",
-                        error=str(exc) or tr("common.unknown_error"),
-                    ),
-                    6000,
-                )
-                return
-            self._refresh_project_options()
-        self._on_chat_project_requested(target.path)
+        if target is not None:
+            self._on_chat_project_requested(target.path)
+            return
+        name = self._unique_workspace_name(Path(resolved).name or "project")
+        self._create_seq += 1
+        seq = self._create_seq
+        self._page.project_browse_button.setEnabled(False)
+        self.status_message.emit(tr("list.creating_project"), 6000)
+        submit(
+            seq,
+            lambda: self._workspace_service.create_workspace(name, resolved),
+            self._create_signals,
+        )
+
+    def _on_create_finished(self, seq: int, payload: object) -> None:
+        if seq != self._create_seq:
+            return
+        self._page.project_browse_button.setEnabled(True)
+        if not isinstance(payload, Workspace):
+            return
+        self._refresh_project_options()
+        self._on_chat_project_requested(payload.path)
+
+    def _on_create_failed(self, seq: int, error: object) -> None:
+        if seq != self._create_seq:
+            return
+        self._page.project_browse_button.setEnabled(True)
+        self.status_message.emit(
+            tr(
+                "workspace.chat.project_create_failed",
+                error=str(error) or tr("common.unknown_error"),
+            ),
+            6000,
+        )
 
     def _on_chat_project_requested(self, path: str) -> None:
         target_path = str(path or "").strip()

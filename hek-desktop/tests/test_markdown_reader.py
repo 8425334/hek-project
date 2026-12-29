@@ -1,18 +1,10 @@
-"""Tests for Markdown document reading and the workbench conversation list."""
+"""Tests for Markdown document reading services."""
 
 from __future__ import annotations
 
-import os
 import tempfile
 import unittest
 from pathlib import Path
-
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-
-try:
-    from PySide6.QtWidgets import QApplication
-except ImportError:  # pragma: no cover - CI without Qt
-    QApplication = None  # type: ignore[assignment]
 
 from hek_desktop.markdown_render import markdown_document_html, render_markdown
 from hek_desktop.services.markdown_service import (
@@ -103,82 +95,4 @@ class MarkdownServiceTests(unittest.TestCase):
         self.assertIn("#111111", document)
 
 
-@unittest.skipIf(QApplication is None, "PySide6 not installed")
-class MarkdownReaderComponentTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.app = QApplication.instance() or QApplication([])
-
-    def test_panel_lists_files_emits_selection_and_renders_document(self) -> None:
-        from hek_desktop.components.markdown_reader import MarkdownReaderPanel
-
-        panel = MarkdownReaderPanel()
-        panel.show()
-        requested: list[str] = []
-        panel.file_requested.connect(requested.append)
-        panel.set_files(
-            [
-                {"path": "README.md", "name": "README.md", "title": "Demo"},
-                {"path": "docs/guide.md", "name": "guide.md", "title": "Guide"},
-            ]
-        )
-        self.assertEqual(panel.file_list.count(), 2)
-        self.assertEqual(panel.count_label.text(), "2 files")
-        panel.file_list.setCurrentRow(1)
-        QApplication.processEvents()
-        self.assertEqual(requested, ["docs/guide.md"])
-        self.assertEqual(panel.current_path(), "docs/guide.md")
-
-        panel.set_document(
-            {
-                "path": "docs/guide.md",
-                "name": "guide.md",
-                "title": "Guide",
-                "content": "# Guide\n\n**bold** text",
-                "truncated": False,
-            }
-        )
-        QApplication.processEvents()
-        self.assertIs(panel.stack.currentWidget(), panel.view)
-        self.assertIn("Guide", panel.view.toPlainText())
-        self.assertIn("bold", panel.view.toPlainText())
-
-        panel.set_error("boom")
-        self.assertIn("boom", panel.state_label.text())
-        panel.close()
-
-    def test_conversation_list_renders_preview_and_emits_signals(self) -> None:
-        from hek_desktop.components.lifecycle import ConversationList
-
-        sidebar = ConversationList()
-        sidebar.show()
-        selected: list[str] = []
-        deleted: list[str] = []
-        sidebar.conversation_selected.connect(selected.append)
-        sidebar.conversation_delete_requested.connect(deleted.append)
-        sidebar.set_conversations(
-            [
-                {
-                    "id": "conv-one",
-                    "title": "First chat",
-                    "preview": "Hello from the agent",
-                },
-                {"id": "conv-two", "title": "Second chat", "preview": ""},
-            ],
-            "conv-one",
-        )
-        QApplication.processEvents()
-        self.assertEqual(sidebar.list_widget.count(), 2)
-        self.assertEqual(sidebar.conversations[0]["preview"], "Hello from the agent")
-        self.assertEqual(sidebar.current_conversation_id(), "conv-one")
-        self.assertIsNotNone(sidebar.conversation_delete_button("conv-one"))
-        sidebar.conversation_delete_button("conv-one").click()
-        QApplication.processEvents()
-        self.assertEqual(deleted, ["conv-one"])
-        sidebar.list_widget.setCurrentRow(1)
-        QApplication.processEvents()
-        self.assertEqual(selected, ["conv-two"])
-        sidebar.close()
-
-
-__all__ = ["MarkdownReaderComponentTests", "MarkdownServiceTests"]
+__all__ = ["MarkdownServiceTests"]

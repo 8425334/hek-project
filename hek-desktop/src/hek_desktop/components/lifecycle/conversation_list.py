@@ -38,7 +38,7 @@ class ConversationList(QFrame):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("conversationSidebar")
-        self.setFixedWidth(236)
+        self.setFixedWidth(276)
         self._groups: list[dict[str, Any]] = []
         self._conversations: list[dict[str, Any]] = []
         self._active_conversation_id = ""
@@ -56,7 +56,7 @@ class ConversationList(QFrame):
 
         header = QHBoxLayout()
         header.setContentsMargins(2, 0, 2, 0)
-        header.setSpacing(8)
+        header.setSpacing(6)
         self.history_title_label = make_label(
             "",
             "label_medium",
@@ -75,6 +75,9 @@ class ConversationList(QFrame):
         )
         self.new_conversation_button.setFont(make_font("label_medium"))
         self.new_conversation_button.setFixedHeight(28)
+        self.new_conversation_button.setSizePolicy(
+            QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
+        )
         header.addWidget(
             self.new_conversation_button, 0, Qt.AlignmentFlag.AlignVCenter
         )
@@ -286,7 +289,11 @@ class ConversationList(QFrame):
 
     def retranslate(self, *_args: object) -> None:
         self.history_title_label.setText(tr("workspace.chat.history_title"))
-        self.new_conversation_button.setText(tr("workspace.chat.new"))
+        new_text = tr("workspace.chat.new")
+        self.new_conversation_button.setText(new_text)
+        self.new_conversation_button.setMinimumWidth(
+            self.new_conversation_button.fontMetrics().horizontalAdvance(new_text) + 20
+        )
         delete_tooltip = tr("workspace.chat.delete_conversation")
         for button in self._delete_buttons.values():
             button.setToolTip(delete_tooltip)
