@@ -13,8 +13,10 @@ from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
+    QComboBox,
     QDialog,
     QHBoxLayout,
+    QLineEdit,
     QRadioButton,
     QScrollArea,
     QVBoxLayout,
@@ -35,6 +37,8 @@ class ChoiceDialog(QDialog):
         "confirm": "_build_confirm_body",
         "single": "_build_single_body",
         "multi": "_build_multi_body",
+        "text": "_build_text_body",
+        "form": "_build_form_body",
     }
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -46,6 +50,9 @@ class ChoiceDialog(QDialog):
         self._single_group: QButtonGroup | None = None
         self._min_selected = 0
         self._max_selected = 0
+        self._text_input: QLineEdit | None = None
+        self._fields: list[dict[str, Any]] = []
+        self._field_controls: dict[str, Any] = {}
         self._submitting = False
         self._error: str | None = None
 
@@ -110,6 +117,14 @@ class ChoiceDialog(QDialog):
     def option_controls(self) -> list[QRadioButton | QCheckBox]:
         return list(self._option_controls)
 
+    @property
+    def text_input(self) -> QLineEdit | None:
+        return self._text_input
+
+    @property
+    def field_controls(self) -> dict[str, Any]:
+        return dict(self._field_controls)
+
     def set_request(self, request: dict[str, Any]) -> None:
         self._request = dict(request or {})
         params = self._request.get("params") if isinstance(self._request.get("params"), dict) else {}
@@ -123,6 +138,11 @@ class ChoiceDialog(QDialog):
         self._max_selected = int(
             params.get("max_selected", len(self._options)) or len(self._options)
         )
+        self._fields = [
+            dict(item)
+            for item in (params.get("fields") if isinstance(params.get("fields"), list) else [])
+            if isinstance(item, dict)
+        ]
         self._error = None
         self._submitting = False
         self.title_label.setText(str(params.get("title") or ""))
@@ -132,6 +152,8 @@ class ChoiceDialog(QDialog):
         self._clear_body()
         self._option_controls = []
         self._single_group = None
+        self._text_input = None
+        self._field_controls = {}
         builder_name = self._BODY_BUILDERS.get(self._kind)
         if builder_name is None:
             self._error = tr("desktop_prompt.unsupported", kind=self._kind or "?")
@@ -163,7 +185,88 @@ class ChoiceDialog(QDialog):
             if not (self._min_selected <= len(selected) <= self._max_selected):
                 return None
             return {"kind": "multi", "selected": selected}
+        if self._kind == "text":
+            return self._text_result()
+        if self._kind == "form":
+            return self._form_result()
         return None
+
+    def _text_result(self) -> dict[str, Any] | None:
+        control = self._text_input
+        if control is None:
+            return None
+        text = control.text()
+        if not text.strip():
+            return None
+        return {"kind": "text", "text": text}
+
+    def _form_result(self) -> dict[str, Any] | None:
+        if not self._fields:
+            return None
+        values: dict[str, Any] = {}
+        for field in self._fields:
+            field_id = str(field.get("id") or "")
+            field_type = str(field.get("type") or "text")
+            required = bool(field.get("required"))
+            control = self._field_controls.get(field_id)
+            if not field_id or control is None:
+                return None
+            if field_type == "boolean":
+                values[field_id] = bool(control.isChecked())
+            elif field_type == "single":
+                value = control.currentData()
+                if not isinstance(value, str) or not value:
+                    if required:
+                        return None
+                    continue
+                values[field_id] = value
+            elif field_type == "multi":
+                selected = [
+                    str(option_id)
+                    for option_id, checkbox in control
+                    if checkbox.isChecked()
+                ]
+                if required and not selected:
+                    return None
+                min_selected = int(field.get("min_selected", 0) or 0)
+                max_selected = int(
+                    field.get("max_selected", len(control)) or len(control)
+                )
+                if not (min_selected <= len(selected) <= max_selected):
+                    return None
+                values[field_id] = selected
+            else:
+                raw = control.text()
+                if not raw.strip():
+                    if required:
+                        return None
+                    continue
+                if field_type in ("integer", "number"):
+                    try:
+                        number: int | float
+                        if field_type == "integer":
+                            if "." in raw:
+                                return None
+                            number = int(raw.strip())
+                        else:
+                            number = float(raw.strip())
+                    except ValueError:
+                        return None
+                    min_value = field.get("min_value")
+                    max_value = field.get("max_value")
+                    if min_value is not None and number < float(min_value):
+                        return None
+                    if max_value is not None and number > float(max_value):
+                        return None
+                    values[field_id] = number
+                else:
+                    text = raw
+                    min_length = int(field.get("min_length") or 0)
+                    max_length = int(field.get("max_length") or 4000)
+                    if not (min_length <= len(text) <= max_length):
+                        return None
+                    values[field_id] = text
+        return {"kind": "form", "values": values}
 
     def dismiss(self) -> None:
         """Close programmatically without emitting user-cancel meaning."""
@@ -231,6 +334,101 @@ class ChoiceDialog(QDialog):
             self._option_controls.append(checkbox)
         self._body_layout.addStretch(1)
 
+    def _build_text_body(self) -> None:
+        self.scroll.setVisible(True)
+        params = (
+            self._request.get("params")
+            if isinstance(self._request.get("params"), dict)
+            else {}
+        )
+        control = QLineEdit(self._body_host)
+        control.setPlaceholderText(str(params.get("placeholder") or ""))
+        control.setText(str(params.get("default") or ""))
+        max_length = int(params.get("max_length") or 4000)
+        if max_length > 0:
+            control.setMaxLength(max_length)
+        control.textChanged.connect(self._on_option_changed)
+        self._text_input = control
+        self._body_layout.addWidget(control)
+        self._body_layout.addStretch(1)
+
+    def _build_form_body(self) -> None:
+        self.scroll.setVisible(True)
+        for field in self._fields:
+            field_id = str(field.get("id") or "")
+            field_type = str(field.get("type") or "text")
+            label_text = str(field.get("label") or field_id)
+            if bool(field.get("required")):
+                label_text = f"{label_text} *"
+            if field_type == "boolean":
+                control = QCheckBox(label_text, self._body_host)
+                control.setChecked(bool(field.get("default")))
+                control.toggled.connect(self._on_option_changed)
+            else:
+                self._body_layout.addWidget(
+                    make_label(label_text, "label_medium", parent=self._body_host)
+                )
+                if field_type == "single":
+                    control = QComboBox(self._body_host)
+                    options = field.get("options") if isinstance(field.get("options"), list) else []
+                    default = field.get("default")
+                    for option in options:
+                        if not isinstance(option, dict):
+                            continue
+                        option_id = str(option.get("id") or "")
+                        control.addItem(str(option.get("label") or option_id), option_id)
+                    if isinstance(default, str):
+                        index = control.findData(default)
+                        if index >= 0:
+                            control.setCurrentIndex(index)
+                    control.currentIndexChanged.connect(self._on_option_changed)
+                elif field_type == "multi":
+                    host = QWidget(self._body_host)
+                    layout = QVBoxLayout(host)
+                    layout.setContentsMargins(0, 0, 0, 0)
+                    layout.setSpacing(4)
+                    pairs: list[tuple[str, QCheckBox]] = []
+                    options = field.get("options") if isinstance(field.get("options"), list) else []
+                    for option in options:
+                        if not isinstance(option, dict):
+                            continue
+                        option_id = str(option.get("id") or "")
+                        checkbox = QCheckBox(str(option.get("label") or option_id), host)
+                        checkbox.setChecked(bool(option.get("default")))
+                        checkbox.toggled.connect(self._on_option_changed)
+                        layout.addWidget(checkbox)
+                        pairs.append((option_id, checkbox))
+                    control = (host, pairs, layout)
+                else:
+                    control = QLineEdit(self._body_host)
+                    control.setPlaceholderText(str(field.get("placeholder") or ""))
+                    default = field.get("default")
+                    if default is not None:
+                        control.setText(str(default))
+                    max_length = field.get("max_length")
+                    if isinstance(max_length, int) and max_length > 0 and field_type in ("text", "textarea"):
+                        control.setMaxLength(min(4000, max_length))
+                    control.textChanged.connect(self._on_option_changed)
+            if field_type == "multi":
+                host, pairs, _layout = control
+                self._body_layout.addWidget(host)
+                self._field_controls[field_id] = pairs
+            else:
+                self._body_layout.addWidget(control)
+                self._field_controls[field_id] = control
+            description = str(field.get("description") or "")
+            if description:
+                desc = make_label(
+                    description,
+                    "body_small",
+                    color=M3["on_surface_variant"],
+                    parent=self._body_host,
+                    wrap=True,
+                )
+                desc.setContentsMargins(24, 0, 0, 0)
+                self._body_layout.addWidget(desc)
+        self._body_layout.addStretch(1)
+
     # ── state / actions ───────────────────────────────────────────────────
     def _selected_count(self) -> int:
         return sum(1 for control in self._option_controls if control.isChecked())
@@ -252,6 +450,10 @@ class ChoiceDialog(QDialog):
             return tr("desktop_prompt.single_hint"), False
         if self._kind == "confirm":
             return tr("desktop_prompt.confirm_hint"), False
+        if self._kind == "text":
+            return tr("desktop_prompt.text_hint"), False
+        if self._kind == "form":
+            return tr("desktop_prompt.form_hint"), False
         return "", False
 
     def _refresh_state(self) -> None:
@@ -265,6 +467,10 @@ class ChoiceDialog(QDialog):
             ready = True
         elif self._kind == "single":
             ready = self._selected_count() == 1
+        elif self._kind == "text":
+            ready = self._text_result() is not None
+        elif self._kind == "form":
+            ready = self._form_result() is not None
         else:
             count = self._selected_count()
             ready = self._min_selected <= count <= self._max_selected

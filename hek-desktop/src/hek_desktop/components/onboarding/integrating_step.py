@@ -1,7 +1,7 @@
 """Step 4 of onboarding: integrating (apply + automatic agent + check).
 
-The agent terminal is embedded inline through the reusable
-:class:`TerminalPanel` component instead of opening a separate dialog.
+The agent output is embedded inline through the reusable
+:class:`OutputLogPanel` component instead of opening a separate dialog.
 """
 
 from __future__ import annotations
@@ -13,8 +13,7 @@ from ...i18n import tr
 from ...theme import M3
 from ...ui.spinner import RingSpinner
 from ...ui.style import make_button, make_label, set_label_color
-from ..terminal.panel import TerminalPanel
-from ..terminal.widget import SessionFactory, TerminalWidget
+from ..output_log import OutputLogPanel
 
 
 class IntegratingStep(QWidget):
@@ -24,8 +23,6 @@ class IntegratingStep(QWidget):
     def __init__(
         self,
         parent: QWidget | None = None,
-        *,
-        terminal_session_factory: SessionFactory | None = None,
     ) -> None:
         super().__init__(parent)
         self._expanded = False
@@ -55,14 +52,13 @@ class IntegratingStep(QWidget):
         status_row.addWidget(self.status_label, 1, Qt.AlignmentFlag.AlignVCenter)
         layout.addLayout(status_row)
 
-        self.terminal_panel = TerminalPanel(
+        self.output_panel = OutputLogPanel(
             self,
-            session_factory=terminal_session_factory,
             show_header=True,
         )
-        self.terminal_panel.setMinimumHeight(260)
-        self.terminal_panel.expand_toggled.connect(self._on_expand_toggled)
-        layout.addWidget(self.terminal_panel, 1)
+        self.output_panel.setMinimumHeight(260)
+        self.output_panel.expand_toggled.connect(self._on_expand_toggled)
+        layout.addWidget(self.output_panel, 1)
 
         self.failure_reasons_label = make_label(
             "", "body_small", color=M3["error"], parent=self, wrap=True
@@ -82,23 +78,19 @@ class IntegratingStep(QWidget):
 
         self.set_busy(tr("onboarding.applying"))
 
-    # ── reusable terminal access ──────────────────────────────────────────
-    @property
-    def terminal(self) -> TerminalWidget:
-        return self.terminal_panel.terminal
-
+    # ── reusable output access ────────────────────────────────────────────
     @property
     def expanded(self) -> bool:
         return self._expanded
 
-    def set_terminal_expanded(self, expanded: bool) -> None:
+    def set_output_expanded(self, expanded: bool) -> None:
         self._expanded = bool(expanded)
         self.title_label.setVisible(not self._expanded)
         self.summary_label.setVisible(not self._expanded)
-        self.terminal_panel.set_expanded(self._expanded)
+        self.output_panel.set_expanded(self._expanded)
 
     def _on_expand_toggled(self, expanded: bool) -> None:
-        self.set_terminal_expanded(expanded)
+        self.set_output_expanded(expanded)
         self.expand_changed.emit(expanded)
 
     # ── states ────────────────────────────────────────────────────────────

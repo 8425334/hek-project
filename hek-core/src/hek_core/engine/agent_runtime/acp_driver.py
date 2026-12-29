@@ -10,20 +10,432 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import shutil
 from pathlib import Path
 from typing import Any
 
 from ... import KIT_VERSION
-from .base import AgentDriver, DriverUnavailable, EventEmitter, PermissionCallback
+from .base import (
+    AgentDriver,
+    DriverUnavailable,
+    EventEmitter,
+    PermissionCallback,
+    UserPromptCallback,
+)
 from .models import (
     AgentEvent,
     PermissionOption,
     PermissionRequest,
+    PromptField,
+    PromptOption,
     TurnRequest,
     TurnResult,
+    UserPromptDecision,
+    UserPromptRequest,
     permission_decision_allows,
 )
+
+_OPTION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+def _safe_option_ids(raw_values: list[str]) -> list[str]:
+    """Map arbitrary enum values to stable Desktop option ids."""
+
+    ids: list[str] = []
+    used: set[str] = set()
+    for index, raw in enumerate(raw_values):
+        candidate = re.sub(r"[^A-Za-z0-9._-]+", "-", str(raw).strip()).strip("-._")
+        if not candidate or not _OPTION_ID_RE.match(candidate[:64]):
+            candidate = f"option-{index + 1}"
+        candidate = candidate[:64]
+        base = candidate
+        suffix = 2
+        while candidate in used:
+            candidate = f"{base[:56]}-{suffix}"
+            suffix += 1
+        used.add(candidate)
+        ids.append(candidate)
+    return ids
+
+
+def _get_field(obj: Any, *names: str, default: Any = None) -> Any:
+    if isinstance(obj, dict):
+        for name in names:
+            if name in obj:
+                return obj[name]
+        return default
+    for name in names:
+        if hasattr(obj, name):
+            value = getattr(obj, name)
+            if value is not None:
+                return value
+    return default
+
+
+def _enum_options(
+    prop: Any,
+) -> tuple[list[tuple[str, str, str]], list[str], dict[str, str]]:
+    """Return ``(raw options, raw default hints, id->raw map)`` for an ACP property."""
+
+    one_of = _get_field(prop, "one_of", "oneOf")
+    if isinstance(one_of, list) and one_of:
+        labels: list[str] = []
+        descriptions: list[str] = []
+        raw_values: list[str] = []
+        for entry in one_of:
+            raw = str(_get_field(entry, "const") or "")
+            raw_values.append(raw)
+            labels.append(str(_get_field(entry, "title") or raw))
+            descriptions.append(str(_get_field(entry, "description") or ""))
+        ids = _safe_option_ids(raw_values)
+        return (
+            list(zip(ids, labels, descriptions)),
+            raw_values,
+            {option_id: raw for option_id, raw in zip(ids, raw_values)},
+        )
+    enum = _get_field(prop, "enum")
+    if isinstance(enum, list) and enum:
+        raw_values = [str(item) for item in enum]
+        ids = _safe_option_ids(raw_values)
+        return (
+            [(option_id, raw, "") for option_id, raw in zip(ids, raw_values)],
+            raw_values,
+            {option_id: raw for option_id, raw in zip(ids, raw_values)},
+        )
+    return [], [], {}
+
+
+def _is_form_mode(mode: Any) -> bool:
+    if hasattr(mode, "root"):
+        mode = getattr(mode, "root")
+    if _get_field(mode, "requested_schema", "requestedSchema") is not None:
+        return True
+    mode_name = type(mode).__name__.lower()
+    return "form" in mode_name and "url" not in mode_name
+
+
+def _build_elicitation_prompt(
+    message: str,
+    mode: Any,
+    agent_id: str,
+) -> tuple[UserPromptRequest, Any] | None:
+    if hasattr(mode, "root"):
+        mode = getattr(mode, "root")
+    requested = _get_field(mode, "requested_schema", "requestedSchema")
+    if requested is None:
+        return None
+    properties = _get_field(requested, "properties")
+    if not isinstance(properties, dict) or not properties:
+        return None
+    required_raw = _get_field(requested, "required", default=[]) or []
+    required_set = {str(item) for item in required_raw if isinstance(item, str)}
+    title = str(_get_field(requested, "title") or "").strip() or "Agent needs your input"
+    description = str(message or "").strip()
+    if not description:
+        description = str(_get_field(requested, "description") or "").strip()
+
+    def result_content(result: dict[str, Any]) -> dict[str, Any] | None:
+        if not isinstance(result, dict):
+            return None
+        return dict(result.get("values") or {}) if result.get("kind") == "form" else None
+
+    if len(properties) == 1:
+        prop_name, prop = next(iter(properties.items()))
+        prop_type = str(_get_field(prop, "type") or "")
+        prop_title = str(_get_field(prop, "title") or "").strip()
+        prop_description = str(_get_field(prop, "description") or "").strip()
+        required = prop_name in required_set
+        if prop_type == "boolean":
+            prompt = UserPromptRequest(
+                kind="confirm",
+                title=prop_title or title,
+                message=prop_description or description,
+                agent=agent_id,
+            )
+
+            def convert_bool(result: dict[str, Any]) -> dict[str, Any] | None:
+                if result.get("kind") != "confirm":
+                    return None
+                return {prop_name: bool(result.get("confirmed"))}
+
+            return prompt, convert_bool
+        if prop_type == "string":
+            options_raw, _, id_to_raw = _enum_options(prop)
+            if options_raw:
+                default_raw = _get_field(prop, "default")
+                default_id = next(
+                    (option_id for option_id, raw in id_to_raw.items() if raw == default_raw),
+                    "",
+                )
+                options = [
+                    PromptOption(
+                        id=option_id,
+                        label=label,
+                        description=desc,
+                        default=option_id == default_id,
+                    )
+                    for option_id, label, desc in options_raw
+                ]
+                prompt = UserPromptRequest(
+                    kind="single",
+                    title=prop_title or title,
+                    message=prop_description or description,
+                    options=options,
+                    agent=agent_id,
+                )
+
+                def convert_single(result: dict[str, Any]) -> dict[str, Any] | None:
+                    selected = result.get("selected")
+                    if result.get("kind") != "single" or not isinstance(selected, list) or not selected:
+                        return None
+                    return {prop_name: id_to_raw.get(str(selected[0]), str(selected[0]))}
+
+                return prompt, convert_single
+            default_text = str(_get_field(prop, "default") or "")
+            max_length = int(_get_field(prop, "max_length", "maxLength", default=4000) or 4000)
+            max_length = max(1, min(4000, max_length))
+            prompt = UserPromptRequest(
+                kind="text",
+                title=prop_title or title,
+                message=prop_description or description,
+                default=default_text[:max_length],
+                max_length=max_length,
+                agent=agent_id,
+            )
+
+            def convert_text(result: dict[str, Any]) -> dict[str, Any] | None:
+                if result.get("kind") != "text":
+                    return None
+                return {prop_name: str(result.get("text") or "")}
+
+            return prompt, convert_text
+        if prop_type == "array":
+            items = _get_field(prop, "items")
+            options_raw: list[tuple[str, str, str]] = []
+            id_to_raw: dict[str, str] = {}
+            if items is not None:
+                # Reuse _enum_options by shaping the items description as a property.
+                shaped = {"enum": _get_field(items, "enum"), "one_of": _get_field(items, "any_of", "anyOf")}
+                options_raw, _, id_to_raw = _enum_options(shaped)
+            if not options_raw:
+                return None
+            min_items = int(_get_field(prop, "min_items", "minItems", default=0) or 0)
+            max_items = _get_field(prop, "max_items", "maxItems")
+            max_selected = int(max_items) if isinstance(max_items, int) else len(options_raw)
+            default_raw = _get_field(prop, "default", default=[]) or []
+            default_raw_set = {str(item) for item in default_raw}
+            options = [
+                PromptOption(
+                    id=option_id,
+                    label=label,
+                    description=desc,
+                    default=id_to_raw.get(option_id) in default_raw_set,
+                )
+                for option_id, label, desc in options_raw
+            ]
+            prompt = UserPromptRequest(
+                kind="multi",
+                title=prop_title or title,
+                message=prop_description or description,
+                options=options,
+                min_selected=min_items,
+                max_selected=max_selected,
+                agent=agent_id,
+            )
+
+            def convert_multi(result: dict[str, Any]) -> dict[str, Any] | None:
+                selected = result.get("selected")
+                if result.get("kind") != "multi" or not isinstance(selected, list):
+                    return None
+                return {
+                    prop_name: [id_to_raw.get(str(item), str(item)) for item in selected]
+                }
+
+            return prompt, convert_multi
+        if prop_type in ("integer", "number"):
+            minimum = _get_field(prop, "minimum")
+            maximum = _get_field(prop, "maximum")
+            default = _get_field(prop, "default")
+            field = PromptField(
+                id=prop_name,
+                type=prop_type,
+                label=prop_title or prop_name,
+                description=prop_description,
+                required=required,
+                default=default,
+                min_value=float(minimum) if isinstance(minimum, (int, float)) else None,
+                max_value=float(maximum) if isinstance(maximum, (int, float)) else None,
+            )
+            prompt = UserPromptRequest(
+                kind="form",
+                title=title,
+                message=description,
+                fields=[field],
+                agent=agent_id,
+            )
+
+            def convert_number(result: dict[str, Any]) -> dict[str, Any] | None:
+                if result.get("kind") != "form":
+                    return None
+                values = result.get("values")
+                return {prop_name: values.get(prop_name)} if isinstance(values, dict) else None
+
+            return prompt, convert_number
+        return None
+
+    fields: list[PromptField] = []
+    field_maps: dict[str, dict[str, str]] = {}
+    for prop_name, prop in properties.items():
+        if not isinstance(prop_name, str) or not _OPTION_ID_RE.match(prop_name):
+            return None
+        prop_type = str(_get_field(prop, "type") or "")
+        prop_title = str(_get_field(prop, "title") or "").strip() or prop_name
+        prop_description = str(_get_field(prop, "description") or "").strip()
+        required = prop_name in required_set
+        if prop_type == "boolean":
+            default = _get_field(prop, "default")
+            fields.append(
+                PromptField(
+                    id=prop_name,
+                    type="boolean",
+                    label=prop_title,
+                    description=prop_description,
+                    required=required,
+                    default=default if isinstance(default, bool) else None,
+                )
+            )
+        elif prop_type == "string":
+            options_raw, _, id_to_raw = _enum_options(prop)
+            if options_raw:
+                field_maps[prop_name] = id_to_raw
+                default_raw = _get_field(prop, "default")
+                default_id = next(
+                    (option_id for option_id, raw in id_to_raw.items() if raw == default_raw),
+                    None,
+                )
+                fields.append(
+                    PromptField(
+                        id=prop_name,
+                        type="single",
+                        label=prop_title,
+                        description=prop_description,
+                        required=required,
+                        options=[
+                            PromptOption(
+                                id=option_id,
+                                label=label,
+                                description=desc,
+                                default=option_id == default_id,
+                            )
+                            for option_id, label, desc in options_raw
+                        ],
+                        default=default_id,
+                    )
+                )
+            else:
+                default = _get_field(prop, "default")
+                min_length = int(_get_field(prop, "min_length", "minLength", default=0) or 0)
+                max_length = int(
+                    _get_field(prop, "max_length", "maxLength", default=4000) or 4000
+                )
+                fields.append(
+                    PromptField(
+                        id=prop_name,
+                        type="text",
+                        label=prop_title,
+                        description=prop_description,
+                        required=required,
+                        default=default if isinstance(default, str) else None,
+                        min_length=max(0, min_length),
+                        max_length=max(1, min(4000, max_length)),
+                    )
+                )
+        elif prop_type == "array":
+            items = _get_field(prop, "items")
+            id_to_raw: dict[str, str] = {}
+            options_raw: list[tuple[str, str, str]] = []
+            if items is not None:
+                shaped = {"enum": _get_field(items, "enum"), "one_of": _get_field(items, "any_of", "anyOf")}
+                options_raw, _, id_to_raw = _enum_options(shaped)
+            if not options_raw:
+                return None
+            field_maps[prop_name] = id_to_raw
+            min_items = int(_get_field(prop, "min_items", "minItems", default=0) or 0)
+            max_items = _get_field(prop, "max_items", "maxItems")
+            max_selected = int(max_items) if isinstance(max_items, int) else len(options_raw)
+            default_raw = _get_field(prop, "default", default=[]) or []
+            default_raw_set = {str(item) for item in default_raw}
+            default_ids = [
+                option_id
+                for option_id, _, _ in options_raw
+                if id_to_raw.get(option_id) in default_raw_set
+            ]
+            fields.append(
+                PromptField(
+                    id=prop_name,
+                    type="multi",
+                    label=prop_title,
+                    description=prop_description,
+                    required=required,
+                    options=[
+                        PromptOption(
+                            id=option_id,
+                            label=label,
+                            description=desc,
+                            default=id_to_raw.get(option_id) in default_raw_set,
+                        )
+                        for option_id, label, desc in options_raw
+                    ],
+                    default=default_ids,
+                    min_selected=min_items,
+                    max_selected=max_selected,
+                )
+            )
+        elif prop_type in ("integer", "number"):
+            minimum = _get_field(prop, "minimum")
+            maximum = _get_field(prop, "maximum")
+            default = _get_field(prop, "default")
+            fields.append(
+                PromptField(
+                    id=prop_name,
+                    type=prop_type,
+                    label=prop_title,
+                    description=prop_description,
+                    required=required,
+                    default=default,
+                    min_value=float(minimum) if isinstance(minimum, (int, float)) else None,
+                    max_value=float(maximum) if isinstance(maximum, (int, float)) else None,
+                )
+            )
+        else:
+            return None
+    prompt = UserPromptRequest(
+        kind="form",
+        title=title,
+        message=description,
+        fields=fields,
+        agent=agent_id,
+    )
+
+    def convert_form(result: dict[str, Any]) -> dict[str, Any] | None:
+        values = result_content(result)
+        if values is None:
+            return None
+        converted: dict[str, Any] = {}
+        for key, value in values.items():
+            mapping = field_maps.get(key)
+            if mapping is None:
+                converted[key] = value
+            elif isinstance(value, list):
+                converted[key] = [mapping.get(str(item), str(item)) for item in value]
+            elif isinstance(value, str):
+                converted[key] = mapping.get(value, value)
+            else:
+                converted[key] = value
+        return converted
+
+    return prompt, convert_form
 
 
 def _safe_dict(value: Any) -> dict[str, Any]:
@@ -71,10 +483,12 @@ class _AcpClient:
         agent_id: str,
         emit: EventEmitter,
         request_permission: PermissionCallback,
+        request_user_prompt: UserPromptCallback | None = None,
     ) -> None:
         self._agent_id = agent_id
         self._emit = emit
         self._request_permission = request_permission
+        self._request_user_prompt = request_user_prompt
         self._message_parts: list[str] = []
         self._connection: Any = None
 
@@ -290,9 +704,31 @@ class _AcpClient:
     async def create_elicitation(
         self, message: str, mode: Any, **kwargs: Any
     ) -> Any:
-        del message, mode, kwargs
+        del kwargs
         import acp.schema as schema
 
+        if not _is_form_mode(mode):
+            return schema.DeclineElicitationResponse()
+        parsed = _build_elicitation_prompt(
+            message,
+            mode,
+            self._agent_id or "agent",
+        )
+        if parsed is None:
+            return schema.DeclineElicitationResponse()
+        prompt_request, convert = parsed
+        if self._request_user_prompt is None:
+            return schema.DeclineElicitationResponse()
+        decision = await self._request_user_prompt(prompt_request)
+        if not isinstance(decision, UserPromptDecision):
+            return schema.DeclineElicitationResponse()
+        if decision.status == "answered":
+            content = convert(decision.result)
+            if not isinstance(content, dict) or not content:
+                return schema.DeclineElicitationResponse()
+            return schema.AcceptElicitationResponse(content=content)
+        if decision.status in ("cancelled", "expired"):
+            return schema.CancelElicitationResponse()
         return schema.DeclineElicitationResponse()
 
     async def complete_elicitation(
@@ -370,6 +806,7 @@ class AcpDriver(AgentDriver):
         *,
         emit: EventEmitter,
         request_permission: PermissionCallback,
+        request_user_prompt: UserPromptCallback | None = None,
     ) -> TurnResult:
         if not self._argv:
             return TurnResult(is_error=True, error="no ACP command configured")
@@ -389,7 +826,24 @@ class AcpDriver(AgentDriver):
             agent_id=request.agent_id or self._agent_id,
             emit=emit,
             request_permission=request_permission,
+            request_user_prompt=request_user_prompt,
         )
+        hek_command = shutil.which("hek") or "hek"
+        mcp_server = schema.McpServerStdio(
+            name="hek",
+            command=hek_command,
+            args=["mcp"],
+            env=[
+                schema.EnvVariable(name=str(key), value=str(value))
+                for key, value in sorted(merged_env.items())
+            ],
+        )
+        capabilities = schema.ClientCapabilities(
+            elicitation=schema.ElicitationCapabilities(
+                form=schema.ElicitationFormCapabilities()
+            )
+        )
+        session_id = ""
         try:
             async with spawn_agent_process(
                 client,
@@ -397,29 +851,64 @@ class AcpDriver(AgentDriver):
                 *args,
                 env=merged_env,
                 cwd=request.root,
+                use_unstable_protocol=True,
             ) as (conn, process):
                 del process
-                await conn.initialize(
+                init_response = await conn.initialize(
                     acp.PROTOCOL_VERSION,
-                    client_capabilities=schema.ClientCapabilities(),
+                    client_capabilities=capabilities,
                     client_info=schema.Implementation(
                         name="hek-desktop",
                         title="HEK Desktop",
                         version=str(KIT_VERSION),
                     ),
                 )
-                session_response = await conn.new_session(cwd=request.root)
-                session_id = str(getattr(session_response, "session_id", "") or "")
+                if request.resume_session:
+                    agent_caps = getattr(init_response, "agent_capabilities", None)
+                    session_caps = getattr(agent_caps, "session_capabilities", None)
+                    if getattr(agent_caps, "load_session", False):
+                        try:
+                            await conn.load_session(
+                                cwd=request.root,
+                                session_id=request.resume_session,
+                                mcp_servers=[mcp_server],
+                            )
+                            session_id = request.resume_session
+                        except Exception:  # noqa: BLE001 - fallback to new session
+                            session_id = ""
+                    if not session_id and getattr(session_caps, "resume", None):
+                        try:
+                            await conn.resume_session(
+                                session_id=request.resume_session,
+                                cwd=request.root,
+                                mcp_servers=[mcp_server],
+                            )
+                            session_id = request.resume_session
+                        except Exception:  # noqa: BLE001 - fallback to new session
+                            session_id = ""
+                if not session_id:
+                    session_response = await conn.new_session(
+                        cwd=request.root,
+                        mcp_servers=[mcp_server],
+                    )
+                    session_id = str(getattr(session_response, "session_id", "") or "")
                 client.reset_message_buffer()
-                prompt_response = await conn.prompt(
-                    session_id,
-                    [schema.TextContentBlock(text=request.prompt)],
-                )
+                try:
+                    prompt_response = await conn.prompt(
+                        session_id,
+                        [schema.TextContentBlock(text=request.prompt)],
+                    )
+                except asyncio.CancelledError:
+                    try:
+                        await conn.cancel(session_id)
+                    except Exception:  # noqa: BLE001 - best-effort graceful cancel
+                        pass
+                    raise
                 stop_reason = str(getattr(prompt_response, "stop_reason", "") or "")
                 return TurnResult(
                     text=client.message_text,
-                    is_error=stop_reason in ("refusal", "error"),
-                    error=stop_reason if stop_reason in ("refusal", "error") else "",
+                    is_error=stop_reason == "refusal",
+                    error="refusal" if stop_reason == "refusal" else "",
                     session_id=session_id,
                     stop_reason=stop_reason,
                 )

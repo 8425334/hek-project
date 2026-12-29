@@ -38,8 +38,7 @@ from ...ui.spinner import RingSpinner
 from ...ui.style import apply_style, make_button, make_label, make_notice, set_label_color
 from ..desktop_requests import PromptHost
 from ..onboarding.agent_monitor import AgentRunMonitor
-from ..terminal.panel import TerminalPanel
-from ..terminal.widget import SessionFactory
+from ..output_log import OutputLogPanel
 
 _PAGE_LOADING, _PAGE_PREVIEW, _PAGE_RESULT, _PAGE_AGENT = 0, 1, 2, 3
 
@@ -87,7 +86,6 @@ class UpgradeDialog(QDialog):
         service: UpgradeService,
         *,
         mode: str = "upgrade",
-        terminal_session_factory: SessionFactory | None = None,
         workspace_language: str = "",
         desktop_request_service: Any | None = None,
         workspace_id: str = "",
@@ -95,7 +93,6 @@ class UpgradeDialog(QDialog):
         super().__init__(parent)
         self._project = project
         self._service = service
-        self._terminal_session_factory = terminal_session_factory
         self._workspace_language = str(workspace_language or "")
         self._desktop_request_service = desktop_request_service
         self._workspace_id = str(workspace_id or "")
@@ -179,7 +176,7 @@ class UpgradeDialog(QDialog):
 
         self._monitor = AgentRunMonitor(
             self,
-            self.terminal_panel,
+            self.output_panel,
             self._fetch_agent_state,
             lambda: self._project.path,
             idle_fallback=True,
@@ -187,8 +184,8 @@ class UpgradeDialog(QDialog):
         self._monitor.state_updated.connect(self._on_monitor_state)
         self._monitor.check_requested.connect(self._on_monitor_check)
         self._monitor.finish_settled.connect(self._agent_success)
-        self._monitor.terminal_finished.connect(self._on_agent_process_finished)
-        self.terminal_panel.expand_toggled.connect(self._on_terminal_expand_toggled)
+        self._monitor.turn_finished.connect(self._on_agent_process_finished)
+        self.output_panel.expand_toggled.connect(self._on_output_expand_toggled)
         language_manager.language_changed.connect(self.retranslate)
         self._start_plan()
 
@@ -283,21 +280,21 @@ class UpgradeDialog(QDialog):
         self.receipt_label = make_label(
             "", "body_small", color=M3["on_surface_variant"], parent=page, wrap=True
         )
-        self.result_terminal_title = make_label(
-            tr("upgrade.done.terminal_logs"), "title_small", parent=page
+        self.result_output_title = make_label(
+            tr("upgrade.done.agent_output"), "title_small", parent=page
         )
-        self.result_terminal_title.setVisible(False)
-        self.result_terminal_host = QWidget(page)
-        self._result_terminal_layout = QVBoxLayout(self.result_terminal_host)
-        self._result_terminal_layout.setContentsMargins(0, 0, 0, 0)
-        self._result_terminal_layout.setSpacing(0)
-        self.result_terminal_host.setVisible(False)
+        self.result_output_title.setVisible(False)
+        self.result_output_host = QWidget(page)
+        self._result_output_layout = QVBoxLayout(self.result_output_host)
+        self._result_output_layout.setContentsMargins(0, 0, 0, 0)
+        self._result_output_layout.setSpacing(0)
+        self.result_output_host.setVisible(False)
         layout.addWidget(self.result_title)
         layout.addWidget(self.result_summary)
         layout.addWidget(self.agent_note_label)
         layout.addWidget(self.receipt_label)
-        layout.addWidget(self.result_terminal_title)
-        layout.addWidget(self.result_terminal_host, 1)
+        layout.addWidget(self.result_output_title)
+        layout.addWidget(self.result_output_host, 1)
         return page
 
     def _build_agent_page(self) -> QWidget:
@@ -317,13 +314,12 @@ class UpgradeDialog(QDialog):
         status_row.addWidget(self.agent_status_label, 1, Qt.AlignmentFlag.AlignVCenter)
         layout.addLayout(status_row)
 
-        self.terminal_panel = TerminalPanel(
+        self.output_panel = OutputLogPanel(
             page,
-            session_factory=self._terminal_session_factory,
             show_header=True,
         )
-        self.terminal_panel.setMinimumHeight(260)
-        layout.addWidget(self.terminal_panel, 1)
+        self.output_panel.setMinimumHeight(260)
+        layout.addWidget(self.output_panel, 1)
 
         self.agent_failure_label = make_label(
             "", "body_small", color=M3["error"], parent=page, wrap=True
@@ -342,7 +338,7 @@ class UpgradeDialog(QDialog):
         layout.addWidget(self.retry_button, 0, Qt.AlignmentFlag.AlignLeft)
         return page
 
-    def _on_terminal_expand_toggled(self, expanded: bool) -> None:
+    def _on_output_expand_toggled(self, expanded: bool) -> None:
         if expanded:
             self._pre_expand_geometry = self.geometry()
             self._pre_expand_maximized = self.isMaximized()
@@ -586,13 +582,13 @@ class UpgradeDialog(QDialog):
         prompt = append_agent_language_instruction(
             prompt, workspace_language=self._workspace_language
         )
-        self._dispose_terminal()
-        self.terminal_panel.set_header(
+        self._dispose_output()
+        self.output_panel.set_header(
             f"{agent_label(agent_id)} · {self._project.name}",
             self._project.path,
         )
         try:
-            self.terminal_panel.terminal.feed_data("\x1b[2J\x1b[H")
+            self.output_panel.clear()
         except (RuntimeError, AttributeError):
             pass
         session_env = self._start_prompt_session(self._project.path) or {}
@@ -625,7 +621,7 @@ class UpgradeDialog(QDialog):
         self._update_buttons()
 
     def _finish_without_agent(self) -> None:
-        self._dispose_terminal()
+        self._dispose_output()
         self._agent_phase = "success"
         self._render_result()
         self.agent_note_label.setText(tr("upgrade.agent_not_configured"))
@@ -686,7 +682,7 @@ class UpgradeDialog(QDialog):
         seq = self._check_seq
         submit(seq, lambda: self._service.check(self._project.path), self._check_signals)
 
-    def _terminal_alive(self) -> bool:
+    def _turn_alive(self) -> bool:
         return bool(self._monitor.turn_running)
 
     def _mark_incomplete(
@@ -739,19 +735,19 @@ class UpgradeDialog(QDialog):
                 return
             if state_known and reported == "ready":
                 # Verified via the state machine; wait for the agent to finish
-                # its current turn/summary before stopping the terminal.
+                # its current turn/summary before completing verification.
                 self._begin_finishing()
                 return
-            if self._terminal_alive():
+            if self._turn_alive():
                 # Idle-triggered verification can succeed while the agent is
                 # still streaming its final summary; settle on a stable screen
-                # before stopping the terminal so output is not truncated.
+                # before finishing verification so output is not truncated.
                 self._begin_finishing()
                 return
             self._agent_success()
             return
         reasons = self._failure_reasons(payload)
-        if not state_known and self._terminal_alive():
+        if not state_known and self._turn_alive():
             self._mark_incomplete(dict(payload), reasons)
             return
         self._agent_failed(reasons)
@@ -765,7 +761,7 @@ class UpgradeDialog(QDialog):
                 error=str(error) or tr("common.unknown_error"),
             )
         ]
-        if not self._state_tracked() and self._terminal_alive():
+        if not self._state_tracked() and self._turn_alive():
             self._mark_incomplete(None, reasons)
             return
         self._agent_failed(reasons)
@@ -799,20 +795,20 @@ class UpgradeDialog(QDialog):
             reasons.append(tr("common.unknown_error"))
         return list(dict.fromkeys(reasons))
 
-    def _attach_terminal_to_result(self) -> None:
-        self.terminal_panel.set_expand_visible(True)
-        self.terminal_panel.setMinimumHeight(240)
-        self._result_terminal_layout.addWidget(self.terminal_panel)
-        self.terminal_panel.show()
-        self.result_terminal_title.setVisible(True)
-        self.result_terminal_host.setVisible(True)
+    def _attach_output_to_result(self) -> None:
+        self.output_panel.set_expand_visible(True)
+        self.output_panel.setMinimumHeight(240)
+        self._result_output_layout.addWidget(self.output_panel)
+        self.output_panel.show()
+        self.result_output_title.setVisible(True)
+        self.result_output_host.setVisible(True)
 
     def _agent_success(self) -> None:
         self._agent_phase = "success"
         self._agent_failure_reasons = []
         self._failure_check_payload = None
-        self._dispose_terminal()
-        self._attach_terminal_to_result()
+        self._dispose_output()
+        self._attach_output_to_result()
         self._render_result()
         self.agent_note_label.setVisible(False)
         self.stack.setCurrentIndex(_PAGE_RESULT)
@@ -820,7 +816,7 @@ class UpgradeDialog(QDialog):
         self._update_buttons()
 
     def _agent_failed(self, reasons: list[str]) -> None:
-        self._dispose_terminal()
+        self._dispose_output()
         self._agent_phase = "failure"
         self._agent_failure_reasons = list(dict.fromkeys(reasons)) or [tr("common.unknown_error")]
         self._set_agent_spinner(False)
@@ -883,13 +879,9 @@ class UpgradeDialog(QDialog):
             except Exception:  # noqa: BLE001 - cleanup is best-effort
                 pass
 
-    def _dispose_terminal(self) -> None:
+    def _dispose_output(self) -> None:
         self._monitor.stop()
         self._end_prompt_session()
-        try:
-            self.terminal_panel.stop()
-        except RuntimeError:
-            pass
 
     @staticmethod
     def _outcome_error(outcome: object) -> str:
@@ -934,7 +926,7 @@ class UpgradeDialog(QDialog):
         self.setWindowTitle(tr(_TITLE_KEYS[self.mode]))
         self.title_label.setText(tr(_TITLE_KEYS[self.mode]))
         self.note_label.setText(tr(_NOTE_KEYS[self.mode]))
-        self.result_terminal_title.setText(tr("upgrade.done.terminal_logs"))
+        self.result_output_title.setText(tr("upgrade.done.agent_output"))
         self.warnings_title.setText(tr("upgrade.warnings"))
         self.confirm_check.setText(tr("upgrade.confirm"))
         self.apply_button.setText(tr(_APPLY_KEYS[self.mode]))
@@ -969,7 +961,7 @@ class UpgradeDialog(QDialog):
         self._seq += 1
         self._check_seq += 1
         self._busy = False
-        self._dispose_terminal()
+        self._dispose_output()
         super().reject()
 
     def closeEvent(self, event: object) -> None:  # noqa: N802 - Qt API
@@ -979,5 +971,5 @@ class UpgradeDialog(QDialog):
         self._seq += 1
         self._check_seq += 1
         self._busy = False
-        self._dispose_terminal()
+        self._dispose_output()
         super().closeEvent(event)  # type: ignore[arg-type]

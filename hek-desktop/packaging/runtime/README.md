@@ -3,7 +3,7 @@
 ## Runtime contents
 
 - Python 3.11+ (stdlib only Core + `hek_core/assets` bundled inside the package; `contracts/` schemas and `diagnostics.yaml` are package data).
-- Desktop dependencies from `hek-desktop/pyproject.toml`: `PySide6-Essentials>=6.7`, `hek-core` (same version as Desktop), `pyte>=0.8`, `pywinpty>=2.0` on Windows.
+- Desktop dependencies from `hek-desktop/pyproject.toml`: `PySide6-Essentials>=6.7`, `hek-core` (same version as Desktop). Structured agent turns run through Core's `claude-agent-sdk` / `agent-client-protocol` drivers; raw output is rendered by the built-in read-only output viewer.
 - HEK Core assets (`hek-core/assets`) are copied into `hek_core/assets` inside the wheel / PyInstaller bundle; `config.assets_root()` resolves the package-local copy first, then the source checkout, and honours `HEK_ASSETS_ROOT` only as an explicit trusted override.
 - Node.js >= 20.19 and OpenSpec 1.12 are **external prerequisites** detected by the GUI and controlled by Python Core; the bundle does not ship `node`/`npm`/`npx` shims.
 

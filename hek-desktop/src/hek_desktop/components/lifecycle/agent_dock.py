@@ -2,8 +2,9 @@
 
 The dock renders structured agent feedback events (messages, questions,
 activity entries and gate results) and a composer that
-emits intent signals. Raw PTY output stays in the existing terminal panel toggled
-from the dock header; this widget never spawns processes or calls services.
+emits intent signals. Raw structured-agent output opens in the read-only output
+dialog toggled from the dock header; this widget never spawns processes or calls
+services.
 """
 
 from __future__ import annotations
@@ -156,7 +157,7 @@ class AgentDock(QFrame):
     quick_prompt_requested = Signal(str)
     auxiliary_action_requested = Signal(str)
     stop_requested = Signal()
-    terminal_toggle_requested = Signal()
+    output_toggle_requested = Signal()
     action_requested = Signal(str, object)
     option_selected = Signal(str, str)
 
@@ -217,13 +218,13 @@ class AgentDock(QFrame):
         self.status_chip = make_label("", "label_medium", parent=self)
         self.status_chip.setObjectName("statusTag")
         header.addWidget(self.status_chip, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.terminal_button = QPushButton("terminal", self)
-        self.terminal_button.setProperty("variant", "icon")
-        self.terminal_button.setFont(icon_font(18))
-        self.terminal_button.setFixedSize(30, 30)
-        self.terminal_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.terminal_button.clicked.connect(self.terminal_toggle_requested.emit)
-        header.addWidget(self.terminal_button)
+        self.output_button = QPushButton("description", self)
+        self.output_button.setProperty("variant", "icon")
+        self.output_button.setFont(icon_font(18))
+        self.output_button.setFixedSize(30, 30)
+        self.output_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.output_button.clicked.connect(self.output_toggle_requested.emit)
+        header.addWidget(self.output_button)
         self.stop_button = QPushButton("stop_circle", self)
         self.stop_button.setProperty("variant", "icon")
         self.stop_button.setFont(icon_font(18))
@@ -701,8 +702,8 @@ class AgentDock(QFrame):
             "statusTagTone", _STATUS_TONES.get(self._status, "neutral")
         )
         repolish(self.status_chip)
-        self.terminal_button.setToolTip(tr("workflow.agent.toggle_terminal"))
-        self.terminal_button.setAccessibleName(tr("workflow.agent.toggle_terminal"))
+        self.output_button.setToolTip(tr("workflow.agent.toggle_output"))
+        self.output_button.setAccessibleName(tr("workflow.agent.toggle_output"))
         self.stop_button.setToolTip(tr("workflow.agent.stop"))
         self.stop_button.setAccessibleName(tr("workflow.agent.stop"))
         self.stop_button.setEnabled(self._busy)

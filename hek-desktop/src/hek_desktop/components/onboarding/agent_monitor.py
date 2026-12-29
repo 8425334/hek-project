@@ -1,9 +1,9 @@
 """Shared structured agent monitor for onboarding and upgrade dialogs.
 
 Owns the project event watcher, agent state machine reads (including stale
-``ready`` filtering) and structured turn lifecycle polling. No terminal screen
-scraping is involved: completion/checks come from the onboarding state machine
-and the driver turn completion signal.
+``ready`` filtering) and structured turn lifecycle polling. No terminal widget
+or screen scraping is involved: completion/checks come from the onboarding state
+machine and the driver turn completion signal.
 """
 
 from __future__ import annotations
@@ -21,13 +21,13 @@ class AgentRunMonitor(QObject):
     state_updated = Signal(str, object)
     check_requested = Signal(str)
     finish_settled = Signal()
-    terminal_finished = Signal()
+    turn_finished = Signal()
     event_received = Signal(object)
 
     def __init__(
         self,
         parent: QWidget,
-        terminal_panel: Any,
+        output_panel: Any,
         state_provider: Callable[[], dict[str, Any] | None],
         root_provider: Callable[[], str | None],
         *,
@@ -35,7 +35,7 @@ class AgentRunMonitor(QObject):
     ) -> None:
         super().__init__(parent)
         del idle_fallback
-        self._terminal_panel = terminal_panel
+        self._output_panel = output_panel
         self._state_provider = state_provider
         self._active = False
         self._state_info: dict[str, Any] | None = None
@@ -200,14 +200,14 @@ class AgentRunMonitor(QObject):
         if self._turn_done:
             self._timer.stop()
 
-    def _feed_terminal(self, text: str) -> None:
+    def _append_output(self, text: str) -> None:
         if not text:
             return
-        panel = self._terminal_panel
+        panel = self._output_panel
         if panel is None:
             return
         try:
-            panel.terminal.feed_data(text.replace("\n", "\r\n"))
+            panel.append_text(text)
         except (RuntimeError, AttributeError):
             pass
 
@@ -215,14 +215,14 @@ class AgentRunMonitor(QObject):
         kind = str(payload.get("type") or "")
         text = str(payload.get("text") or "")
         if kind == "message":
-            self._feed_terminal(text)
+            self._append_output(text)
         elif kind == "tool":
             name = str(payload.get("name") or text or "tool")
-            self._feed_terminal(f"\n[tool] {name}\n")
+            self._append_output(f"\n[tool] {name}\n")
         elif kind == "error":
-            self._feed_terminal(f"\n[error] {text}\n")
+            self._append_output(f"\n[error] {text}\n")
         elif kind == "status" and text:
-            self._feed_terminal(f"\n[status] {text}\n")
+            self._append_output(f"\n[status] {text}\n")
         self.event_received.emit(dict(payload))
 
     def _on_turn_done(self, payload: dict[str, Any]) -> None:
@@ -235,7 +235,7 @@ class AgentRunMonitor(QObject):
             self._finishing = False
             self.finish_settled.emit()
         else:
-            self.terminal_finished.emit()
+            self.turn_finished.emit()
 
     def refresh_from_events(self, events: list[dict]) -> None:
         if any(

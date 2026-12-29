@@ -30,6 +30,7 @@ from ..i18n import (
 from ..navigation import Navigator, PageKey
 from ..pages.project_hub_controller import ProjectHubController
 from ..pages.settings_dialog_controller import SettingsDialogController
+from ..pages.workspace_chat_page import WorkspaceChatPage
 from ..pages.workspace_list_page import WorkspaceListPage
 from ..services.agent_language import (
     DEFAULT_AGENT_LANGUAGE,
@@ -95,7 +96,6 @@ class MainWindow(QMainWindow):
         settings: QSettings | None = None,
         onboarding_service: OnboardingService | None = None,
         uninstall_service: UninstallService | None = None,
-        terminal_session_factory: object | None = None,
         upgrade_service: UpgradeService | None = None,
         desktop_request_service: DesktopRequestService | None = None,
         workspace_binding_service: WorkspaceBindingService | None = None,
@@ -106,6 +106,7 @@ class MainWindow(QMainWindow):
         migration_service: MigrationService | None = None,
         gates_service: GatesService | None = None,
         conversation_store: ConversationStore | None = None,
+        preflight_service: object | None = None,
     ) -> None:
         super().__init__()
         register_fonts()
@@ -124,7 +125,7 @@ class MainWindow(QMainWindow):
         self._migration_service = migration_service
         self._gates_service = gates_service
         self._conversation_store = conversation_store
-        self._terminal_session_factory = terminal_session_factory
+        self._preflight_service = preflight_service
         self._settings = settings or QSettings(ORGANIZATION, APPLICATION)
         stored_language = self._settings.value(KEY_LANGUAGE, DEFAULT_LANGUAGE)
         set_language(normalize_language(str(stored_language or DEFAULT_LANGUAGE)))
@@ -265,6 +266,9 @@ class MainWindow(QMainWindow):
         )
         self.workspace_list_page = workspace_list
         self.navigator.register(PageKey.WORKSPACE_LIST, workspace_list)
+        workspace_chat = WorkspaceChatPage(self.navigator)
+        self.workspace_chat_page = workspace_chat
+        self.navigator.register(PageKey.WORKSPACE_CHAT, workspace_chat)
 
         self.project_hub_controller = ProjectHubController(
             self,
@@ -272,21 +276,15 @@ class MainWindow(QMainWindow):
             workspace_binding_service=self._workspace_binding_service,
             scope_service=scope_service,
             onboarding_service=self._onboarding_service,
-            uninstall_service=self._uninstall_service,
-            upgrade_service=self._upgrade_service,
-            maintenance_service=self._maintenance_service,
-            git_service=self._git_service,
-            migration_service=self._migration_service,
-            gates_service=self._gates_service,
             desktop_request_service=self._desktop_request_service,
-            board_service=self._board_service,
-            membership_service=self._membership_service,
-            terminal_session_factory=self._terminal_session_factory,
             conversation_store=self._conversation_store,
+            preflight_service=self._preflight_service,
+            workspace_page=workspace_chat,
         )
         self.project_hub_controller.status_message.connect(self._show_status)
         self.project_hub_controller.settings_requested.connect(self._open_settings)
         self.project_hub_controller.workspace_changed.connect(workspace_list.refresh)
+        workspace_chat.back_requested.connect(self._back_to_workspace_list)
         workspace_list.project_requested.connect(self._open_project_hub)
         self.settings_dialog_controller = SettingsDialogController(
             self,
@@ -326,6 +324,12 @@ class MainWindow(QMainWindow):
     # ── navigator hooks ───────────────────────────────────────────────────
     def _on_navigated(self, key: PageKey, params: dict[str, Any]) -> None:
         del params
+        if (
+            key != PageKey.WORKSPACE_CHAT
+            and hasattr(self, "project_hub_controller")
+            and self.project_hub_controller.is_open
+        ):
+            self.project_hub_controller.close()
         self.setWindowTitle("")
         self._title_bar.set_title("")
         page = self.navigator.page(key)
@@ -344,6 +348,11 @@ class MainWindow(QMainWindow):
         self._settings.setValue(KEY_LAST_WORKSPACE, key)
         self._settings.sync()
         self.project_hub_controller.open(key)
+        self.navigator.go(PageKey.WORKSPACE_CHAT, workspace_id=key)
+
+    def _back_to_workspace_list(self) -> None:
+        self.project_hub_controller.close()
+        self.navigator.go(PageKey.WORKSPACE_LIST)
 
     def _open_settings(self) -> None:
         self.settings_dialog_controller.open()

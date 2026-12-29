@@ -8,6 +8,8 @@ longer parses the interactive TUI or injects keystrokes into a PTY.
 from __future__ import annotations
 
 import asyncio
+import os
+import shutil
 from typing import Any
 
 from .base import AgentDriver, DriverUnavailable, EventEmitter, PermissionCallback
@@ -68,7 +70,9 @@ class ClaudeSdkDriver(AgentDriver):
         *,
         emit: EventEmitter,
         request_permission: PermissionCallback,
+        request_user_prompt: Any | None = None,
     ) -> TurnResult:
+        del request_user_prompt
         sdk = self._load_sdk()
         agent_id = request.agent_id or self._agent_id
 
@@ -97,6 +101,10 @@ class ClaudeSdkDriver(AgentDriver):
             )
 
         env = dict(request.session_env)
+        hek_command = shutil.which("hek") or "hek"
+        mcp_env = dict(request.session_env)
+        if os.environ.get("HEK_GLOBAL_DIR"):
+            mcp_env["HEK_GLOBAL_DIR"] = str(os.environ["HEK_GLOBAL_DIR"])
         options_kwargs: dict[str, Any] = {
             "cwd": request.root,
             "env": env,
@@ -105,6 +113,16 @@ class ClaudeSdkDriver(AgentDriver):
             # Load the project's HEK MCP configuration (.mcp.json), root entry
             # instructions (CLAUDE.md) and local CLI settings just like the CLI.
             "setting_sources": ["user", "project", "local"],
+            # Inject the HEK MCP server for this Desktop session explicitly so
+            # the business channel does not depend on project config drift.
+            "mcp_servers": {
+                "hek": {
+                    "type": "stdio",
+                    "command": hek_command,
+                    "args": ["mcp"],
+                    "env": mcp_env,
+                }
+            },
         }
         if request.resume_session:
             options_kwargs["resume"] = request.resume_session

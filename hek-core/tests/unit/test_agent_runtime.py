@@ -167,6 +167,13 @@ class AgentRuntimeDriverTests(unittest.TestCase):
         self.assertEqual(options.kwargs["cwd"], ".")
         self.assertEqual(options.kwargs["env"], {"HEK_DESKTOP_SESSION_ID": "ds-1"})
         self.assertEqual(options.kwargs["permission_mode"], "default")
+        mcp_servers = options.kwargs["mcp_servers"]
+        self.assertIn("hek", mcp_servers)
+        self.assertEqual(mcp_servers["hek"]["args"], ["mcp"])
+        self.assertEqual(
+            mcp_servers["hek"]["env"].get("HEK_DESKTOP_SESSION_ID"), "ds-1"
+        )
+        self.assertEqual(options.kwargs["setting_sources"], ["user", "project", "local"])
         self.assertIsInstance(captured["decision"], _FakePermissionResultAllow)
         self.assertEqual([event.type for event in events], ["message", "tool"])
         self.assertEqual(events[0].text, "Checking repository")

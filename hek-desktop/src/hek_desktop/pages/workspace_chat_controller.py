@@ -10,9 +10,9 @@ from typing import Any
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QWidget
 
-from ..components.workspace_chat_dialog import WorkspaceChatDialog
+from .workspace_chat_page import WorkspaceChatPage
 from ..i18n import tr
-from ..services.agent_cli import agent_label
+from ..services.agent_cli import AGENT_LABELS, agent_label
 from ..services.agent_language import append_agent_language_instruction
 from ..services.conversation_store import ConversationStore, conversation_key
 from ..services.desktop_request_service import DesktopRequestService
@@ -41,11 +41,10 @@ class WorkspaceChatController(QObject):
     def __init__(
         self,
         parent_widget: QWidget,
-        dialog: WorkspaceChatDialog,
+        dialog: WorkspaceChatPage,
         *,
         conversation_store: ConversationStore | None = None,
         desktop_request_service: DesktopRequestService | None = None,
-        terminal_session_factory: object | None = None,
     ) -> None:
         super().__init__(parent_widget)
         self._dialog = dialog
@@ -72,7 +71,6 @@ class WorkspaceChatController(QObject):
             dialog,
             self._dock,
             desktop_request_service,
-            terminal_session_factory,
             session_kind="workspace",
             persistent_session=True,
             prompt_builder=self._build_prompt,
@@ -234,6 +232,8 @@ class WorkspaceChatController(QObject):
         agent_id = self._agent.agent_id()
         label = agent_label(agent_id)
         self._dock.set_agent(label)
+        agent_options = list(AGENT_LABELS.items()) or [(agent_id, label)]
+        self._dialog.set_agent_options(agent_options, agent_id)
         context = ""
         if self._selected_path:
             context = Path(self._selected_path).name

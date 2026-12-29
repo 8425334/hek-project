@@ -24,7 +24,7 @@ small and only orchestrate state. **All new UI work must follow these rules.**
    their signals; repeated visual patterns (page header, loading/empty/error
    states, info card, environment tags, project list section) are components.
 3. **Reusable dialogs live in `components/`** (`confirm_dialog.py`,
-   `project_hub_dialog.py`, `workspace_chat_dialog.py`, `settings_dialog.py`); pages/controllers only open them and handle their signals.
+   `settings_dialog.py`); pages/controllers only open them and handle their signals. The workspace agent chat is a full stack page (`pages/workspace_chat_page.py`).
 4. **Settings window sections are components** under `components/settings/`
    (`nav.py`, `global_section.py`, `workspace_section.py`); the window only
    composes them and persists state.
@@ -49,8 +49,8 @@ small and only orchestrate state. **All new UI work must follow these rules.**
 ## Project selection home and operations hub (current UI)
 
 - `pages/workspace_list_page.py` is the project-selection home: it offers a native directory picker (`QFileDialog`) plus a recent-projects list backed by the V2 workspace store. Selecting a directory reuses an existing workspace record for that path or creates one automatically (folder name, generated workspace ID, current OS user) and emits `project_requested`; no runtime/agent environment check blocks selection. Runtime/agent environment tags remain visible at the bottom as non-blocking status with click-to-install actions.
-- `components/workspace_chat_dialog.py` + `pages/workspace_chat_controller.py` implement the workspace workbench opened from the home page (or `--workspace`): **left** is the persisted conversation history (new conversation + switchable conversations stored in `<global>/v2/conversations/<workspace-key>.json` via `services/conversation_store.py`); **top-right** is the HEK config bar (`HEK config`, `Settings`, refresh, close); **center** is the `AgentDock` conversation feed (user/agent/activity/gate/stream events); **bottom-center** is the chat composer owned by `AgentDock` — a four-line scrollable multiline input (Enter sends, Shift+Enter inserts a newline); clicking the input opens an anchored auxiliary-actions popup card with requirement creation, requirement exploration and code analysis, which prefills the matching task prompt. Sending a message runs the workspace agent via `AgentSessionController` (`session_kind="workspace"`, persistent session, bounded transcript prompt) and persists events and the first-message conversation title back to the store.
-- `components/project_hub_dialog.py` + `pages/project_hub_controller.py` implement the HEK configuration dialog opened from the workspace workbench's `HEK config` button (non-modal so operation dialogs can open on top). It shows the project selector (multi-project workspaces), HEK status and grouped action buttons; every action opens a dedicated dialog instead of navigating to a separate page: `OnboardingWizard`, `UpgradeDialog`, `UninstallDialog`, `GatesController` (`GatesManagerDialog`), `GitCommitController` (`GitCommitDialog`), `MaintenanceDialog`, `MigrationController` (`MigrationDialog`), `DetailsDialog`, `WorkspaceBoardController` (`WorkspaceBoardDialog`), `WorkspaceSettingsController` (`WorkspaceSettingsDialog`) and `SettingsDialogController` (`SettingsDialog`).
+- `pages/workspace_chat_page.py` (`WorkspaceChatPage`, `PageKey.WORKSPACE_CHAT`) + `pages/workspace_chat_controller.py` implement the workspace workbench navigated to from the home page (or `--workspace`) instead of a modal dialog: **left** is the persisted conversation history (new conversation + switchable conversations stored in `<global>/v2/conversations/<workspace-key>.json` via `services/conversation_store.py`); **top-left** shows the Project selector alongside a UI-only Agent selector (populated from managed agent labels, updates the dock header, emits `agent_changed`, does not change HEK agent policy or backend execution); **top-right** is the action bar (`Settings`, refresh, back — clicking back closes the workspace session and navigates to `PageKey.WORKSPACE_LIST`); **center** is the `AgentDock` conversation feed (user/agent/activity/gate/question/stream events); **bottom-center** is the chat composer owned by `AgentDock` — a four-line scrollable multiline input (Enter sends, Shift+Enter inserts a newline); clicking the input opens an anchored auxiliary-actions popup card with requirement creation, requirement exploration and code analysis, which prefills the matching task prompt. Sending a message runs the workspace agent via `AgentSessionController` (`session_kind="workspace"`, persistent session, bounded transcript prompt) and persists events and the first-message conversation title back to the store.
+- `pages/project_hub_controller.py` + `services/preflight_service.py` own workspace loading and automatic HEK preflight. The manual `ProjectHubDialog` and its maintenance/configuration action buttons were removed; before binding/enabling the chat, every project in the workspace scope runs `PreflightService` (migration with automatic confirmations → onboarding with inferred defaults → kit upgrade → repair → active-agent normalization). Failures show a retryable error and keep the chat disabled until a successful refresh.
 - `components/settings_dialog.py` + `pages/settings_dialog_controller.py` host global settings (language, agent working language, theme and General Gates) in a modal dialog opened from the home settings icon, the hub, or `Navigator.open_settings_requested`.
 
 ## Workspace scope model (single-repo = N=1)
@@ -62,7 +62,7 @@ small and only orchestrate state. **All new UI work must follow these rules.**
   path) when the user picks a project directory; the workspace record is only
   the storage key for the selected project and is never shown as a separate
   creation form.
-- All visible operations run inside `ProjectHubDialog` and its nested
+- Legacy operation dialogs were previously hosted inside `ProjectHubDialog` and its nested
   dialogs; the only stacked page is the project-selection home page
   (`PageKey.WORKSPACE_LIST`). `len(projects) == 1` may only decide the Core
   plan shape (single plan vs workspace plan), never dialog visibility or
@@ -83,19 +83,19 @@ small and only orchestrate state. **All new UI work must follow these rules.**
 ## Maintenance dialog
 
 - `components/maintenance/` contains `DiagnosticCard`, `BackupRow`, `RestoreConfirmDialog` and `MaintenanceDialog`.
-- `ProjectHubDialog`'s maintenance action opens it; `ProjectHubController` orchestrates Core calls (`MaintenanceService`) with `async_task.submit` and sequence tokens, while the dialog only renders state, emits intent signals (`refresh_requested`, `restore_requested`, `cancel_requested`) and copies remedies to the clipboard.
+- The legacy maintenance action is no longer exposed; `PreflightService` runs Core repair diagnose/apply automatically during workspace preflight, while `MaintenanceDialog` remains an internal component that only renders state, emits intent signals (`refresh_requested`, `restore_requested`, `cancel_requested`) and copies remedies to the clipboard.
 - Restore always goes through the diff confirmation dialog; long-running loads/restores show indeterminate progress and a Cancel action that discards stale results.
 
 ## Git commit dialog
 
 - `components/git_commit_dialog.py` renders repository status, file checklist, diff preview, commit message and result/error state; it only emits intent signals (`refresh_requested`, `diff_requested`, `commit_requested`, `cancel_requested`).
-- `pages/git_commit_controller.py` owns Core `GitService` calls with `async_task.submit` and sequence tokens; `ProjectHubDialog`'s Git action opens the dialog for the selected repository.
+- `pages/git_commit_controller.py` owns Core `GitService` calls with `async_task.submit` and sequence tokens; the manual `ProjectHubDialog` Git entry was removed (the controller/dialog remain internal).
 - Commits are per repository, respect hooks, never push and never use `--no-verify`.
 
 ## Workspace board dialog
 
 - `components/board/` contains `BoardUnitCard` and `WorkspaceBoardDialog`; the dialog renders the Core board projection (plan, members, contracts, diagnostics, session entry) and only emits intent signals (`refresh_requested`, `page_requested`, `cancel_requested`).
-- `pages/board_controller.py` loads `board` + `session.build_session` via `BoardService` with sequence tokens; `ProjectHubDialog`'s board action opens it. The board never writes OpenSpec artifacts or introduces a second state authority.
+- `pages/board_controller.py` loads `board` + `session.build_session` via `BoardService` with sequence tokens; its manual `ProjectHubDialog` entry was removed. The board never writes OpenSpec artifacts or introduces a second state authority.
 
 ## Desktop user prompt dialog and structured prompt host
 
@@ -113,19 +113,20 @@ small and only orchestrate state. **All new UI work must follow these rules.**
 ## Migration dialog
 
 - `components/migration_dialog.py` + `pages/migration_controller.py` implement the one-time 1.x → 2.x migration flow: preflight → manual confirmations (checkboxes) → plan preview → apply → optional rollback. The dialog only emits intent signals (`preflight_requested`, `plan_requested`, `apply_requested`, `rollback_requested`, `cancel_requested`).
-- `ProjectHubDialog` shows the Migrate HEK action only when `MigrationService.needs_migration(project.path)` is true, and reloads the scope after apply/rollback.
+- Workspace preflight (`PreflightService` → `MigrationService`) migrates legacy projects automatically with all automatic confirmations and reloads the scope afterwards; the manual `ProjectHubDialog` Migrate HEK entry was removed.
 
 ## Workspace settings dialog
 
 - `components/workspace_settings/` contains `WorkspaceSettingsDialog` with `BasicInfoSection`, `MembersSection` and `PreferencesSection` (embedded `GatesConfigPanel(scope="workspace")`); sections only render state and emit intent signals (`save_requested`, `resync_requested`, `path_relocate_requested`, `add_requested`, `remove_requested`, `set_primary_requested`, `agent_language_selected`, gate panel signals).
-- `pages/workspace_settings_controller.py` orchestrates `WorkspaceSettingsService`, `WorkspaceService`, `MembershipService`, `WorkspaceBindingService` and `WorkspaceGatesController` with `async_task.submit` + monotonic sequence tokens; `ProjectHubDialog`'s workspace settings action opens the dialog and reloads the scope on `workspace_changed`.
+- `pages/workspace_settings_controller.py` orchestrates `WorkspaceSettingsService`, `WorkspaceService`, `MembershipService`, `WorkspaceBindingService` and `WorkspaceGatesController` with `async_task.submit` + monotonic sequence tokens; the manual `ProjectHubDialog` workspace-settings entry was removed (the controller/dialog remain internal).
 - `SettingsDialog` keeps a read-only `WorkspaceSettingsSection` guide; the read-only project details entry (`DetailsDialog`) remains separate from the writable settings dialog.
 
-## Agent chat, terminal and prompt dialogs
+## Agent chat, output viewer and prompt dialogs
 
-- `components/lifecycle/agent_dock.py` renders the workspace conversation feed (`user`, `agent`, `activity`, `question`, `gate`, `stream`, `error`, `thinking` cards) and the bottom chat composer (four-line scrollable input plus auxiliary dropdown); it emits `send_requested`, `quick_prompt_requested`, `auxiliary_action_requested`, `option_selected`, `action_requested`, `stop_requested`, `terminal_toggle_requested` and never spawns processes or calls services.
-- `components/lifecycle/agent_terminal_dialog.py` (non-modal `TerminalPanel` host) is a read-only raw output viewer fed from structured driver events, never a PTY agent runner. `pages/agent_session_controller.py` creates a Desktop session (`kind="workspace"`), runs one turn through Core `engine/agent_runtime` (`DesktopAgentTurn` worker thread + event queue), polls session-bound `user.prompt`/`agent.permission` requests and renders inline question cards, streams structured message/tool events into the live output block via `AgentDock.start_agent_output` / `set_agent_output` / `finish_agent_output`, and syncs MCP-driven `agent.reply` events through `handle_event`.
-- Agent CLIs run through structured drivers: `claude-agent-sdk` for Claude Code (`can_use_tool` routes permission prompts to Desktop), and `agent-client-protocol` (ACP) for Gemini CLI/OpenCode (first-class `session/update` and `session/request_permission`). Terminal screen parsing and keystroke injection were removed; `services/terminal_prompt.py` and `services/agent_output.py` no longer exist.
+- `components/lifecycle/agent_dock.py` renders the workspace conversation feed (`user`, `agent`, `activity`, `question`, `gate`, `stream`, `error`, `thinking` cards) and the bottom chat composer (four-line scrollable input plus auxiliary tag/dropdown); it emits `send_requested`, `quick_prompt_requested`, `auxiliary_action_requested`, `option_selected`, `action_requested`, `stop_requested`, `output_toggle_requested` and never spawns processes or calls services.
+- `components/output_log.py` provides the read-only `OutputLogView` (`QPlainTextEdit` log view) and reusable `OutputLogPanel` (optional header/subtitle and expand toggle). `components/lifecycle/agent_output_dialog.py` (`AgentOutputDialog`) hosts that panel for workspace agent raw output. `pages/agent_session_controller.py` creates a Desktop session (`kind="workspace"`), runs one turn through Core `engine/agent_runtime` (`DesktopAgentTurn` worker thread + event queue), polls session-bound `user.prompt`/`agent.permission` requests and renders inline question cards, streams structured message/tool/status/error text into `OutputLogPanel` and the live output block via `AgentDock.start_agent_output` / `set_agent_output` / `finish_agent_output`, and syncs MCP-driven `agent.reply` events through `handle_event`.
+- Onboarding `IntegratingStep`/`CompleteStep` and the upgrade result page embed the same `OutputLogPanel`; `AgentRunMonitor` appends structured turn events to it and emits `turn_finished`. No PTY terminal, terminal emulation, or keystroke injection exists in Desktop; the legacy terminal components and their PTY dependencies were removed.
+- Agent CLIs run through structured drivers: `claude-agent-sdk` for Claude Code (`can_use_tool` routes permission prompts to Desktop), and `agent-client-protocol` (ACP) for Gemini CLI/OpenCode (first-class `session/update` and `session/request_permission`).
 
 ## Application icon
 

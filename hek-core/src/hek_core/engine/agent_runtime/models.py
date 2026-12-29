@@ -40,6 +40,59 @@ class PermissionDecision(BaseModel):
     message: str = ""
 
 
+class PromptOption(BaseModel):
+    """One selectable option of a structured user prompt."""
+
+    id: str
+    label: str
+    description: str = ""
+    default: bool = False
+
+
+class PromptField(BaseModel):
+    """One field of a structured form prompt (ACP elicitation form schema)."""
+
+    id: str
+    type: str = "text"  # text | textarea | boolean | single | multi | integer | number
+    label: str = ""
+    description: str = ""
+    required: bool = False
+    options: list[PromptOption] = Field(default_factory=list)
+    default: Any = None
+    placeholder: str = ""
+    min_value: float | None = None
+    max_value: float | None = None
+    min_length: int | None = None
+    max_length: int | None = None
+    min_selected: int = 0
+    max_selected: int = 0
+
+
+class UserPromptRequest(BaseModel):
+    """Structured user question originating from an agent driver."""
+
+    kind: str = "confirm"  # confirm | single | multi | text | form
+    title: str = ""
+    message: str = ""
+    options: list[PromptOption] = Field(default_factory=list)
+    min_selected: int = 0
+    max_selected: int = 0
+    fields: list[PromptField] = Field(default_factory=list)
+    placeholder: str = ""
+    default: str = ""
+    max_length: int = 4000
+    timeout_seconds: int = 600
+    agent: str = ""
+
+
+class UserPromptDecision(BaseModel):
+    """Answer returned to a driver for one structured user prompt."""
+
+    status: str = "answered"  # answered | cancelled | expired | failed
+    result: dict[str, Any] = Field(default_factory=dict)
+    error: str = ""
+
+
 class AgentEvent(BaseModel):
     """One structured event emitted while an agent turn is running."""
 
@@ -124,8 +177,12 @@ __all__ = [
     "PermissionDecision",
     "PermissionOption",
     "PermissionRequest",
+    "PromptField",
+    "PromptOption",
     "TurnRequest",
     "TurnResult",
+    "UserPromptDecision",
+    "UserPromptRequest",
     "default_permission_options",
     "permission_decision_allows",
 ]

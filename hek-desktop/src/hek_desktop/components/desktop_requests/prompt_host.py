@@ -1,7 +1,7 @@
 """Reusable host for session-bound Desktop user prompts.
 
-Terminal-running dialogs (onboarding wizard, upgrade dialog and future agent
-terminal pages) create one host per Desktop terminal session. The host watches
+Agent-running dialogs (onboarding wizard, upgrade dialog and future agent
+pages) create one host per Desktop agent session. The host watches
 for `desktop_request` events, polls pending `user.prompt` requests filtered by
 the active session id, shows `ChoiceDialog`, and writes the result back through
 Core's desktop request queue.

@@ -1,22 +1,21 @@
-"""Non-modal dialog hosting the raw terminal output of the workspace agent session."""
+"""Non-modal dialog hosting the raw output of the workspace agent session."""
 
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog, QVBoxLayout, QWidget
 
-from ..terminal.panel import TerminalPanel
+from ..output_log import OutputLogPanel
 from ...ui.style import apply_style
 
 
-class AgentTerminalDialog(QDialog):
-    """Frameless-content dialog that hides instead of closing while running."""
+class AgentOutputDialog(QDialog):
+    """Output viewer dialog that hides on close instead of discarding logs."""
 
     def __init__(
         self,
         parent: QWidget | None = None,
         *,
-        session_factory: object | None = None,
         title: str = "",
         subtitle: str = "",
         window_title: str = "",
@@ -30,17 +29,17 @@ class AgentTerminalDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 12, 12, 12)
         layout.setSpacing(8)
-        self.panel = TerminalPanel(
+        self.panel = OutputLogPanel(
             self,
-            session_factory=session_factory,  # type: ignore[arg-type]
+            show_header=True,
             title=title,
             subtitle=subtitle,
         )
         layout.addWidget(self.panel, 1)
 
     def closeEvent(self, event: object) -> None:  # noqa: N802 - Qt API
-        if self.panel.terminal.running:
-            event.ignore()  # type: ignore[attr-defined]
-            self.hide()
-            return
-        super().closeEvent(event)  # type: ignore[arg-type]
+        event.ignore()  # type: ignore[attr-defined]
+        self.hide()
+
+
+__all__ = ["AgentOutputDialog"]

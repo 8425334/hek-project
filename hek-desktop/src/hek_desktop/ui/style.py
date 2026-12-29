@@ -194,6 +194,16 @@ def build_app_qss() -> str:
     QPlainTextEdit#agentInputField:disabled {{
         background: {M3['surface_container_high']};
     }}
+    QPlainTextEdit#agentOutputLog,
+    QPlainTextEdit#outputLogView {{
+        background: {M3['surface_container_lowest']};
+        color: {M3['on_surface']};
+        border: 1px solid {M3['outline_variant']};
+        border-radius: 10px;
+        padding: 8px 10px;
+        selection-background-color: {M3['primary']};
+        selection-color: {M3['on_primary']};
+    }}
     QScrollArea#agentFeedScroll, QWidget#agentFeed {{
         background: transparent;
         border: none;

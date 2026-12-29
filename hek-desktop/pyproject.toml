@@ -4,14 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hek-desktop"
-version = "2.0.117"
+version = "2.0.122"
 description = "HEK v2 Desktop (PySide6/Qt) for Windows and macOS"
 requires-python = ">=3.11"
 dependencies = [
   "PySide6-Essentials>=6.7",
-  "hek-core>=2.0.95",
-  "pyte>=0.8",
-  "pywinpty>=2.0; sys_platform == 'win32'",
+  "hek-core>=2.0.96",
 ]
 
 [project.scripts]

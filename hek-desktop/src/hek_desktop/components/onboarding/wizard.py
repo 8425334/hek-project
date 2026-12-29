@@ -33,7 +33,6 @@ from ...services.workspace_service import Workspace
 from ...theme import M3
 from ...ui.style import apply_style, make_button, make_label
 from ..desktop_requests import PromptHost
-from ..terminal.widget import SessionFactory
 from .agent_monitor import AgentRunMonitor
 from .complete_step import CompleteStep
 from .configure_step import ConfigureStep
@@ -75,7 +74,6 @@ class OnboardingWizard(QDialog):
         workspace: Workspace,
         project: Project,
         service: OnboardingService,
-        terminal_session_factory: SessionFactory | None = None,
         *,
         projects: list[Project] | None = None,
         initial_agent: str | None = None,
@@ -93,7 +91,6 @@ class OnboardingWizard(QDialog):
         self._primary_path = project.path
         self._applied_entries: list[tuple[str, str]] = []
         self._service = service
-        self._terminal_session_factory = terminal_session_factory
         self._desktop_request_service = desktop_request_service
         self._prompt_host: PromptHost | None = None
         self._prompt_session_id = ""
@@ -178,9 +175,7 @@ class OnboardingWizard(QDialog):
             initial_tier=initial_tier,
         )
         self.review_step = ReviewStep(self)
-        self.integrating_step = IntegratingStep(
-            self, terminal_session_factory=self._terminal_session_factory
-        )
+        self.integrating_step = IntegratingStep(self)
         self.complete_step = CompleteStep(self)
         self._configure_page = QWidget(self)
         configure_layout = QVBoxLayout(self._configure_page)
@@ -220,23 +215,23 @@ class OnboardingWizard(QDialog):
             buttons.addWidget(button)
         root.addLayout(buttons)
 
-        self._terminal_panel = self.integrating_step.terminal_panel
+        self._output_panel = self.integrating_step.output_panel
         self._monitor = AgentRunMonitor(
             self,
-            self._terminal_panel,
+            self._output_panel,
             self._fetch_agent_state,
             self._agent_root,
         )
         self._monitor.state_updated.connect(self._on_monitor_state)
         self._monitor.check_requested.connect(self._on_monitor_check)
         self._monitor.finish_settled.connect(self._finish_success)
-        self._monitor.terminal_finished.connect(self._on_agent_process_finished)
-        self._terminal_expanded = False
+        self._monitor.turn_finished.connect(self._on_agent_process_finished)
+        self._output_expanded = False
         self._pre_expand_geometry = None
         self._pre_expand_maximized = False
         language_manager.language_changed.connect(self.retranslate)
         self.integrating_step.retry_requested.connect(self._retry_integration)
-        self.integrating_step.expand_changed.connect(self._on_terminal_expand_changed)
+        self.integrating_step.expand_changed.connect(self._on_output_expand_changed)
         self._go_step(_PAGE_CONFIGURE)
         self._start_detect()
 
@@ -252,22 +247,22 @@ class OnboardingWizard(QDialog):
 
     # ── navigation ────────────────────────────────────────────────────────
     def _go_step(self, index: int) -> None:
-        if index != _PAGE_RESULT and self._terminal_expanded:
-            self._on_terminal_expand_changed(False)
+        if index != _PAGE_RESULT and self._output_expanded:
+            self._on_output_expand_changed(False)
         self._step = index
         self.stack.setCurrentIndex(index)
         self.stepper.set_current(index)
         self._update_buttons()
 
-    def _on_terminal_expand_changed(self, expanded: bool) -> None:
+    def _on_output_expand_changed(self, expanded: bool) -> None:
         expanded = bool(expanded)
         if (
-            expanded == self._terminal_expanded
+            expanded == self._output_expanded
             and self.integrating_step.expanded == expanded
         ):
             return
-        self._terminal_expanded = expanded
-        self.integrating_step.set_terminal_expanded(expanded)
+        self._output_expanded = expanded
+        self.integrating_step.set_output_expanded(expanded)
         self.title_label.setVisible(not expanded)
         self.subtitle_label.setVisible(not expanded)
         self.stepper.setVisible(not expanded)
@@ -327,7 +322,7 @@ class OnboardingWizard(QDialog):
 
     def _finish(self) -> None:
         if self._integration_complete:
-            self._dispose_terminal()
+            self._dispose_output()
             self.accept()
 
     # ── detect ────────────────────────────────────────────────────────────
@@ -664,7 +659,7 @@ class OnboardingWizard(QDialog):
         self._pending_check_payload = None
         self._agent_failure_reasons = []
         self._agent_phase = "applying"
-        self._dispose_terminal()
+        self._dispose_output()
         self._refresh_integrating_ui()
         submit(seq, lambda: self._apply_and_check(plan_id), self._apply_signals)
 
@@ -883,15 +878,15 @@ class OnboardingWizard(QDialog):
         self._pending_retry_reasons = []
         prompt = self._prompt_text(extra_reasons)
         agent_root = self._agent_root()
-        self._dispose_terminal()
+        self._dispose_output()
         multi = len(self._projects) > 1
         title_project = self._workspace.name if multi else self._project.name
         subtitle = self._workspace.path if multi else self._project.path
-        self._terminal_panel.set_header(
+        self._output_panel.set_header(
             f"{self._agent_label} · {title_project}", subtitle
         )
         try:
-            self._terminal_panel.terminal.feed_data("\x1b[2J\x1b[H")
+            self._output_panel.clear()
         except (RuntimeError, AttributeError):
             pass
         session_env = self._start_prompt_session(agent_root) or {}
@@ -961,13 +956,9 @@ class OnboardingWizard(QDialog):
             except Exception:  # noqa: BLE001 - cleanup is best-effort
                 pass
 
-    def _dispose_terminal(self) -> None:
+    def _dispose_output(self) -> None:
         self._monitor.stop()
         self._end_prompt_session()
-        try:
-            self._terminal_panel.stop()
-        except RuntimeError:
-            pass
 
     # ── monitoring / check / rollback ─────────────────────────────────────
     def _refresh_integrating_ui(self) -> None:
@@ -1073,12 +1064,12 @@ class OnboardingWizard(QDialog):
         self._agent_failure_reasons = []
         self._failure_check_payload = None
         self._pending_check_payload = None
-        self._dispose_terminal()
-        if self._terminal_expanded:
-            self._on_terminal_expand_changed(False)
+        self._dispose_output()
+        if self._output_expanded:
+            self._on_output_expand_changed(False)
         self.integrating_step.set_success(tr("onboarding.agent_success"))
         self.complete_step.set_result(self._apply_outcome or {}, payload)
-        self.complete_step.set_terminal_panel(self._terminal_panel)
+        self.complete_step.set_output_panel(self._output_panel)
         self._result_stack.setCurrentWidget(self.complete_step)
         self._go_step(_PAGE_RESULT)
         self.completed.emit()
@@ -1117,7 +1108,7 @@ class OnboardingWizard(QDialog):
             if state_known and reported == "ready":
                 # Only the agent's state-machine `ready` plus a clean check
                 # counts as verified; then wait for the agent to finish its
-                # current turn/summary before terminating the terminal.
+                # current turn/summary before completing onboarding.
                 self._begin_finishing(dict(payload))
                 return
             if self._check_trigger == "exit":
@@ -1164,7 +1155,7 @@ class OnboardingWizard(QDialog):
             return
         self._agent_phase = "rolling_back"
         self._recheck_seq += 1
-        self._dispose_terminal()
+        self._dispose_output()
         self._refresh_integrating_ui()
         entries = list(self._applied_entries)
         if not entries and self._apply_backup_id:
@@ -1261,7 +1252,7 @@ class OnboardingWizard(QDialog):
             return
         reasons = list(self._agent_failure_reasons)
         self._pending_retry_reasons = reasons
-        self._dispose_terminal()
+        self._dispose_output()
         self._apply_outcome = None
         self._apply_backup_id = ""
         self._applied_entries = []
@@ -1329,7 +1320,7 @@ class OnboardingWizard(QDialog):
             return False
         if self._busy_apply:
             self._close_requested = True
-            self._dispose_terminal()
+            self._dispose_output()
             return False
         if self._files_applied and not self._rolled_back and not self._integration_complete:
             self._close_requested = True
@@ -1341,7 +1332,7 @@ class OnboardingWizard(QDialog):
         self._rollback_seq += 1
         self._retrying_integration = False
         self._busy_plan = False
-        self._dispose_terminal()
+        self._dispose_output()
         return True
 
     def _finalize_close(self) -> None:
@@ -1349,7 +1340,7 @@ class OnboardingWizard(QDialog):
         self._seq += 1
         self._recheck_seq += 1
         self._rollback_seq += 1
-        self._dispose_terminal()
+        self._dispose_output()
         self.reject()
 
     def retranslate(self, *_args: object) -> None:

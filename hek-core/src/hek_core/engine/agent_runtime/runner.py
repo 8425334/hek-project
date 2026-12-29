@@ -3,14 +3,24 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import threading
 from collections.abc import Callable
 from typing import Any
 
 from .base import AgentDriver, EventEmitter
-from .models import AgentEvent, PermissionDecision, PermissionRequest, TurnRequest, TurnResult
+from .models import (
+    AgentEvent,
+    PermissionDecision,
+    PermissionRequest,
+    TurnRequest,
+    TurnResult,
+    UserPromptDecision,
+    UserPromptRequest,
+)
 
 PermissionHandler = Callable[[PermissionRequest], PermissionDecision]
+UserPromptHandler = Callable[[UserPromptRequest], UserPromptDecision]
 DoneCallback = Callable[[TurnResult], None]
 
 
@@ -23,6 +33,7 @@ class AgentTurnRunner:
         request: TurnRequest,
         *,
         permission_handler: PermissionHandler,
+        user_prompt_handler: UserPromptHandler | None = None,
         on_event: EventEmitter | None = None,
         on_done: DoneCallback | None = None,
         stop_event: threading.Event | None = None,
@@ -30,6 +41,7 @@ class AgentTurnRunner:
         self._driver = driver
         self._request = request
         self._permission_handler = permission_handler
+        self._user_prompt_handler = user_prompt_handler
         self._on_event = on_event
         self._on_done = on_done
         self._stop_event = stop_event or threading.Event()
@@ -107,6 +119,35 @@ class AgentTurnRunner:
                 option_id="deny", allowed=False, message="invalid permission decision"
             )
 
+        async def request_user_prompt(
+            request: UserPromptRequest,
+        ) -> UserPromptDecision:
+            if self._stop_event.is_set():
+                return UserPromptDecision(status="cancelled", error="cancelled")
+            handler = self._user_prompt_handler
+            if handler is None:
+                return UserPromptDecision(
+                    status="failed",
+                    error="user prompt handler is unavailable",
+                )
+            try:
+                decision = await asyncio.to_thread(handler, request)
+            except Exception as exc:  # noqa: BLE001 - prompt boundary fails closed
+                return UserPromptDecision(
+                    status="failed",
+                    error=str(exc) or "user prompt handler failed",
+                )
+            if isinstance(decision, UserPromptDecision):
+                return decision
+            if isinstance(decision, dict):
+                try:
+                    return UserPromptDecision.model_validate(decision)
+                except Exception:  # noqa: BLE001
+                    pass
+            return UserPromptDecision(
+                status="failed", error="invalid user prompt decision"
+            )
+
         def emit(event: AgentEvent) -> None:
             if self._on_event is None:
                 return
@@ -115,12 +156,22 @@ class AgentTurnRunner:
             except Exception:  # noqa: BLE001 - callback boundary
                 pass
 
+        run_kwargs: dict[str, Any] = {
+            "emit": emit,
+            "request_permission": request_permission,
+        }
+        try:
+            run_params = inspect.signature(self._driver.run).parameters
+        except (TypeError, ValueError):
+            run_params = {}
+        accepts_prompt = "request_user_prompt" in run_params or any(
+            parameter.kind == inspect.Parameter.VAR_KEYWORD
+            for parameter in run_params.values()
+        )
+        if accepts_prompt:
+            run_kwargs["request_user_prompt"] = request_user_prompt
         self._task = asyncio.create_task(
-            self._driver.run(
-                self._request,
-                emit=emit,
-                request_permission=request_permission,
-            )
+            self._driver.run(self._request, **run_kwargs)
         )
         if self._stop_event.is_set():
             self._task.cancel()
@@ -148,4 +199,9 @@ class AgentTurnRunner:
         return self._done.wait(timeout)
 
 
-__all__ = ["AgentTurnRunner", "DoneCallback", "PermissionHandler"]
+__all__ = [
+    "AgentTurnRunner",
+    "DoneCallback",
+    "PermissionHandler",
+    "UserPromptHandler",
+]

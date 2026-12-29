@@ -231,75 +231,6 @@ class FakeOnboardingService:
         }
 
 
-class FakePtySession:
-    """In-memory PTY session stand-in for terminal widget tests."""
-
-    def __init__(
-        self,
-        argv: list[str],
-        cwd: str,
-        cols: int,
-        rows: int,
-        env: dict | None = None,
-        *,
-        initial: bytes = b"",
-    ) -> None:
-        import queue
-
-        self.argv = list(argv)
-        self.cwd = cwd
-        self.cols = cols
-        self.rows = rows
-        self.env = env
-        self.written = bytearray()
-        self.terminated = False
-        self.closed = False
-        self._queue: "queue.Queue[bytes]" = queue.Queue()
-        if initial:
-            self._queue.put(initial)
-
-    def read(self, size: int = 4096) -> bytes:
-        import queue
-
-        if self.closed:
-            return b""
-        try:
-            return self._queue.get(timeout=0.05)
-        except queue.Empty:
-            return b""
-
-    def write(self, data: bytes) -> None:
-        self.written.extend(data)
-
-    def push(self, data: bytes | str) -> None:
-        payload = data.encode("utf-8") if isinstance(data, str) else bytes(data)
-        self._queue.put(payload)
-
-    def resize(self, cols: int, rows: int) -> None:
-        self.cols, self.rows = cols, rows
-
-    def terminate(self) -> None:
-        self.terminated = True
-
-    def close(self) -> None:
-        self.closed = True
-
-    @property
-    def is_alive(self) -> bool:
-        return not self.closed
-
-
-class FakeSessionFactory:
-    def __init__(self, initial: bytes = b"") -> None:
-        self.initial = initial
-        self.created: list[FakePtySession] = []
-
-    def __call__(self, argv, cwd, cols, rows, env=None):
-        session = FakePtySession(argv, cwd, cols, rows, env, initial=self.initial)
-        self.created.append(session)
-        return session
-
-
 class FakeAgentDriver:
     """Structured driver stand-in that waits for an explicit finish signal."""
 
@@ -558,6 +489,27 @@ class FakeDesktopRequestService:
         return dict(prompt)
 
 
+class FakePreflightService:
+    def __init__(self, handler=None) -> None:
+        self.calls: list[tuple[str, str]] = []
+        self._handler = handler
+        self.default = {
+            "status": "ok",
+            "updated": False,
+            "steps": [],
+            "errors": [],
+            "diagnostics": [],
+        }
+
+    def run(self, project_root, *, workspace_id="", agent=""):
+        self.calls.append((str(project_root), str(workspace_id)))
+        if self._handler is not None:
+            result = self._handler(str(project_root), workspace_id, agent)
+        else:
+            result = self.default
+        return dict(result or self.default)
+
+
 class FailingDeleteService(WorkspaceService):
     def __init__(self, path: Path) -> None:
         super().__init__(path)
@@ -635,7 +587,6 @@ class V2DesktopTests(unittest.TestCase):
         settings: QSettings | None = None,
         onboarding_service: object | None = None,
         uninstall_service: object | None = None,
-        terminal_session_factory: object | None = None,
         upgrade_service: object | None = None,
         desktop_request_service: object | None = None,
         workspace_binding_service: object | None = None,
@@ -646,18 +597,20 @@ class V2DesktopTests(unittest.TestCase):
         migration_service: object | None = None,
         gates_service: object | None = None,
         conversation_store: object | None = None,
+        preflight_service: object | None = None,
     ):
         from hek_desktop.services.conversation_store import ConversationStore
         from hek_desktop.windows.main_window import MainWindow
 
         if conversation_store is None:
             conversation_store = ConversationStore(self.tmp_path / "conversations")
+        if preflight_service is None:
+            preflight_service = FakePreflightService()
         window = MainWindow(
             workspace_service=service or self.service,
             settings=settings or self.settings,
             onboarding_service=onboarding_service,
             uninstall_service=uninstall_service,
-            terminal_session_factory=terminal_session_factory,
             upgrade_service=upgrade_service,
             desktop_request_service=desktop_request_service,
             workspace_binding_service=workspace_binding_service,
@@ -668,6 +621,7 @@ class V2DesktopTests(unittest.TestCase):
             migration_service=migration_service,
             gates_service=gates_service,
             conversation_store=conversation_store,
+            preflight_service=preflight_service,
         )
         window.show()
         self.addCleanup(self._cleanup_window, window)
@@ -688,7 +642,7 @@ class V2DesktopTests(unittest.TestCase):
 
         window = self._make_window()
         self.assertEqual(window.navigator.current, PageKey.WORKSPACE_LIST)
-        self.assertEqual(window.stack.count(), 1)
+        self.assertEqual(window.stack.count(), 2)
 
         page = window.workspace_list_page
         # Linear glyph keeps the title-bar icons visually consistent (line style).
@@ -748,30 +702,25 @@ class V2DesktopTests(unittest.TestCase):
         self.assertTrue(page.new_button.isEnabled())
         self.assertTrue(page.empty_create_button.isEnabled())
 
-    def test_project_hub_routes_operations_to_dialogs(self) -> None:
+    def test_workspace_open_runs_auto_preflight_before_enabling_chat(self) -> None:
         from hek_desktop.navigation import PageKey
 
-        root = self.tmp_path / "hub-actions"
+        root = self.tmp_path / "preflight-auto"
         (root / ".git").mkdir(parents=True)
         (root / ".hek").mkdir()
         (root / ".hek" / "VERSION").write_text("2.0.0", encoding="utf-8")
-        workspace = self.service.create_workspace("HubActions", str(root))
-
-        class FakeBoardService:
-            def board(self, workspace_id, *, page=1, page_size=50, force_refresh=False):
-                return {
-                    "status": "blocked",
-                    "exit_code": 2,
-                    "errors": ["board unavailable"],
-                    "diagnostics": [],
-                }
-
-            def session(self, workspace_id):
-                return {"allowed": False}
-
+        workspace = self.service.create_workspace("PreflightAuto", str(root))
+        preflight = FakePreflightService(
+            handler=lambda path, _workspace_id, _agent: {
+                "status": "ok",
+                "updated": True,
+                "steps": [{"action": "upgrade", "plan_id": "plan-1", "status": "ok"}],
+                "errors": [],
+            }
+        )
         window = self._make_window(
             desktop_request_service=FakeDesktopRequestService(),
-            board_service=FakeBoardService(),
+            preflight_service=preflight,
         )
         page = window.workspace_list_page
         self.assertTrue(_wait(lambda: page.state == "ready"))
@@ -780,105 +729,118 @@ class V2DesktopTests(unittest.TestCase):
         self.assertTrue(_wait(lambda: hub.dialog is not None and hub.scope is not None))
         dialog = hub.dialog
         assert dialog is not None
-        self.assertEqual(window.navigator.current, PageKey.WORKSPACE_LIST)
-        self.assertTrue(dialog.config_button.isVisible())
-        dialog.config_button.click()
-        self.assertTrue(_wait(lambda: hub.config_dialog is not None))
-        config = hub.config_dialog
-        assert config is not None
-        self.assertTrue(config.isVisible())
-        self.assertFalse(config.action_button("init").isVisible())
-        self.assertTrue(config.action_button("upgrade").isVisible())
-        self.assertTrue(config.action_button("reinstall").isEnabled())
-        self.assertTrue(config.action_button("uninstall").isEnabled())
-        self.assertTrue(config.action_button("gates").isEnabled())
-        self.assertNotIn("requirements", config.action_buttons)
-        dialog = config
+        self.assertIs(dialog, window.workspace_chat_page)
+        self.assertIs(dialog, hub.page)
+        self.assertEqual(window.navigator.current, PageKey.WORKSPACE_CHAT)
+        self.assertEqual(len(preflight.calls), 1)
+        self.assertEqual(preflight.calls[0][0], str(root.resolve()))
+        self.assertEqual(preflight.calls[0][1], workspace.workspace_id)
+        self.assertTrue(dialog.chat_dock.isEnabled())
+        self.assertFalse(hasattr(dialog, "config_button"))
+        self.assertNotIn("config", dialog.action_buttons)
+        self.assertIn("back", dialog.action_buttons)
+        self.assertEqual(dialog.back_button.toolTip(), "Back")
+        self.assertFalse(dialog.status_spinner.spinning)
+        self.assertTrue(dialog.status_spinner.isHidden())
+        dialog.back_button.click()
+        self.assertTrue(
+            _wait(
+                lambda: hub.dialog is None
+                and window.navigator.current == PageKey.WORKSPACE_LIST
+            )
+        )
 
-        # Details dialog.
-        dialog.action_button("details").click()
-        self.assertTrue(_wait(lambda: hub.details_dialog is not None))
-        details = hub.details_dialog
-        assert details is not None
-        self.assertEqual(details.value_text("project.field_path"), str(root.resolve()))
-        self.assertEqual(details.value_text("project.field_workspace"), "HubActions")
-        details.close_button.click()
-        self.assertTrue(_wait(lambda: hub.details_dialog is None))
+    def test_workspace_open_shows_spinner_while_checking_hek_drift(self) -> None:
+        from hek_desktop.navigation import PageKey
 
-        # Git dialog.
-        dialog.action_button("git").click()
-        self.assertIsNotNone(hub.git_controller)
-        self.assertTrue(_wait(lambda: hub.git_controller.dialog is not None))
-        hub.git_controller.close()
-        self.assertTrue(_wait(lambda: hub.git_controller.dialog is None))
-
-        # Workspace settings dialog.
-        dialog.action_button("workspace_settings").click()
-        self.assertIsNotNone(hub.workspace_settings_controller)
-        self.assertTrue(_wait(lambda: hub.workspace_settings_controller.dialog is not None))
-        hub.workspace_settings_controller.close()
-        self.assertTrue(_wait(lambda: hub.workspace_settings_controller.dialog is None))
-
-        # Board dialog.
-        dialog.action_button("board").click()
-        self.assertIsNotNone(hub.board_controller)
-        self.assertTrue(_wait(lambda: hub.board_controller.dialog is not None))
-        hub.board_controller.close()
-        self.assertTrue(_wait(lambda: hub.board_controller.dialog is None))
-
-        # Global settings dialog.
-        dialog.action_button("global_settings").click()
-        self.assertTrue(_wait(lambda: window.settings_dialog_controller.dialog is not None))
-        window.settings_dialog_controller.close()
-        self.assertTrue(_wait(lambda: window.settings_dialog_controller.dialog is None))
-
-        dialog.close_button.click()
-        self.assertTrue(_wait(lambda: hub.config_dialog is None))
-        hub.dialog.close_button.click()
-        self.assertTrue(_wait(lambda: hub.dialog is None))
-
-    def test_project_hub_init_opens_onboarding_wizard_dialog(self) -> None:
-        root = self.tmp_path / "hub-init"
+        root = self.tmp_path / "preflight-spinner"
         (root / ".git").mkdir(parents=True)
-        workspace = self.service.create_workspace("HubInit", str(root))
-        onboarding = FakeOnboardingService()
-        window = self._make_window(onboarding_service=onboarding)
+        (root / ".hek").mkdir()
+        (root / ".hek" / "VERSION").write_text("2.0.0", encoding="utf-8")
+        workspace = self.service.create_workspace("PreflightSpinner", str(root))
+        gate = threading.Event()
+        started = threading.Event()
+        self.addCleanup(gate.set)
+
+        def handler(_path, _workspace_id, _agent):
+            started.set()
+            gate.wait(3.0)
+            return {
+                "status": "ok",
+                "updated": False,
+                "steps": [],
+                "errors": [],
+                "diagnostics": [],
+            }
+
+        preflight = FakePreflightService(handler=handler)
+        window = self._make_window(preflight_service=preflight)
         page = window.workspace_list_page
         self.assertTrue(_wait(lambda: page.state == "ready"))
         self._row_for(page, workspace.workspace_id).enter_button.click()
         hub = window.project_hub_controller
-        self.assertTrue(_wait(lambda: hub.dialog is not None and hub.scope is not None))
-        dialog = hub.dialog
-        assert dialog is not None
-        dialog.config_button.click()
-        self.assertTrue(_wait(lambda: hub.config_dialog is not None))
-        config = hub.config_dialog
-        assert config is not None
-        self.assertTrue(config.action_button("init").isVisible())
-        self.assertTrue(config.action_button("init").isEnabled())
-        self.assertFalse(config.action_button("upgrade").isVisible())
-        self.assertFalse(config.action_button("gates").isEnabled())
-
-        config.action_button("init").click()
-        self.assertTrue(_wait(lambda: hub.wizard is not None))
-        wizard = hub.wizard
-        assert wizard is not None
-        self.assertTrue(wizard.isVisible())
-        wizard.reject()
-        self.assertTrue(_wait(lambda: hub.wizard is None))
-        config.close_button.click()
-        self.assertTrue(_wait(lambda: hub.config_dialog is None))
-        dialog.close_button.click()
+        self.assertTrue(_wait(lambda: started.is_set()))
+        self.assertEqual(window.navigator.current, PageKey.WORKSPACE_CHAT)
+        self.assertEqual(hub.page.status_label.text(), "Checking and updating HEK environment…")
+        self.assertTrue(hub.page.status_spinner.spinning)
+        self.assertFalse(hub.page.status_spinner.isHidden())
+        gate.set()
+        self.assertTrue(_wait(lambda: hub.scope is not None))
+        self.assertFalse(hub.page.status_spinner.spinning)
+        self.assertTrue(hub.page.status_spinner.isHidden())
+        hub.page.back_button.click()
         self.assertTrue(_wait(lambda: hub.dialog is None))
 
-    def test_pages_package_registers_only_project_selection_home(self) -> None:
+    def test_workspace_preflight_failure_blocks_chat_until_retry(self) -> None:
+        root = self.tmp_path / "preflight-fail"
+        (root / ".git").mkdir(parents=True)
+        (root / ".hek").mkdir()
+        (root / ".hek" / "VERSION").write_text("2.0.0", encoding="utf-8")
+        workspace = self.service.create_workspace("PreflightFail", str(root))
+        attempts = {"count": 0}
+
+        def handler(path, _workspace_id, _agent):
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                return {
+                    "status": "error",
+                    "updated": False,
+                    "steps": [],
+                    "errors": ["upgrade blocked"],
+                }
+            return {"status": "ok", "updated": False, "steps": [], "errors": []}
+
+        preflight = FakePreflightService(handler=handler)
+        window = self._make_window(preflight_service=preflight)
+        page = window.workspace_list_page
+        self.assertTrue(_wait(lambda: page.state == "ready"))
+        self._row_for(page, workspace.workspace_id).enter_button.click()
+        hub = window.project_hub_controller
+        self.assertTrue(_wait(lambda: hub.dialog is not None))
+        dialog = hub.dialog
+        assert dialog is not None
+        self.assertTrue(
+            _wait(lambda: dialog.status_label.text().startswith("HEK preflight failed"))
+        )
+        self.assertFalse(dialog.chat_dock.isEnabled())
+        self.assertIsNone(hub.scope)
+        dialog.refresh_button.click()
+        self.assertTrue(_wait(lambda: hub.scope is not None))
+        self.assertTrue(dialog.chat_dock.isEnabled())
+        self.assertEqual(attempts["count"], 2)
+        dialog.back_button.click()
+        self.assertTrue(_wait(lambda: hub.dialog is None))
+
+    def test_pages_package_registers_home_and_workspace_chat_pages(self) -> None:
         import ast
         import inspect
 
         from hek_desktop.navigation import PageKey
-        from hek_desktop.pages import workspace_list_page
+        from hek_desktop.pages import workspace_chat_page, workspace_list_page
 
-        self.assertEqual([key.name for key in PageKey], ["WORKSPACE_LIST"])
+        self.assertEqual(
+            [key.name for key in PageKey], ["WORKSPACE_LIST", "WORKSPACE_CHAT"]
+        )
         tree = ast.parse(inspect.getsource(workspace_list_page))
         classes = [node.name for node in tree.body if isinstance(node, ast.ClassDef)]
         self.assertEqual(classes, ["WorkspaceListPage"])
@@ -887,6 +849,16 @@ class V2DesktopTests(unittest.TestCase):
             if isinstance(node, ast.ClassDef) and node.name == "WorkspaceListPage"
         )
         self.assertEqual([ast.unparse(item) for item in base.bases], ["Page"])
+        chat_tree = ast.parse(inspect.getsource(workspace_chat_page))
+        chat_classes = [
+            node.name for node in chat_tree.body if isinstance(node, ast.ClassDef)
+        ]
+        self.assertEqual(chat_classes, ["WorkspaceChatPage"])
+        chat_base = next(
+            node for node in chat_tree.body
+            if isinstance(node, ast.ClassDef) and node.name == "WorkspaceChatPage"
+        )
+        self.assertEqual([ast.unparse(item) for item in chat_base.bases], ["Page"])
         self.assertFalse(
             (Path(__file__).resolve().parents[1] / "src" / "hek_desktop" / "pages" / "workspace_overview_page.py").exists()
         )
@@ -947,13 +919,31 @@ class V2DesktopTests(unittest.TestCase):
         self.assertIsNotNone(dialog.chat_dock)
         self.assertTrue(dialog.chat_dock.input_field.isVisible())
         self.assertTrue(dialog.chat_dock.send_button.isVisible())
+        # Agent selector is UI-only: it lists managed agents and updates the
+        # dock header without touching backend/HEK agent policy.
+        self.assertEqual(dialog.agent_label.text(), "Agent")
+        self.assertGreaterEqual(dialog.agent_combo.count(), 1)
+        changed: list[str] = []
+        dialog.agent_changed.connect(changed.append)
+        dialog.set_agent_options(
+            [("claude", "Claude Code"), ("codex", "Codex"), ("gemini", "Gemini CLI")],
+            "claude",
+        )
+        self.assertEqual(dialog.current_agent_id(), "claude")
+        self.assertTrue(dialog.agent_combo.isEnabled())
+        dialog.select_agent("codex")
+        QApplication.processEvents()
+        self.assertEqual(dialog.current_agent_id(), "codex")
+        self.assertEqual(dialog.chat_dock.agent_name, "Codex")
+        self.assertEqual(changed[-1], "codex")
+        dialog.select_agent("claude")
         sidebar_right = dialog.sidebar.mapTo(dialog, QPoint(0, 0)).x() + dialog.sidebar.width()
         chat_origin = dialog.chat_dock.mapTo(dialog, QPoint(0, 0))
-        config_origin = dialog.config_button.mapTo(dialog, QPoint(0, 0))
+        settings_origin = dialog.settings_button.mapTo(dialog, QPoint(0, 0))
         input_origin = dialog.chat_dock.input_field.mapTo(dialog, QPoint(0, 0))
         self.assertGreaterEqual(chat_origin.x(), sidebar_right)
-        self.assertGreaterEqual(config_origin.x(), sidebar_right)
-        self.assertLess(config_origin.y(), chat_origin.y())
+        self.assertGreaterEqual(settings_origin.x(), sidebar_right)
+        self.assertLess(settings_origin.y(), chat_origin.y())
         self.assertGreater(input_origin.y(), chat_origin.y() + dialog.chat_dock.height() // 2)
         self.assertEqual(
             [event.get("text") for event in dialog.chat_dock.events],
@@ -980,12 +970,7 @@ class V2DesktopTests(unittest.TestCase):
         self.assertEqual(saved["active_id"], active_id)
         self.assertEqual(len(saved["conversations"]), 3)
 
-        # Top-right config button opens the HEK configuration dialog.
-        dialog.config_button.click()
-        self.assertTrue(_wait(lambda: hub.config_dialog is not None))
-        hub.config_dialog.close_button.click()
-        self.assertTrue(_wait(lambda: hub.config_dialog is None))
-        dialog.close_button.click()
+        dialog.back_button.click()
         self.assertTrue(_wait(lambda: hub.dialog is None))
 
     def test_workspace_chat_composer_multiline_scroll_and_auxiliary_actions(self) -> None:
@@ -1072,7 +1057,7 @@ class V2DesktopTests(unittest.TestCase):
             self.assertEqual(dock.auxiliary_tag_label.text(), title)
             self.assertTrue(dock.send_button.isEnabled())
 
-        dialog.close_button.click()
+        dialog.back_button.click()
         self.assertTrue(_wait(lambda: hub.dialog is None))
 
     def test_agent_dock_auxiliary_action_shows_tag_and_sends_prompt(self) -> None:
@@ -1173,6 +1158,18 @@ class V2DesktopTests(unittest.TestCase):
             self.assertTrue(driver.requests)
             self.assertIn("Explain the project layout", driver.requests[0].prompt)
             self.assertTrue(driver_for.called)
+        # The raw structured event output is available in the read-only viewer.
+        dock.output_button.click()
+        QApplication.processEvents()
+        output_dialog = hub.chat_controller.agent.output_dialog
+        self.assertIsNotNone(output_dialog)
+        assert output_dialog is not None
+        self.assertTrue(output_dialog.isVisible())
+        self.assertIn("working", output_dialog.panel.text())
+        output_dialog.close()
+        QApplication.processEvents()
+        self.assertFalse(output_dialog.isVisible())
+        self.assertIn("working", output_dialog.panel.text())
         saved = store.load(key)
         conversation = saved["conversations"][0]
         self.assertEqual(conversation["title"], "Explain the project layout")
@@ -1184,7 +1181,7 @@ class V2DesktopTests(unittest.TestCase):
             )
         )
         hub.chat_controller.agent.stop(silent=True)
-        dialog.close_button.click()
+        dialog.back_button.click()
         self.assertTrue(_wait(lambda: hub.dialog is None))
 
     def test_theme_fonts_registered(self) -> None:
@@ -1252,12 +1249,12 @@ class V2DesktopTests(unittest.TestCase):
         row.enter_button.click()
         hub = window.project_hub_controller
         self.assertTrue(_wait(lambda: hub.dialog is not None and hub.scope is not None))
-        self.assertEqual(window.navigator.current, PageKey.WORKSPACE_LIST)
+        self.assertEqual(window.navigator.current, PageKey.WORKSPACE_CHAT)
         self.assertEqual(self.settings.value(KEY_LAST_WORKSPACE), workspace.workspace_id)
         dialog = hub.dialog
         assert dialog is not None
         self.assertTrue(dialog.isVisible())
-        self.assertEqual(dialog.windowTitle(), "Workspace · Demo")
+        self.assertEqual(dialog.heading_label.text(), "Demo")
         self.assertEqual(dialog.current_project_path(), str(root.resolve()))
         self.assertIn("HEK 2.0.0", dialog.status_label.text())
         self.assertEqual(dialog.conversation_list.count(), 1)
@@ -1266,13 +1263,19 @@ class V2DesktopTests(unittest.TestCase):
             dialog.chat_dock.input_field.placeholderText(),
             "Message the agent…",
         )
-        dialog.close_button.click()
-        self.assertTrue(_wait(lambda: hub.dialog is None))
+        dialog.back_button.click()
+        self.assertTrue(
+            _wait(
+                lambda: hub.dialog is None
+                and window.navigator.current == PageKey.WORKSPACE_LIST
+                and page.state == "ready"
+            )
+        )
 
         item = page.list_widget.item(0)
         page.list_widget.itemDoubleClicked.emit(item)
         self.assertTrue(_wait(lambda: hub.dialog is not None and hub.scope is not None))
-        hub.dialog.close_button.click()
+        hub.dialog.back_button.click()
         self.assertTrue(_wait(lambda: hub.dialog is None))
 
 
@@ -1308,7 +1311,7 @@ class V2DesktopTests(unittest.TestCase):
         self.assertEqual([item.name for item in saved], ["Existing", "团队项目"])
         self.assertEqual(saved[1].path, str(project_dir.resolve()))
         self.assertEqual(self.settings.value(KEY_LAST_WORKSPACE), saved[1].workspace_id)
-        dialog.close_button.click()
+        dialog.back_button.click()
         self.assertTrue(_wait(lambda: hub.dialog is None))
 
     # ── delete ────────────────────────────────────────────────────────────
@@ -1886,23 +1889,29 @@ class V2DesktopTests(unittest.TestCase):
     def _start_onboarding_running(
         self, root_name: str, fake: FakeOnboardingService, driver: FakeAgentDriver
     ):
+        from hek_desktop.components.onboarding.wizard import OnboardingWizard
+        from hek_desktop.services.project_service import Project
+
         root = self.tmp_path / root_name
         (root / ".git").mkdir(parents=True)
         workspace = self.service.create_workspace(root_name, str(root))
+        project = Project(
+            name=root_name,
+            path=str(root.resolve()),
+            relative_path=".",
+            hek_version=None,
+        )
         window = self._make_window(onboarding_service=fake)
-        window._open_project_hub(workspace.workspace_id)
-        hub = window.project_hub_controller
-        self.assertTrue(_wait(lambda: hub.dialog is not None and hub.scope is not None))
-        dialog = hub.dialog
-        assert dialog is not None
-        dialog.config_button.click()
-        self.assertTrue(_wait(lambda: hub.config_dialog is not None))
-        config = hub.config_dialog
-        assert config is not None
-        config.action_button("init").click()
-        wizard = hub._wizard
-        self.assertTrue(_wait(lambda: wizard is not None and wizard.next_button.isEnabled()))
-        assert wizard is not None
+        wizard = OnboardingWizard(
+            window,
+            workspace,
+            project,
+            fake,
+            projects=[project],
+            desktop_request_service=FakeDesktopRequestService(),
+        )
+        wizard.open()
+        self.assertTrue(_wait(lambda: wizard.next_button.isEnabled()))
         wizard.next_button.click()
         self.assertTrue(_wait(lambda: wizard.apply_button.isEnabled()))
         with patch(
@@ -1917,7 +1926,7 @@ class V2DesktopTests(unittest.TestCase):
                     and len(driver.requests) == 1
                 )
             )
-        return root, window, hub, wizard
+        return root, window, None, wizard
 
     def _pump(self, seconds: float) -> None:
         deadline = time.monotonic() + seconds
@@ -1932,7 +1941,7 @@ class V2DesktopTests(unittest.TestCase):
         _root, _window, detail, wizard = self._start_onboarding_running(
             "idle-prompt-repo", fake, driver
         )
-        terminal = wizard.integrating_step.terminal
+        output_panel = wizard.integrating_step.output_panel
 
         # The structured turn is still running; no screen/idle heuristic may
         # complete or terminate onboarding before the state machine is `ready`.
@@ -1941,7 +1950,7 @@ class V2DesktopTests(unittest.TestCase):
         self.assertFalse(wizard.applied)
         self.assertEqual(wizard.current_step, 2)
         self.assertEqual(wizard._agent_phase, "running")
-        self.assertFalse(terminal.running)
+        self.assertTrue(_wait(lambda: "working" in output_panel.text()))
 
         # The agent reports `ready` through the state machine -> verification.
         fake.agent_state_result = {
@@ -1968,8 +1977,10 @@ class V2DesktopTests(unittest.TestCase):
             )
         )
         self.assertEqual(fake.rollback_calls, 0)
+        self.assertIs(wizard.complete_step.output_panel, output_panel)
+        self.assertIn("working", output_panel.text())
         wizard.finish_button.click()
-        self.assertTrue(_wait(lambda: detail._wizard is None))
+        self.assertTrue(_wait(lambda: not wizard.isVisible()))
 
     def test_onboarding_running_does_not_exit_before_ready(self) -> None:
         fake = FakeOnboardingService()
@@ -2014,7 +2025,7 @@ class V2DesktopTests(unittest.TestCase):
         )
         self.assertEqual(fake.rollback_calls, 0)
         wizard.finish_button.click()
-        self.assertTrue(_wait(lambda: detail._wizard is None))
+        self.assertTrue(_wait(lambda: not wizard.isVisible()))
 
     def test_onboarding_verified_waits_for_agent_to_finish_turn(self) -> None:
         fake = FakeOnboardingService()
@@ -2064,7 +2075,7 @@ class V2DesktopTests(unittest.TestCase):
         )
         self.assertEqual(fake.rollback_calls, 0)
         wizard.finish_button.click()
-        self.assertTrue(_wait(lambda: detail._wizard is None))
+        self.assertTrue(_wait(lambda: not wizard.isVisible()))
 
     def test_onboarding_exit_without_ready_state_does_not_complete(self) -> None:
         fake = FakeOnboardingService()
@@ -2126,7 +2137,7 @@ class V2DesktopTests(unittest.TestCase):
             )
         )
         wizard.finish_button.click()
-        self.assertTrue(_wait(lambda: detail._wizard is None))
+        self.assertTrue(_wait(lambda: not wizard.isVisible()))
 
     def test_agent_dock_keeps_scroll_when_user_scrolls_up_during_stream(self) -> None:
         from hek_desktop.components.lifecycle import AgentDock
@@ -2541,6 +2552,111 @@ class V2DesktopTests(unittest.TestCase):
         self.assertEqual(dialog.cancel_button.text(), "取消")
         set_language("en")
 
+    def test_desktop_user_prompt_dialog_text_and_form_kinds(self) -> None:
+        from hek_desktop.components.desktop_requests import ChoiceDialog
+
+        dialog = ChoiceDialog()
+        results: list[dict] = []
+        dialog.answer_submitted.connect(results.append)
+
+        dialog.set_request(
+            {
+                "params": {
+                    "kind": "text",
+                    "title": "Why?",
+                    "placeholder": "reason",
+                    "default": "initial",
+                    "max_length": 20,
+                }
+            }
+        )
+        control = dialog.text_input
+        self.assertIsNotNone(control)
+        assert control is not None
+        self.assertEqual(control.placeholderText(), "reason")
+        self.assertEqual(control.text(), "initial")
+        self.assertEqual(dialog.helper_label.text(), "Enter your answer, then submit.")
+        control.setText("")
+        QApplication.processEvents()
+        self.assertFalse(dialog.confirm_button.isEnabled())
+        control.setText("because")
+        QApplication.processEvents()
+        self.assertTrue(dialog.confirm_button.isEnabled())
+        dialog.confirm_button.click()
+        self.assertEqual(results[-1], {"kind": "text", "text": "because"})
+
+        dialog.set_request(
+            {
+                "params": {
+                    "kind": "form",
+                    "title": "Details",
+                    "fields": [
+                        {
+                            "id": "name",
+                            "type": "text",
+                            "label": "Name",
+                            "required": True,
+                            "max_length": 20,
+                        },
+                        {
+                            "id": "target",
+                            "type": "single",
+                            "label": "Target",
+                            "default": "dev",
+                            "options": [
+                                {"id": "dev", "label": "Dev"},
+                                {"id": "prod", "label": "Prod"},
+                            ],
+                        },
+                        {
+                            "id": "tags",
+                            "type": "multi",
+                            "label": "Tags",
+                            "options": [
+                                {"id": "a", "label": "A", "default": True},
+                                {"id": "b", "label": "B"},
+                            ],
+                        },
+                        {
+                            "id": "count",
+                            "type": "integer",
+                            "label": "Count",
+                            "required": True,
+                            "min_value": 1,
+                            "max_value": 5,
+                        },
+                    ],
+                }
+            }
+        )
+        self.assertFalse(dialog.confirm_button.isEnabled())
+        controls = dialog.field_controls
+        controls["name"].setText("demo")
+        controls["count"].setText("2")
+        QApplication.processEvents()
+        self.assertTrue(dialog.confirm_button.isEnabled())
+        controls["count"].setText("9")
+        QApplication.processEvents()
+        self.assertFalse(dialog.confirm_button.isEnabled())
+        controls["count"].setText("2")
+        dialog.confirm_button.click()
+        self.assertEqual(
+            results[-1],
+            {
+                "kind": "form",
+                "values": {
+                    "name": "demo",
+                    "target": "dev",
+                    "tags": ["a"],
+                    "count": 2,
+                },
+            },
+        )
+        self.assertEqual(dialog.helper_label.text(), "Fill in the required fields, then submit.")
+        dialog.set_error("failed")
+        self.assertEqual(dialog.helper_label.text(), "failed")
+        dialog.dismiss()
+
     def test_desktop_user_prompt_host_answers_cancels_and_expires(self) -> None:
         from PySide6.QtWidgets import QWidget
 
@@ -2856,345 +2972,140 @@ class V2DesktopTests(unittest.TestCase):
             self.assertIsNone(get_binding("ws-binding"))
 
 
-    # ── embedded terminal ─────────────────────────────────────────────────
-    def test_terminal_widget_renders_output_and_forwards_keys(self) -> None:
+    # ── read-only agent output viewer ─────────────────────────────────────
+    def test_output_log_view_is_read_only_and_appends(self) -> None:
         from PySide6.QtTest import QTest
 
-        from hek_desktop.components.terminal.widget import TerminalWidget
+        from hek_desktop.components.output_log import OutputLogPanel, OutputLogView
 
-        factory = FakeSessionFactory(initial=b"hello terminal\r\n$ ")
-        widget = TerminalWidget(session_factory=factory)
-        widget.resize(640, 320)
-        widget.show()
-        self.addCleanup(widget.stop_process)
-        self.addCleanup(widget.close)
+        view = OutputLogView()
+        view.resize(480, 240)
+        view.show()
+        self.addCleanup(view.close)
+        self.assertTrue(view.isReadOnly())
+        view.append_text("first line\nsecond line")
+        view.append_text("\r\nthird line")
+        self.assertEqual(view.text(), "first line\nsecond line\nthird line")
+        QTest.keyClicks(view, "ignored")
+        QApplication.processEvents()
+        self.assertEqual(view.text(), "first line\nsecond line\nthird line")
+        view.clear()
+        self.assertEqual(view.text(), "")
+        view.set_text("reset")
+        self.assertEqual(view.text(), "reset")
 
-        captured: list[bytes] = []
-        widget.output_received.connect(captured.append)
-        self.assertTrue(widget.start_process(["fake-agent", "prompt"], str(self.tmp_path)))
-        self.assertTrue(widget.running)
-        self.assertTrue(_wait(lambda: "hello terminal" in widget.screen_text()))
-        self.assertTrue(any(b"hello terminal" in chunk for chunk in captured))
-        self.assertGreaterEqual(widget.columns, 20)
-        self.assertGreaterEqual(widget.rows, 5)
+        panel = OutputLogPanel(title="Run", subtitle="repo")
+        panel.resize(480, 280)
+        panel.show()
+        self.addCleanup(panel.close)
+        expanded: list[bool] = []
+        panel.expand_toggled.connect(expanded.append)
+        self.assertEqual(panel.title_label.text(), "Run")
+        self.assertEqual(panel.subtitle_label.text(), "repo")
+        self.assertEqual(panel.expand_button.toolTip(), "Expand output")
+        panel.expand_button.click()
+        QApplication.processEvents()
+        self.assertTrue(panel.expanded)
+        self.assertEqual(expanded, [True])
+        self.assertEqual(panel.expand_button.toolTip(), "Restore output")
+        panel.expand_button.click()
+        QApplication.processEvents()
+        self.assertFalse(panel.expanded)
+        self.assertEqual(expanded, [True, False])
+        panel.set_expanded(True)
+        self.assertEqual(expanded, [True, False])
+        panel.append_text("log line")
+        self.assertEqual(panel.text(), "log line")
+        panel.clear()
+        self.assertEqual(panel.text(), "")
+        panel.set_header("Updated", "cwd")
+        self.assertEqual(panel.title_label.text(), "Updated")
+        self.assertEqual(panel.subtitle_label.text(), "cwd")
+        panel.set_expand_visible(False)
+        self.assertFalse(panel.expand_button.isVisible())
+        panel.set_header_visible(False)
+        self.assertFalse(panel.title_label.isVisible())
+        self.assertFalse(panel.subtitle_label.isVisible())
 
-        widget.setFocus()
-        QTest.keyClicks(widget, "abc")
-        QTest.keyClick(widget, Qt.Key.Key_Return)
-        QTest.keyClick(widget, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
-        QTest.keyClick(widget, Qt.Key.Key_Up)
-        # Shift+Tab must send reverse-tab (used by agent TUIs to switch modes).
-        QTest.keyClick(widget, Qt.Key.Key_Tab, Qt.KeyboardModifier.ShiftModifier)
-        QTest.keyClick(widget, Qt.Key.Key_Up, Qt.KeyboardModifier.ShiftModifier)
-        QTest.keyClick(widget, Qt.Key.Key_Right, Qt.KeyboardModifier.ControlModifier)
-        session = factory.created[0]
-        self.assertEqual(
-            bytes(session.written),
-            b"abc\r\x03\x1b[A\x1b[Z\x1b[1;2A\x1b[1;5C",
+    def test_agent_output_dialog_shows_output_and_hides_on_close(self) -> None:
+        from hek_desktop.components.lifecycle import AgentOutputDialog
+
+        dialog = AgentOutputDialog(
+            title="Claude Code · workspace",
+            subtitle="D:/repo",
+            window_title="Agent output · Claude Code",
         )
-        self.assertEqual(session.argv, ["fake-agent", "prompt"])
-        self.assertEqual(session.cwd, str(self.tmp_path))
+        self.addCleanup(dialog.deleteLater)
+        self.assertEqual(dialog.windowTitle(), "Agent output · Claude Code")
+        self.assertEqual(dialog.panel.title_label.text(), "Claude Code · workspace")
+        self.assertEqual(dialog.panel.subtitle_label.text(), "D:/repo")
+        dialog.panel.append_text("[tool] read_file\nworking")
+        dialog.show()
+        QApplication.processEvents()
+        self.assertTrue(dialog.isVisible())
+        dialog.close()
+        QApplication.processEvents()
+        self.assertFalse(dialog.isVisible())
+        # Closing hides the viewer but keeps the collected output.
+        self.assertEqual(dialog.panel.text(), "[tool] read_file\nworking")
+        dialog.show()
+        QApplication.processEvents()
+        self.assertTrue(dialog.isVisible())
+        dialog.panel.clear()
+        self.assertEqual(dialog.panel.text(), "")
 
-        widget.stop_process()
-        self.assertFalse(widget.running)
-        self.assertTrue(session.terminated)
-        self.assertTrue(session.closed)
+    def test_agent_dock_output_button_emits_output_toggle(self) -> None:
+        from hek_desktop.components.lifecycle import AgentDock
 
-    def test_terminal_stop_process_drains_buffered_and_queued_output(self) -> None:
-        from hek_desktop.components.terminal.widget import TerminalWidget
+        dock = AgentDock()
+        self.addCleanup(dock.close)
+        emitted: list[bool] = []
+        dock.output_toggle_requested.connect(lambda: emitted.append(True))
+        self.assertEqual(dock.output_button.toolTip(), "Show agent output")
+        self.assertEqual(dock.output_button.accessibleName(), "Show agent output")
+        dock.output_button.click()
+        self.assertEqual(emitted, [True])
 
-        factory = FakeSessionFactory(initial=b"start\r\n")
-        widget = TerminalWidget(session_factory=factory)
-        widget.resize(640, 320)
-        widget.show()
-        self.addCleanup(widget.stop_process)
-        self.addCleanup(widget.close)
-        self.assertTrue(widget.start_process(["fake-agent"], str(self.tmp_path)))
-        self.assertTrue(_wait(lambda: "start" in widget.screen_text()))
-        session = factory.created[0]
-        # Queue final output and stop immediately before the event loop can
-        # render it; shutdown must drain the PTY buffer instead of dropping it.
-        session.push("final tail before exit\r\n")
-        widget.stop_process()
-        self.assertFalse(widget.running)
-        self.assertTrue(session.terminated or session.closed)
-        self.assertTrue(_wait(lambda: "final tail before exit" in widget.screen_text()))
+    def test_upgrade_dialog_uses_read_only_output_panel(self) -> None:
+        from hek_desktop.components.upgrade.dialog import UpgradeDialog
+        from hek_desktop.services.project_service import Project
 
-    def test_terminal_selection_copy_and_double_click(self) -> None:
-        from PySide6.QtCore import QEvent, QPointF
-        from PySide6.QtGui import QMouseEvent
-        from PySide6.QtTest import QTest
+        class FakeUpgradeService:
+            def plan(self, *_args, **_kwargs):
+                return {"status": "blocked", "errors": []}
 
-        from hek_desktop.components.terminal.widget import TerminalWidget, _PAD_X, _PAD_Y
+            def current_version(self):
+                return "2.0.0"
 
-        factory = FakeSessionFactory(initial=b"hello world\r\nsecond line\r\n$ ")
-        widget = TerminalWidget(session_factory=factory)
-        widget.resize(640, 320)
-        widget.show()
-        self.addCleanup(widget.stop_process)
-        self.addCleanup(widget.close)
-        self.assertTrue(widget.start_process(["fake-agent"], str(self.tmp_path)))
-        self.assertTrue(_wait(lambda: "hello world" in widget.screen_text()))
-        session = factory.created[0]
-
-        def point(col: int, row: int) -> QPointF:
-            return QPointF(
-                _PAD_X + (col + 0.5) * widget._cell_w,
-                _PAD_Y + (row + 0.5) * widget._cell_h,
-            )
-
-        def send(kind, pos, button, buttons) -> None:
-            global_pos = QPointF(widget.mapToGlobal(pos.toPoint()))
-            event = QMouseEvent(
-                kind,
-                pos,
-                global_pos,
-                button,
-                buttons,
-                Qt.KeyboardModifier.NoModifier,
-            )
-            QApplication.sendEvent(widget, event)
-
-        # Drag-select from row 0 col 0 through row 1 col 4.
-        send(
-            QEvent.Type.MouseButtonPress,
-            point(0, 0),
-            Qt.MouseButton.LeftButton,
-            Qt.MouseButton.LeftButton,
+        root = self.tmp_path / "upgrade-output"
+        root.mkdir()
+        project = Project(
+            name="upgrade-output",
+            path=str(root),
+            relative_path=".",
+            hek_version="2.0.0",
         )
-        send(
-            QEvent.Type.MouseMove,
-            point(4, 1),
-            Qt.MouseButton.NoButton,
-            Qt.MouseButton.LeftButton,
+        dialog = UpgradeDialog(
+            None,
+            project,
+            FakeUpgradeService(),
+            desktop_request_service=FakeDesktopRequestService(),
         )
-        send(
-            QEvent.Type.MouseButtonRelease,
-            point(4, 1),
-            Qt.MouseButton.LeftButton,
-            Qt.MouseButton.NoButton,
-        )
-        self.assertTrue(widget.has_selection)
-        self.assertEqual(widget.selected_text(), "hello world\nsecon")
-
-        # Ctrl+C with a selection copies instead of sending SIGINT.
-        QTest.keyClick(widget, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
-        clipboard = QApplication.clipboard()
-        self.assertEqual(clipboard.text(), "hello world\nsecon")
-        self.assertEqual(bytes(session.written), b"")
-
-        # Double-click selects the word under the cursor; Ctrl+Shift+C copies it.
-        send(
-            QEvent.Type.MouseButtonDblClick,
-            point(7, 0),
-            Qt.MouseButton.LeftButton,
-            Qt.MouseButton.LeftButton,
-        )
-        self.assertEqual(widget.selected_text(), "world")
-        QTest.keyClick(
-            widget,
-            Qt.Key.Key_C,
-            Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier,
-        )
-        self.assertEqual(clipboard.text(), "world")
-
-        # Copying still works after the process has exited.
-        widget._on_session_ended()
-        QTest.keyClick(widget, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
-        self.assertEqual(clipboard.text(), "world")
-
-        # Select-all and plain click to clear selection.
-        widget.select_all()
-        self.assertIn("hello world", widget.selected_text())
-        self.assertIn("second line", widget.selected_text())
-        send(
-            QEvent.Type.MouseButtonPress,
-            point(0, 2),
-            Qt.MouseButton.LeftButton,
-            Qt.MouseButton.LeftButton,
-        )
-        send(
-            QEvent.Type.MouseButtonRelease,
-            point(0, 2),
-            Qt.MouseButton.LeftButton,
-            Qt.MouseButton.NoButton,
-        )
-        self.assertFalse(widget.has_selection)
-
-        # Without a selection, Ctrl+C still sends the interrupt character.
-        widget._running = True
-        QTest.keyClick(widget, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
-        self.assertEqual(bytes(session.written), b"\x03")
-
-    def test_terminal_scrollback_and_private_csi_ignore(self) -> None:
-        from PySide6.QtCore import QPoint, QPointF
-        from PySide6.QtGui import QWheelEvent
-        from PySide6.QtTest import QTest
-
-        from hek_desktop.components.terminal.widget import TerminalWidget
-
-        widget = TerminalWidget(cols=40, rows=8)
-        widget.resize(560, 240)
-        widget.show()
-        self.addCleanup(widget.close)
-        # Private CSI ending in 'm' (modifyOtherKeys) must not enable underline.
-        widget.feed_data("\x1b[>4;2mplain text\r\n")
-        screen = widget._screen
-        self.assertIsNotNone(screen)
-        for x in range(10):
-            self.assertFalse(screen.buffer[0][x].underscore)
-        # Split across chunks to exercise the pending-sequence filter.
-        widget.feed_data("\x1b[>")
-        widget.feed_data("4;2msecond line\r\n")
-        for x in range(11):
-            self.assertFalse(screen.buffer[1][x].underscore)
-        # Real SGR underline is still honoured.
-        widget.feed_data("\x1b[4munderlined\x1b[0m\r\n")
-        self.assertTrue(screen.buffer[2][0].underscore)
-        self.assertFalse(screen.buffer[2][10].underscore)
-
-        for index in range(1, 41):
-            widget.feed_data(f"log line {index:02d}\r\n")
-        self.assertGreater(widget.scrollback_length, 0)
-        self.assertEqual(widget.scroll_offset, 0)
-        self.assertIn("log line 40", widget.viewport_text())
-
-        # Wheel up/down scrolls history smoothly.
-        def wheel(delta: int) -> None:
-            event = QWheelEvent(
-                QPointF(20, 20),
-                QPointF(20, 20),
-                QPoint(),
-                QPoint(0, delta),
-                Qt.MouseButton.NoButton,
-                Qt.KeyboardModifier.NoModifier,
-                Qt.ScrollPhase.NoScrollPhase,
-                False,
-            )
-            QApplication.sendEvent(widget, event)
-
-        wheel(120)
-        self.assertEqual(widget.scroll_offset, 3)
-        self.assertNotIn("log line 40", widget.viewport_text())
-        wheel(-120)
-        self.assertEqual(widget.scroll_offset, 0)
-        self.assertIn("log line 40", widget.viewport_text())
-
-        # Keyboard page scrolling works even after the process exited.
-        widget.scroll_up(6)
-        self.assertEqual(widget.scroll_offset, 6)
-        self.assertIn("log line 30", widget.viewport_text())
-        QTest.keyClick(widget, Qt.Key.Key_PageDown)
-        self.assertEqual(widget.scroll_offset, 0)
-
-        # Dragging the scrollbar thumb scrubs through history too.
-        from PySide6.QtCore import QEvent
-        from PySide6.QtGui import QMouseEvent
-
-        geometry = widget._scrollbar_geometry()
-        self.assertIsNotNone(geometry)
-        track_top, track_h, _thumb_y, thumb_h = geometry
-        bar_x = widget.width() - 10.0
-
-        def mouse(kind, y, button, buttons) -> None:
-            pos = QPointF(bar_x, y)
-            global_pos = QPointF(widget.mapToGlobal(pos.toPoint()))
-            QApplication.sendEvent(
-                widget,
-                QMouseEvent(
-                    kind,
-                    pos,
-                    global_pos,
-                    button,
-                    buttons,
-                    Qt.KeyboardModifier.NoModifier,
-                ),
-            )
-
-        mouse(
-            QEvent.Type.MouseButtonPress,
-            track_top,
-            Qt.MouseButton.LeftButton,
-            Qt.MouseButton.LeftButton,
-        )
-        self.assertTrue(widget._scrollbar_dragging)
-        self.assertEqual(widget.scroll_offset, widget.scrollback_length)
-        mouse(
-            QEvent.Type.MouseMove,
-            track_top + track_h,
-            Qt.MouseButton.NoButton,
-            Qt.MouseButton.LeftButton,
-        )
-        self.assertEqual(widget.scroll_offset, 0)
-        mouse(
-            QEvent.Type.MouseButtonRelease,
-            track_top + track_h,
-            Qt.MouseButton.LeftButton,
-            Qt.MouseButton.NoButton,
-        )
-        self.assertFalse(widget._scrollbar_dragging)
-
-        # Selecting history copies the scrolled-off lines too.
-        widget.select_all()
-        text = widget.selected_text()
-        self.assertIn("log line 01", text)
-        self.assertIn("log line 40", text)
-        self.assertIn("plain text", text)
-
-    def test_terminal_wide_cjk_text_is_not_truncated_or_spaced(self) -> None:
-        from hek_desktop.components.terminal.widget import TerminalWidget
-
-        widget = TerminalWidget(cols=30, rows=6)
-        widget.resize(480, 200)
-        widget.show()
-        self.addCleanup(widget.close)
-        widget.feed_data("中文测试：HEK 接入\r\n全角符号，句号。\r\n")
-        # pyte stores a blank stub cell after every wide character.
-        self.assertEqual(widget._screen.buffer[0][0].data, "中")
-        self.assertEqual(widget._screen.buffer[0][1].data, "")
-        lines = widget.viewport_text().splitlines()
-        self.assertEqual(lines[0], "中文测试：HEK 接入")
-        self.assertEqual(lines[1], "全角符号，句号。")
-        widget.select_all()
-        selected = widget.selected_text()
-        self.assertIn("中文测试：HEK 接入", selected)
-        self.assertIn("全角符号，句号。", selected)
-        # Ensure the widget paints wide glyphs without errors.
-        widget.grab()
-
-    def test_terminal_screen_text_survives_orphaned_wide_char_stub(self) -> None:
-        from hek_desktop.components.terminal.widget import TerminalWidget
-
-        widget = TerminalWidget(cols=20, rows=5)
-        # Overwriting the leading cell of a wide character leaves a pyte stub
-        # cell (data "") behind; pyte's own Screen.display raises IndexError on
-        # it, but screen_text() must stay safe for the wizard's output slot.
-        widget.feed_data("中文".encode("utf-8"))
-        widget.feed_data(b"\r")
-        widget.feed_data(b"a")
-        self.assertEqual(widget._screen.buffer[0][1].data, "")
-        text = widget.screen_text()
-        self.assertIn("a文", text)
-        lines = widget.display_lines()
-        self.assertEqual(len(lines), widget._screen.lines)
-
-    def test_real_pty_session_runs_simple_command(self) -> None:
-        import sys
-
-        from hek_desktop.components.terminal.widget import TerminalWidget
-
-        widget = TerminalWidget()
-        widget.resize(640, 320)
-        widget.show()
-        self.addCleanup(widget.stop_process)
-        self.addCleanup(widget.close)
-        ok = widget.start_process(
-            [sys.executable, "-u", "-c", "print('pty-ok')"], str(self.tmp_path)
-        )
-        self.assertTrue(ok)
-        self.assertTrue(_wait(lambda: "pty-ok" in widget.screen_text(), timeout=6.0))
-        widget.stop_process()
-        self.assertFalse(widget.running)
+        self.addCleanup(dialog.deleteLater)
+        self.assertFalse(hasattr(dialog, "terminal_panel"))
+        self.assertTrue(dialog.output_panel.view.isReadOnly())
+        self.assertEqual(dialog.output_panel.title_label.text(), "")
+        dialog.output_panel.set_header("Claude Code · upgrade-output", str(root))
+        dialog.output_panel.append_text("verify output")
+        self.assertEqual(dialog.output_panel.text(), "verify output")
+        self.assertEqual(dialog.result_output_title.text(), "Agent output")
+        panel = dialog.output_panel
+        dialog._attach_output_to_result()
+        self.assertIs(dialog.output_panel, panel)
+        self.assertIs(panel.parentWidget(), dialog.result_output_host)
+        self.assertFalse(dialog.result_output_host.isHidden())
+        self.assertFalse(dialog.result_output_title.isHidden())
+        self.assertEqual(panel.text(), "verify output")
 
     # ── settings window ───────────────────────────────────────────────────
     def test_settings_dialog_opens_from_home_and_closes(self) -> None:
@@ -3455,7 +3366,7 @@ class V2DesktopTests(unittest.TestCase):
         self.assertIn(
             "Communication language: Simplified Chinese (简体中文)", prompt
         )
-        wizard._dispose_terminal()
+        wizard._dispose_output()
 
     def test_unknown_stored_language_falls_back_to_english(self) -> None:
         from hek_desktop.i18n import KEY_LANGUAGE, current_language
@@ -3510,7 +3421,7 @@ class V2DesktopTests(unittest.TestCase):
         self.assertTrue(_wait(lambda: page.state == "ready"))
         self._row_for(page, workspace.workspace_id).enter_button.click()
         self.assertTrue(_wait(lambda: window.project_hub_controller.dialog is not None))
-        self.assertEqual(window.navigator.current, PageKey.WORKSPACE_LIST)
+        self.assertEqual(window.navigator.current, PageKey.WORKSPACE_CHAT)
         window.resize(960, 720)
         QApplication.processEvents()
         expected_size = window.size()
@@ -3536,12 +3447,12 @@ class V2DesktopTests(unittest.TestCase):
         workspace = self.service.create_workspace("External", str(self.tmp_path))
         window = self._make_window()
         window.handle_external_args(["--workspace", workspace.workspace_id])
-        self.assertEqual(window.navigator.current, PageKey.WORKSPACE_LIST)
+        self.assertEqual(window.navigator.current, PageKey.WORKSPACE_CHAT)
         hub = window.project_hub_controller
         self.assertTrue(_wait(lambda: hub.dialog is not None and hub.scope is not None))
         assert hub.dialog is not None
         self.assertTrue(hub.dialog.isVisible())
-        hub.dialog.close_button.click()
+        hub.dialog.back_button.click()
         self.assertTrue(_wait(lambda: hub.dialog is None))
 
     # ── single instance ───────────────────────────────────────────────────

@@ -70,7 +70,11 @@ MAX_AGENT_NORMALIZE_FINDINGS = 50
 _FINGERPRINT_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 _AGENT_CODE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
 _AGENT_CATEGORY_RE = re.compile(r"^[a-z][a-z_]{0,39}$")
-USER_PROMPT_KINDS = ("confirm", "single", "multi")
+USER_PROMPT_KINDS = ("confirm", "single", "multi", "text", "form")
+PROMPT_FIELD_TYPES = ("text", "textarea", "boolean", "single", "multi", "integer", "number")
+MAX_PROMPT_FIELDS = 20
+MAX_PROMPT_TEXT_LENGTH = 4000
+MAX_PROMPT_FIELD_OPTIONS = 50
 PERMISSION_OPTION_KINDS = ("", "allow_once", "allow_always", "reject_once", "reject_always")
 MAX_PERMISSION_TOOL_INPUT_BYTES = 16384
 MAX_PERMISSION_TOOL_NAME = 200
@@ -287,6 +291,215 @@ def _validate_user_prompt_options(params: dict[str, Any], kind: str) -> list[dic
     return options
 
 
+def _validate_prompt_form_fields(raw_fields: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw_fields, list) or not raw_fields:
+        raise RequestError("request.params-invalid", "fields must be a non-empty list")
+    if len(raw_fields) > MAX_PROMPT_FIELDS:
+        raise RequestError(
+            "request.params-invalid",
+            f"fields must contain at most {MAX_PROMPT_FIELDS} items",
+        )
+    allowed = {
+        "id",
+        "type",
+        "label",
+        "description",
+        "required",
+        "options",
+        "default",
+        "placeholder",
+        "min_value",
+        "max_value",
+        "min_length",
+        "max_length",
+        "min_selected",
+        "max_selected",
+    }
+    fields: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for index, item in enumerate(raw_fields):
+        if not isinstance(item, dict):
+            raise RequestError("request.params-invalid", f"fields[{index}] must be an object")
+        unknown = sorted(set(item) - allowed)
+        if unknown:
+            raise RequestError(
+                "request.params-invalid",
+                f"fields[{index}] has unknown field(s): {', '.join(unknown)}",
+            )
+        field_id = item.get("id")
+        if not isinstance(field_id, str) or not OPTION_ID_RE.match(field_id):
+            raise RequestError(
+                "request.params-invalid",
+                f"fields[{index}].id must match {OPTION_ID_RE.pattern}",
+            )
+        if field_id in seen:
+            raise RequestError("request.params-invalid", f"duplicate field id: {field_id}")
+        seen.add(field_id)
+        field_type = item.get("type")
+        if not isinstance(field_type, str) or field_type not in PROMPT_FIELD_TYPES:
+            raise RequestError(
+                "request.params-invalid",
+                f"fields[{index}].type must be one of: {', '.join(PROMPT_FIELD_TYPES)}",
+            )
+        label = _bounded_text(
+            item.get("label"), f"fields[{index}].label", MAX_OPTION_LABEL, required=True
+        )
+        description = _bounded_text(
+            item.get("description"),
+            f"fields[{index}].description",
+            MAX_OPTION_DESCRIPTION,
+            required=False,
+        )
+        required = item.get("required", False)
+        if not isinstance(required, bool):
+            raise RequestError("request.params-invalid", f"fields[{index}].required must be a boolean")
+        placeholder = _bounded_text(
+            item.get("placeholder"),
+            f"fields[{index}].placeholder",
+            MAX_OPTION_LABEL,
+            required=False,
+        )
+        cleaned_field: dict[str, Any] = {
+            "id": field_id,
+            "type": field_type,
+            "label": str(label),
+            "required": required,
+        }
+        if description:
+            cleaned_field["description"] = description
+        if placeholder:
+            cleaned_field["placeholder"] = placeholder
+        default = item.get("default")
+        if field_type in ("single", "multi"):
+            kind_for_options = "multi" if field_type == "multi" else "single"
+            options = _validate_user_prompt_options(
+                {"options": item.get("options")}, kind_for_options
+            )
+            cleaned_field["options"] = options
+            option_ids = {option["id"] for option in options}
+            if field_type == "single":
+                if default is not None:
+                    if not isinstance(default, str) or default not in option_ids:
+                        raise RequestError(
+                            "request.params-invalid",
+                            f"fields[{index}].default must be a valid option id",
+                        )
+                    cleaned_field["default"] = default
+            else:
+                count = len(options)
+                min_selected = item.get("min_selected", 0)
+                max_selected = item.get("max_selected", count)
+                for name, value in (("min_selected", min_selected), ("max_selected", max_selected)):
+                    if isinstance(value, bool) or not isinstance(value, int):
+                        raise RequestError(
+                            "request.params-invalid",
+                            f"fields[{index}].{name} must be an integer",
+                        )
+                if min_selected < 0 or max_selected > count or min_selected > max_selected:
+                    raise RequestError(
+                        "request.params-invalid",
+                        f"fields[{index}].min_selected/max_selected are invalid",
+                    )
+                if default is not None:
+                    if (
+                        not isinstance(default, list)
+                        or any(not isinstance(value, str) for value in default)
+                        or any(value not in option_ids for value in default)
+                        or len(set(default)) != len(default)
+                    ):
+                        raise RequestError(
+                            "request.params-invalid",
+                            f"fields[{index}].default must be a list of valid option ids",
+                        )
+                    if len(default) > max_selected:
+                        raise RequestError(
+                            "request.params-invalid",
+                            f"fields[{index}].default exceeds max_selected",
+                        )
+                    cleaned_field["default"] = list(default)
+                cleaned_field["min_selected"] = min_selected
+                cleaned_field["max_selected"] = max_selected
+        elif field_type in ("text", "textarea"):
+            min_length = item.get("min_length", 0)
+            max_length = item.get("max_length", MAX_PROMPT_TEXT_LENGTH)
+            for name, value in (("min_length", min_length), ("max_length", max_length)):
+                if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                    raise RequestError(
+                        "request.params-invalid",
+                        f"fields[{index}].{name} must be a non-negative integer",
+                    )
+            if min_length > max_length or max_length > MAX_PROMPT_TEXT_LENGTH:
+                raise RequestError(
+                    "request.params-invalid",
+                    f"fields[{index}].min_length/max_length are invalid",
+                )
+            if default is not None:
+                if not isinstance(default, str):
+                    raise RequestError(
+                        "request.params-invalid",
+                        f"fields[{index}].default must be a string",
+                    )
+                if not (min_length <= len(default) <= max_length):
+                    raise RequestError(
+                        "request.params-invalid",
+                        f"fields[{index}].default length is out of bounds",
+                    )
+                cleaned_field["default"] = default
+            cleaned_field["min_length"] = min_length
+            cleaned_field["max_length"] = max_length
+        elif field_type == "boolean":
+            if default is not None:
+                if not isinstance(default, bool):
+                    raise RequestError(
+                        "request.params-invalid",
+                        f"fields[{index}].default must be a boolean",
+                    )
+                cleaned_field["default"] = default
+        else:
+            min_value = item.get("min_value")
+            max_value = item.get("max_value")
+            for name, value in (("min_value", min_value), ("max_value", max_value)):
+                if value is not None and (
+                    isinstance(value, bool) or not isinstance(value, (int, float))
+                ):
+                    raise RequestError(
+                        "request.params-invalid",
+                        f"fields[{index}].{name} must be a number",
+                    )
+            if min_value is not None and max_value is not None and min_value > max_value:
+                raise RequestError(
+                    "request.params-invalid",
+                    f"fields[{index}].min_value/max_value are invalid",
+                )
+            if default is not None:
+                if field_type == "integer":
+                    valid_default = isinstance(default, int) and not isinstance(default, bool)
+                else:
+                    valid_default = isinstance(default, (int, float)) and not isinstance(default, bool)
+                if not valid_default:
+                    raise RequestError(
+                        "request.params-invalid",
+                        f"fields[{index}].default has an invalid type",
+                    )
+                if min_value is not None and default < min_value:
+                    raise RequestError(
+                        "request.params-invalid",
+                        f"fields[{index}].default is below min_value",
+                    )
+                if max_value is not None and default > max_value:
+                    raise RequestError(
+                        "request.params-invalid",
+                        f"fields[{index}].default is above max_value",
+                    )
+                cleaned_field["default"] = default
+            if min_value is not None:
+                cleaned_field["min_value"] = min_value
+            if max_value is not None:
+                cleaned_field["max_value"] = max_value
+        fields.append(cleaned_field)
+    return fields
+
+
 def _validate_user_prompt(root: Path, params: dict[str, Any]) -> dict[str, Any]:
     kind = params.get("kind")
     if not isinstance(kind, str) or kind not in USER_PROMPT_KINDS:
@@ -297,6 +510,10 @@ def _validate_user_prompt(root: Path, params: dict[str, Any]) -> dict[str, Any]:
     allowed = {"kind", "title", "message", "timeout_seconds"}
     if kind in ("single", "multi"):
         allowed.update({"options", "min_selected", "max_selected"})
+    elif kind == "text":
+        allowed.update({"placeholder", "default", "max_length"})
+    elif kind == "form":
+        allowed.update({"fields"})
     unknown = sorted(set(params) - allowed)
     if unknown:
         raise RequestError("request.params-invalid", f"unknown parameter(s): {', '.join(unknown)}")
@@ -319,6 +536,32 @@ def _validate_user_prompt(root: Path, params: dict[str, Any]) -> dict[str, Any]:
         "timeout_seconds": timeout_seconds,
     }
     if kind == "confirm":
+        return cleaned
+    if kind == "text":
+        placeholder = _bounded_text(
+            params.get("placeholder"), "placeholder", MAX_OPTION_LABEL, required=False
+        )
+        default = _bounded_text(
+            params.get("default"), "default", MAX_PROMPT_TEXT_LENGTH, required=False
+        )
+        max_length = params.get("max_length", MAX_PROMPT_TEXT_LENGTH)
+        if (
+            isinstance(max_length, bool)
+            or not isinstance(max_length, int)
+            or not (1 <= max_length <= MAX_PROMPT_TEXT_LENGTH)
+        ):
+            raise RequestError(
+                "request.params-invalid",
+                f"max_length must be an integer between 1 and {MAX_PROMPT_TEXT_LENGTH}",
+            )
+        if default is not None and len(default) > max_length:
+            raise RequestError("request.params-invalid", "default exceeds max_length")
+        cleaned["placeholder"] = placeholder
+        cleaned["default"] = default
+        cleaned["max_length"] = max_length
+        return cleaned
+    if kind == "form":
+        cleaned["fields"] = _validate_prompt_form_fields(params.get("fields"))
         return cleaned
     options = _validate_user_prompt_options(params, kind)
     cleaned["options"] = options
@@ -1131,6 +1374,88 @@ def _validate_requirement_draft_result(result: Any) -> None:
         )
 
 
+def _validate_form_result(params: dict[str, Any], result: dict[str, Any]) -> None:
+    values = result.get("values")
+    if not isinstance(values, dict):
+        raise RequestError("request.result-invalid", "form prompt result requires values object")
+    fields = [item for item in (params.get("fields") or []) if isinstance(item, dict)]
+    by_id = {str(item.get("id")): item for item in fields if item.get("id")}
+    unknown = sorted(set(values) - set(by_id))
+    if unknown:
+        raise RequestError(
+            "request.result-invalid",
+            f"form result contains unknown field(s): {', '.join(str(item) for item in unknown)}",
+        )
+    for field in fields:
+        field_id = str(field.get("id") or "")
+        field_type = str(field.get("type") or "")
+        required = bool(field.get("required"))
+        if field_id not in values or values.get(field_id) is None:
+            if required:
+                raise RequestError("request.result-invalid", f"form field is required: {field_id}")
+            continue
+        value = values[field_id]
+        if field_type == "boolean":
+            if not isinstance(value, bool):
+                raise RequestError("request.result-invalid", f"field {field_id} must be a boolean")
+        elif field_type in ("text", "textarea"):
+            if not isinstance(value, str):
+                raise RequestError("request.result-invalid", f"field {field_id} must be a string")
+            if required and not value.strip():
+                raise RequestError("request.result-invalid", f"field {field_id} is required")
+            min_length = int(field.get("min_length") or 0)
+            max_length = int(field.get("max_length") or MAX_PROMPT_TEXT_LENGTH)
+            if not (min_length <= len(value) <= max_length):
+                raise RequestError(
+                    "request.result-invalid",
+                    f"field {field_id} length must be between {min_length} and {max_length}",
+                )
+        elif field_type == "integer":
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise RequestError("request.result-invalid", f"field {field_id} must be an integer")
+            _validate_form_number_bounds(field, field_id, value)
+        elif field_type == "number":
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise RequestError("request.result-invalid", f"field {field_id} must be a number")
+            _validate_form_number_bounds(field, field_id, value)
+        elif field_type == "single":
+            valid_ids = {
+                str(item.get("id"))
+                for item in (field.get("options") or [])
+                if isinstance(item, dict) and item.get("id")
+            }
+            if not isinstance(value, str) or value not in valid_ids:
+                raise RequestError("request.result-invalid", f"field {field_id} has invalid option")
+        elif field_type == "multi":
+            valid_ids = {
+                str(item.get("id"))
+                for item in (field.get("options") or [])
+                if isinstance(item, dict) and item.get("id")
+            }
+            if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
+                raise RequestError("request.result-invalid", f"field {field_id} must be a list of option ids")
+            if any(item not in valid_ids for item in value) or len(set(value)) != len(value):
+                raise RequestError("request.result-invalid", f"field {field_id} has invalid options")
+            if required and not value:
+                raise RequestError("request.result-invalid", f"field {field_id} is required")
+            min_selected = int(field.get("min_selected") or 0)
+            max_selected = int(field.get("max_selected") or len(valid_ids))
+            if not (min_selected <= len(value) <= max_selected):
+                raise RequestError(
+                    "request.result-invalid",
+                    f"field {field_id} selection count must be between {min_selected} and {max_selected}",
+                )
+
+
+def _validate_form_number_bounds(field: dict[str, Any], field_id: str, value: int | float) -> None:
+    minimum = field.get("min_value")
+    maximum = field.get("max_value")
+    if minimum is not None and value < minimum:
+        raise RequestError("request.result-invalid", f"field {field_id} is below min_value")
+    if maximum is not None and value > maximum:
+        raise RequestError("request.result-invalid", f"field {field_id} is above max_value")
+
+
 def _validate_user_prompt_result(record: dict[str, Any], result: Any) -> None:
     params = record.get("params") if isinstance(record.get("params"), dict) else {}
     kind = str(params.get("kind") or "")
@@ -1141,6 +1466,17 @@ def _validate_user_prompt_result(record: dict[str, Any], result: Any) -> None:
     if kind == "confirm":
         if result.get("confirmed") is not True:
             raise RequestError("request.result-invalid", "confirm prompt result requires confirmed=true")
+        return
+    if kind == "text":
+        text = result.get("text")
+        if not isinstance(text, str) or not text.strip():
+            raise RequestError("request.result-invalid", "text prompt result requires non-empty text")
+        max_length = int(params.get("max_length") or MAX_PROMPT_TEXT_LENGTH)
+        if len(text) > max_length:
+            raise RequestError("request.result-invalid", "text prompt result exceeds max_length")
+        return
+    if kind == "form":
+        _validate_form_result(params, result)
         return
     selected = result.get("selected")
     if not isinstance(selected, list) or any(not isinstance(item, str) for item in selected):

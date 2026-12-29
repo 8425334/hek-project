@@ -6,10 +6,19 @@ from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from .models import AgentEvent, PermissionDecision, PermissionRequest, TurnRequest, TurnResult
+from .models import (
+    AgentEvent,
+    PermissionDecision,
+    PermissionRequest,
+    TurnRequest,
+    TurnResult,
+    UserPromptDecision,
+    UserPromptRequest,
+)
 
 EventEmitter = Callable[[AgentEvent], None]
 PermissionCallback = Callable[[PermissionRequest], Awaitable[PermissionDecision]]
+UserPromptCallback = Callable[[UserPromptRequest], Awaitable[UserPromptDecision]]
 
 
 class DriverUnavailable(RuntimeError):
@@ -34,8 +43,15 @@ class AgentDriver(ABC):
         *,
         emit: EventEmitter,
         request_permission: PermissionCallback,
+        request_user_prompt: UserPromptCallback | None = None,
     ) -> TurnResult:
         """Run one turn and return its structured result."""
 
 
-__all__ = ["AgentDriver", "DriverUnavailable", "EventEmitter", "PermissionCallback"]
+__all__ = [
+    "AgentDriver",
+    "DriverUnavailable",
+    "EventEmitter",
+    "PermissionCallback",
+    "UserPromptCallback",
+]

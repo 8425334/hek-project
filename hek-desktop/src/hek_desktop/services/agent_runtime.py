@@ -63,6 +63,7 @@ class DesktopAgentTurn:
         resume_session: str = "",
         model: str = "",
         permission_handler: Callable[[Any], Any] | None = None,
+        user_prompt_handler: Callable[[Any], Any] | None = None,
         driver: Any | None = None,
         request_service: Any | None = None,
     ) -> None:
@@ -77,6 +78,7 @@ class DesktopAgentTurn:
         self._resume_session = str(resume_session or "")
         self._model = str(model or "")
         self._permission_handler = permission_handler
+        self._user_prompt_handler = user_prompt_handler
         self._driver = driver
         self._request_service = request_service or DesktopRequestService()
         self._queue: queue.Queue[tuple[str, Any]] = queue.Queue()
@@ -116,6 +118,7 @@ class DesktopAgentTurn:
             from hek_core.engine.agent_runtime import (  # type: ignore[import-not-found]
                 AgentTurnRunner,
                 DesktopPermissionBroker,
+                DesktopUserPromptBroker,
                 TurnRequest,
             )
         except Exception as exc:  # noqa: BLE001
@@ -169,6 +172,15 @@ class DesktopAgentTurn:
                 stop_event=self._stop_event,
             )
             handler = broker
+        prompt_handler = self._user_prompt_handler
+        if prompt_handler is None:
+            prompt_broker = DesktopUserPromptBroker(
+                self._root,
+                session_id=session_id,
+                session_token=session_token,
+                stop_event=self._stop_event,
+            )
+            prompt_handler = prompt_broker
         request = TurnRequest(
             root=self._root,
             agent_id=self._agent_id,
@@ -183,6 +195,7 @@ class DesktopAgentTurn:
                 driver,
                 request,
                 permission_handler=handler,
+                user_prompt_handler=prompt_handler,
                 on_event=self._on_event,
                 on_done=self._on_result,
                 stop_event=self._stop_event,
