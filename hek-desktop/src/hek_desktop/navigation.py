@@ -17,12 +17,7 @@ from PySide6.QtWidgets import QStackedWidget, QWidget
 class PageKey(IntEnum):
     """Indexes into the main window's QStackedWidget."""
 
-    WORKSPACE_LIST = 0  # home: select or create a workspace
-    WORKSPACE_OVERVIEW = 1  # workspace scope overview: projects, lifecycle, requests
-    PROJECT_DETAIL = 2
-    SETTINGS = 3  # settings page (separate page with back navigation)
-    REQUIREMENT_DETAIL = 4  # requirement working area (separate page)
-    REQUIREMENT_CREATE = 5  # pre-creation discussion and draft confirmation page
+    WORKSPACE_LIST = 0  # home: select a local project directory
 
 
 class Navigator(QObject):

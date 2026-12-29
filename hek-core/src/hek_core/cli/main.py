@@ -19,8 +19,6 @@ from ..api.envelope import error as envelope_error
 from ..api.envelope import ok as envelope_ok
 from ..config import assets_root
 from ..engine import gitops, oplog
-from ..engine.approval import center as approval_center
-from ..engine.approval import config as approval_config
 from ..engine.federation import service as federation
 from ..engine.federation.board import board, board_run_gates
 from ..engine.federation.session import build_session, guard_path
@@ -592,49 +590,6 @@ def cmd_workspace(args: argparse.Namespace) -> int:
     return 2
 
 
-# ── approval (read-only and config plan/apply; GUI-only approval writes) ───
-def cmd_approval(args: argparse.Namespace) -> int:
-    sub = args.approval_command
-    root = _path(args)
-    if sub == "config":
-        try:
-            config = approval_config.load_approval_config(root)
-        except ValueError as exc:
-            payload = _blocked("approval.config.get", "approval.config-invalid", str(exc))
-            _emit(payload, args.json)
-            return 2
-        payload = envelope_ok("approval.config.get", {"config": config, "missing": config is None})
-        _emit(payload, args.json)
-        return 0
-    if sub == "list":
-        payload = envelope_ok("approval.list", approval_center.list_pending(root))
-        if args.json:
-            _emit(payload, True)
-        else:
-            for item in payload["data"]["items"]:
-                print(f"- {item['subject']} [{item['kind']}] {item['status']}")
-            for approver in payload["data"]["approvers"]:
-                print(f"* approver {approver.get('id')} roles={approver.get('roles')} scopes={approver.get('scopes')}")
-        return 0
-    if sub == "preview":
-        try:
-            result = approval_center.preview_approval(root, scope=args.scope, subject_id=args.subject or args.change_id or "", requester=args.requester or "", change_id=args.change_id)
-        except approval_center.ApprovalError as exc:
-            payload = _blocked("approval.preview", exc.code, exc.message, diagnostics=exc.diagnostics)
-            _emit(payload, args.json)
-            return 2
-        payload = envelope_ok("approval.preview", result)
-        _emit(payload, args.json)
-        return 0
-    if sub == "apply":
-        payload = _blocked("approval.apply", "approval.channel-forbidden", "approvals can only be created through the Desktop GUI approval center; CLI cannot approve")
-        _emit(payload, args.json)
-        return 2
-    payload = _blocked("approval", "configuration.invalid", f"unknown approval command: {sub}")
-    _emit(payload, args.json)
-    return 2
-
-
 def cmd_git(args: argparse.Namespace) -> int:
     sub = args.git_command
     if sub == "status":
@@ -978,27 +933,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true")
     p.set_defaults(handler=cmd_workspace)
     ws.set_defaults(handler=lambda args: _missing_subcommand(args, "workspace"))
-
-    approval = sub.add_parser("approval", help="approval center read/config CLI (approvals are GUI-only)")
-    approval_sub = approval.add_subparsers(dest="approval_command")
-    p = approval_sub.add_parser("list", help="list pending approvals and approvers")
-    _add_common(p)
-    p.set_defaults(handler=cmd_approval)
-    p = approval_sub.add_parser("config", help="show approval.yaml")
-    _add_common(p)
-    p.set_defaults(handler=cmd_approval)
-    p = approval_sub.add_parser("preview", help="preview artifact digests and candidates")
-    _add_common(p)
-    p.add_argument("--scope", required=True)
-    p.add_argument("--change-id", default=None)
-    p.add_argument("--subject", default=None)
-    p.add_argument("--requester", default=None)
-    p.set_defaults(handler=cmd_approval)
-    p = approval_sub.add_parser("apply", help="rejected: approvals are Desktop-GUI only")
-    _add_common(p)
-    p.add_argument("--scope", default=None)
-    p.set_defaults(handler=cmd_approval)
-    approval.set_defaults(handler=lambda args: _missing_subcommand(args, "approval"))
 
     git = sub.add_parser("git", help="per-repository status/diff/commit operations")
     git_sub = git.add_subparsers(dest="git_command")

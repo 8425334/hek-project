@@ -1,0 +1,89 @@
+"""Settings dialog: global preferences, workspace guidance and general gates."""
+
+from __future__ import annotations
+
+from PySide6.QtWidgets import QDialog, QHBoxLayout, QStackedWidget, QVBoxLayout, QWidget
+
+from ..i18n import language_manager, tr
+from ..services.gates_service import GatesService
+from ..ui.style import apply_style
+from .settings.gates_section import GatesSettingsSection
+from .settings.global_section import GlobalSettingsSection
+from .settings.nav import SettingsNav
+from .settings.workspace_section import WorkspaceSettingsSection
+
+
+class SettingsDialog(QDialog):
+    """Modal settings host; components only emit intent signals."""
+
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        gates_service: GatesService | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName("settingsDialog")
+        self.setModal(True)
+        self.setMinimumSize(900, 640)
+        apply_style(self)
+        self._gates_service = gates_service or GatesService()
+
+        self.nav = SettingsNav(self)
+        self.back_button = self.nav.back_button
+        self.title_label = self.nav.title_label
+        self.subtitle_label = None
+        self.global_section = GlobalSettingsSection(self)
+        self.workspace_section = WorkspaceSettingsSection(self)
+        self.gates_section = GatesSettingsSection(self)
+        self.gates_service = self._gates_service
+        self.global_page = self.global_section
+        self.workspace_page = self.workspace_section
+        self.gates_page = self.gates_section
+
+        self.content_stack = QStackedWidget(self)
+        self.content_stack.addWidget(self.global_section)
+        self.content_stack.addWidget(self.workspace_section)
+        self.content_stack.addWidget(self.gates_section)
+        self.nav.section_changed.connect(self._on_section_changed)
+
+        body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
+        body.addWidget(self.nav)
+        body.addWidget(self.content_stack, 1)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(24, 14, 24, 24)
+        root.setSpacing(0)
+        root.addLayout(body, 1)
+
+        self.section_list = self.nav.section_list
+        self.language_combo = self.global_section.language_combo
+        self.agent_language_combo = self.global_section.agent_language_combo
+        self.theme_combo = self.global_section.theme_combo
+        self.gates_panel = self.gates_section.panel
+
+        self.nav.select_section(0)
+        language_manager.language_changed.connect(self.retranslate)
+        self.retranslate()
+
+    def _on_section_changed(self, row: int) -> None:
+        if 0 <= row < self.content_stack.count():
+            self.content_stack.setCurrentIndex(row)
+
+    @property
+    def current_section(self) -> int:
+        return self.nav.section_list.currentRow()
+
+    def select_section(self, index: int) -> None:
+        self.nav.select_section(index)
+
+    def retranslate(self, *_args: object) -> None:
+        self.setWindowTitle(tr("settings.title"))
+        self.nav.retranslate()
+        self.global_section.retranslate()
+        self.workspace_section.retranslate()
+        self.gates_section.retranslate()
+        self.gates_panel.retranslate()
+
+
+__all__ = ["SettingsDialog"]

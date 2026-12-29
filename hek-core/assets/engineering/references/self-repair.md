@@ -10,7 +10,7 @@ All HEK ↔ Agent communication goes through the HEK MCP server (`hek mcp`, stdi
 - Legacy `engineering` Skill copies remain in a project Skill root (for Claude Code: `.claude/skills/engineering/`; `hek_project_check` reports `skill-copies` / `onboarding.legacy-skill-copy`) — repair removes them; the engineering Skill is hosted by HEK Core via HEK MCP.
 - OpenSpec platform Skills or `openspec/schemas/harness-engineering/` are missing/stale (`hek_project_check` reports `platform-skills` or `openspec`).
 - `.hek/state/agent-onboarding.json` is invalid or `hek_project_check` reports a failed control-plane/kit/state check.
-- `hek_environment_probe` reports `hek.legacy_shadow: true` (PATH resolves to legacy `hek 1.0.0`); switch to the reported `hek.v2_path` and report the environment problem.
+- PATH resolves to legacy `hek 1.0.0` (Node CLI) instead of HEK v2; switch to the HEK v2 CLI path and report the environment problem.
 - Installed HEK files drift from HEK Core kit identity, or hooks/scripts/MCP configuration/context assets are incomplete.
 
 Do not use repair for a clean uninstall/uninitialized project (that is GUI onboarding) or a design dispute.
@@ -35,7 +35,7 @@ Repair restores only canonical Core-owned resources (including the HEK MCP serve
 
 ## Boundaries
 
-- Never rewrite project-owned facts that already exist: root entry docs, `.hek/context/ai.json`, `AI.md`, `.hek/project/agent-policy.yaml`, `profile.yaml`, `identity.yaml`, `gates.yaml`, and `openspec/config.yaml`. Missing facts may be restored only with explicit user approval.
+- Never rewrite project-owned facts that already exist: root entry docs, `.hek/context/ai.json`, `AI.md`, `.hek/project/agent-policy.yaml`, `profile.yaml`, `identity.yaml`, `gates.yaml`, and `openspec/config.yaml`. Missing facts may be restored only with explicit user confirmation.
 - Never install interpreters, runtimes, or packages and never write outside the project root (except the global HEK guide directory owned by Core).
 - Never edit `.hek/VERSION`, `.hek/state/kit-identity.json`, or `.hek/state/onboarding.json` manually; use the repair MCP tools.
 - Never downgrade an installation or rewrite `.hek/project/identity.yaml` to schema_version 1.

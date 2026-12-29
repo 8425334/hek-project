@@ -19,8 +19,7 @@
           "tier": { "type": "string", "enum": ["fast", "normal", "deep"] },
           "hard_gate": { "type": "boolean" },
           "params": { "type": "object" },
-          "reason": { "type": "string" },
-          "approval": { "type": "object" }
+          "reason": { "type": "string" }
         }
       }
     },

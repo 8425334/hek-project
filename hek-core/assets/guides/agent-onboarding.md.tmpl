@@ -14,8 +14,8 @@
 5. 不要修改 `.hek/state/kit-identity.json`、`.hek/VERSION` 或 `.hek/state/onboarding.json`（由 HEK GUI/Core 管理）。
 6. 不要手工编写或编辑 `.hek/state/agent-onboarding.json`。所有进度必须通过 MCP 工具 `hek_onboarding_state_begin` / `hek_onboarding_state_set` 写入，HEK GUI 依赖它正确识别接入状态并给出正确性引导。
 7. 每次只修复 `hek_project_check` 实际报告的问题；检查通过后不要做额外“优化”改动。
-8. 在 Desktop 启动的终端会话中需要用户确认或选择（单选/多选）时，调用 HEK MCP `hek_ask_user` 并用 `hek_desktop_request_status` 轮询结果；若返回 `desktop.channel-unavailable`（例如手动终端启动的 CLI），回退到普通对话/终端交互，不要等待。不得用 `hek_ask_user` 替代审批、初始化 apply 等受保护操作。
-9. 处理需求前通过 MCP `hek_workflow_profile` / `hek_lifecycle_change` 查询当前流程档位（simple / standard / strict / legacy）、激活阶段、门禁最低 tier、反思要求与下一步动作，并读取 engineering Skill 的 `references/workflow-profiles.md`；不得自行选择或修改档位，档位选择与升级只能在 Desktop GUI 中完成。标准/严格档需在设计与 review 阶段写入 `reflection.v1` 结构化反思并绑定 `reviewed_digest`。
+8. 在 Desktop 启动的终端会话中需要用户确认或选择（单选/多选）时，调用 HEK MCP `hek_ask_user` 并用 `hek_desktop_request_status` 轮询结果；若返回 `desktop.channel-unavailable`（例如手动终端启动的 CLI），回退到普通对话/终端交互，不要等待。不得用 `hek_ask_user` 替代初始化 apply 等受保护操作。
+9. 处理需求前通过 MCP `hek_workflow_profile` / `hek_requirement_overview` 查询当前流程档位（simple / standard / strict / legacy）、激活阶段、门禁最低 tier、反思要求与下一步动作，并读取 engineering Skill 的 `references/workflow-profiles.md`；不得自行选择或修改档位，档位选择与升级只能在 Desktop GUI 中完成。标准/严格档需在设计与 review 阶段写入 `reflection.v1` 结构化反思并绑定 `reviewed_digest`。
 10. 需求不存在时不得自行创建需求，也不要运行 `openspec new change` / `openspec-propose` 或写 `openspec/changes/**`、`governance.json`：先只读讨论澄清需求，再在 Desktop 启动的终端会话中调用 MCP `hek_requirement_propose` 提交结构化需求草案，由用户在 Desktop 创建页确认后才真正创建；读取 engineering Skill 的 `references/requirement-draft.md` 了解字段与规则。
 11. 不要直接编辑 HEK 管理的 Agent 配置文件（`.mcp.json`、`.cursor/mcp.json`、`.gemini/settings.json`、`opencode.json`、`.codex/config.toml`、`.claude/settings.json`、受管理的根入口内容、受管理的 OpenSpec Skill/schema 文件）。Agent 配置漂移由 HEK MCP Server 自动发现并向 HEK Desktop 生成确认请求；可用 MCP 工具 `hek_agent_status` 只读查看状态，读取 engineering Skill 的 `references/agent-normalization.md`，不要绕过 Desktop 确认。
 
@@ -61,7 +61,7 @@ ready      -> verifying
 2. 进入检查阶段：调用 `hek_onboarding_state_set`（`state: "inspecting"`）；读取 `AGENTS.md` / `CLAUDE.md`、`.hek/context/AI.md`、`.hek/project/agent-policy.yaml`、`.hek/project/profile.yaml`、`.hek/project/identity.yaml`、`.hek/context/ai.json` 等，找出剩余占位符。
 3. 进入配置阶段：调用 `hek_onboarding_state_set`（`state: "configuring"`），用仓库事实填写占位符/修正事实。
 4. 进入校验阶段：调用 `hek_onboarding_state_set`（`state: "verifying"`）。
-5. 运行并修复校验：调用 `hek_project_check`（或 `hek_onboarding_check`）；如果失败，按返回的 `diagnostics` / `placeholders` 修复后再次调用；如果修复过程中需要重新读取/修改事实，可用状态机回到 `configuring` 或 `inspecting`。
+5. 运行并修复校验：调用 `hek_project_check`；如果失败，按返回的 `diagnostics` / `placeholders` 修复后再次调用；如果修复过程中需要重新读取/修改事实，可用状态机回到 `configuring` 或 `inspecting`。
 6. 校验通过（`status: ok` / `exit_code: 0`）后标记完成：调用 `hek_onboarding_state_set`（`state: "ready"`，`message` 说明校验已通过）。Core 会再次校验项目检查；若未通过会拒绝写入 `ready`。
 7. 查看当前状态与允许的下一步：调用 `hek_onboarding_state_show`。
 
@@ -73,7 +73,7 @@ ready      -> verifying
 
 ## 完成标准
 
-- `hek_project_check` / `hek_onboarding_check` 返回 `status: ok`，所有检查项均为 `passed`（或允许的 warning）。
+- `hek_project_check` 返回 `status: ok`，所有检查项均为 `passed`（或允许的 warning）。
 - 状态文件 `.hek/state/agent-onboarding.json` 当前状态为 `ready`，且历史迁移合法。
 - 最终总结：修改了哪些文件、修复了哪些占位符、剩余占位符（应为空）、检查结果。
 

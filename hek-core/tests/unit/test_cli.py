@@ -30,7 +30,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 0)
         payload = json.loads(out)
         self.assertEqual(payload["status"], "ok")
-        self.assertEqual(payload["data"]["total_gates"], 76)
+        self.assertEqual(payload["data"]["total_gates"], 75)
 
     def test_environment_json(self) -> None:
         code, out, _ = self._run(["environment", "--json"])

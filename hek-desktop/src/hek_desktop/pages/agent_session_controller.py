@@ -1,9 +1,9 @@
-"""Reusable agent session controller shared by requirement detail and creation pages.
+"""Reusable agent session controller for the workspace agent chat.
 
-Owns the one-shot agent CLI invocation, streaming dock events, Desktop session
+Owns the agent CLI invocation, streaming dock events, Desktop session
 environment (``HEK_DESKTOP_SESSION_ID``/``TOKEN``), inline question cards,
 terminal-side prompt dialogs and cleanup. Callers provide prompt construction
-and context; this controller never writes requirements or navigates.
+and context; this controller never performs file writes or navigation.
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ class AgentSessionController(QObject):
         request_service: DesktopRequestService | None = None,
         terminal_session_factory: object | None = None,
         *,
-        session_kind: str = "requirement",
+        session_kind: str = "workspace",
         persistent_session: bool = False,
         prompt_builder: Callable[[str], str] | None = None,
         header_title_builder: Callable[[str], str] | None = None,
@@ -47,7 +47,7 @@ class AgentSessionController(QObject):
         self._dock = dock
         self._request_service = request_service
         self._terminal_session_factory = terminal_session_factory
-        self._session_kind = str(session_kind or "requirement")
+        self._session_kind = str(session_kind or "workspace")
         self._persistent_session = bool(persistent_session)
         self._prompt_builder = prompt_builder
         self._header_title_builder = header_title_builder

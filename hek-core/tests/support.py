@@ -9,7 +9,6 @@ import tempfile
 from pathlib import Path
 from typing import Any, Iterator
 
-from hek_core.engine.approval import config as approval_config
 from hek_core.engine.onboarding import apply_onboarding, plan_onboarding
 from hek_core.engine.onboarding.service import (
     KIT_STORAGE_PROJECT,
@@ -19,33 +18,6 @@ from hek_core.engine.onboarding.service import (
     shipped_kit_manifest,
 )
 from hek_core.kernel.git import run_git
-
-
-def standard_approvers() -> list[dict[str, Any]]:
-    return [
-        {
-            "id": "alice",
-            "name": "Alice Zhang",
-            "email": "alice@example.com",
-            "roles": ["tech-lead", "architect"],
-            "scopes": ["design", "coordinator", "gate_config", "fitness_change", "production"],
-            "enabled": True,
-        },
-        {
-            "id": "bob",
-            "name": "Bob Li",
-            "email": "bob@example.com",
-            "roles": ["security-lead"],
-            "scopes": ["fitness_change", "production"],
-            "enabled": True,
-        },
-    ]
-
-
-def standard_approval_config() -> dict[str, Any]:
-    config = approval_config.default_approval_config()
-    config["approvers"] = standard_approvers()
-    return config
 
 
 def git_repo(path: Path, *, init: bool = True) -> Path:
@@ -71,7 +43,6 @@ def init_project(
     unit_kind: str = "backend",
     agent: str = "claude",
     facts: dict[str, Any] | None = None,
-    approval_config: dict[str, Any] | None = None,
     gates_preset: str = "standard",
     commit: bool = False,
     git: bool = True,
@@ -85,7 +56,6 @@ def init_project(
         "workspace_id": workspace_id,
         "primary": primary,
         "unit_kind": unit_kind,
-        "approval_config": approval_config if approval_config is not None else standard_approval_config(),
         "project_facts": facts
         or {
             "name": unit_id or root.name,
@@ -226,7 +196,6 @@ def write_legacy_project(
     fitness_rules: dict[str, str] | None = None,
     fitness_scripts: dict[str, str] | None = None,
     relayout: bool = False,
-    legacy_approval: bool = True,
     legacy_governance: bool = True,
     extra_workspace_identity: str | None = None,
 ) -> Path:
@@ -276,21 +245,6 @@ def write_legacy_project(
             json.dumps({"schema_version": 1, "change_id": "legacy-change", "workspace": {"workspace_id": workspace_id}}),
             encoding="utf-8",
         )
-    if legacy_approval:
-        (change / "approval.json").write_text(
-            json.dumps(
-                {
-                    "schema_version": 1,
-                    "status": "approved",
-                    "actor": "alice",
-                    "source": "pull-request",
-                    "approval_id": "PR-1",
-                    "at": "2026-01-01T00:00:00Z",
-                    "artifacts": {"proposal.md": "sha256:legacy"},
-                }
-            ),
-            encoding="utf-8",
-        )
     run_git(root, "add", "-A")
     run_git(root, "commit", "-q", "-m", "legacy 1.x fixture")
     return root
@@ -334,7 +288,5 @@ __all__ = [
     "init_project",
     "isolated_env",
     "legacy_kit_files",
-    "standard_approval_config",
-    "standard_approvers",
     "write_legacy_project",
 ]

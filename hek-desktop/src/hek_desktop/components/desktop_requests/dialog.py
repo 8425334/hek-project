@@ -15,24 +15,16 @@ from ...ui.style import (
     make_label,
     set_label_color,
 )
-from ...ui.widgets import MaterialComboBox
 
 
 class RequestDialog(QDialog):
     confirm_requested = Signal()
-    configure_approvers_requested = Signal()
-
-    _CONFIG_ERROR_CODES = frozenset(
-        {"approval.config-missing", "approval.config-invalid"}
-    )
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._request: dict[str, Any] = {}
-        self._preview: dict[str, Any] | None = None
         self._busy = False
         self._error: str | None = None
-        self._config_required = False
         self.setModal(True)
         self.setMinimumWidth(520)
         apply_style(self)
@@ -51,37 +43,12 @@ class RequestDialog(QDialog):
         self.detail_label = make_label("", "body_medium", parent=self, wrap=True)
         root.addWidget(self.detail_label)
 
-        self.preview_label = make_label(
-            "", "body_small", color=M3["on_surface_variant"], parent=self, wrap=True
-        )
-        self.preview_label.setVisible(False)
-        root.addWidget(self.preview_label)
-
-        self.approver_caption = make_label(
-            "", "body_small", color=M3["on_surface_variant"], parent=self
-        )
-        self.approver_combo = MaterialComboBox(self)
-        self.approver_combo.setObjectName("desktopRequestApproverCombo")
-        self.approver_caption.setVisible(False)
-        self.approver_combo.setVisible(False)
-        root.addWidget(self.approver_caption)
-        root.addWidget(self.approver_combo)
-
         self.helper_label = make_label("", "body_small", parent=self, wrap=True)
         root.addWidget(self.helper_label)
 
         actions = QHBoxLayout()
         actions.setContentsMargins(0, 0, 0, 0)
         actions.setSpacing(8)
-        self.configure_button = make_button(
-            "",
-            "tonal",
-            self.configure_approvers_requested.emit,
-            parent=self,
-            object_name="desktopRequestConfigureApprovers",
-        )
-        self.configure_button.setVisible(False)
-        actions.addWidget(self.configure_button)
         actions.addStretch(1)
         self.decline_button = make_button(
             "", "ghost", self.reject, parent=self, object_name="desktopRequestDecline"
@@ -111,44 +78,8 @@ class RequestDialog(QDialog):
 
     def set_request(self, request: dict[str, Any]) -> None:
         self._request = dict(request or {})
-        self._preview = None
         self._error = None
-        self._config_required = False
         self._render()
-
-    def set_preview(self, preview: dict[str, Any] | None) -> None:
-        self._preview = dict(preview) if isinstance(preview, dict) else None
-        self._error = None
-        candidates = (
-            self._preview.get("candidates")
-            if isinstance(self._preview, dict)
-            and isinstance(self._preview.get("candidates"), list)
-            else []
-        )
-        self._config_required = self.operation == "approval.apply" and not any(
-            isinstance(item, dict) and item.get("id") for item in candidates
-        )
-        self._render()
-
-    def set_preview_error(self, message: str, *, error_code: str = "") -> None:
-        self._preview = None
-        text = str(message or tr("common.unknown_error"))
-        self._error = text
-        code = str(error_code or "")
-        lowered = text.lower()
-        message_requires_config = (
-            "approval.yaml is not configured" in lowered
-            or "approval.yaml is missing" in lowered
-            or "approval.yaml invalid" in lowered
-        )
-        self._config_required = self.operation == "approval.apply" and (
-            code in self._CONFIG_ERROR_CODES or message_requires_config
-        )
-        self._render()
-
-    def selected_approver_id(self) -> str:
-        data = self.approver_combo.currentData()
-        return str(data) if isinstance(data, str) and data else ""
 
     def set_busy(self, busy: bool) -> None:
         self._busy = bool(busy)
@@ -159,11 +90,6 @@ class RequestDialog(QDialog):
     def set_error(self, message: str, *, error_code: str = "") -> None:
         self._busy = False
         self._error = str(message or tr("common.unknown_error"))
-        if (
-            self.operation == "approval.apply"
-            and str(error_code or "") in self._CONFIG_ERROR_CODES
-        ):
-            self._config_required = True
         self._render()
 
     # ── rendering ─────────────────────────────────────────────────────────
@@ -220,27 +146,13 @@ class RequestDialog(QDialog):
                     )
                 )
             return "\n".join(lines)
-        lines = [
-            tr(
-                "desktop_request.approval_summary",
-                scope=params.get("scope") or "-",
-                change_id=params.get("change_id") or params.get("subject_id") or "-",
-                requester=params.get("requester") or "-",
-            )
-        ]
-        if params.get("reason"):
-            lines.append(tr("desktop_request.reason", reason=str(params.get("reason"))))
-        return "\n".join(lines)
+        return str(request.get("operation") or "")
 
     def _render(self) -> None:
-        is_approval = self.operation == "approval.apply"
         is_agent_normalize = self.operation == "agent.normalize"
         if is_agent_normalize:
             title_key = "desktop_request.title_agent_normalize"
             subtitle_key = "desktop_request.subtitle_agent_normalize"
-        elif is_approval:
-            title_key = "desktop_request.title_approval"
-            subtitle_key = "desktop_request.subtitle_approval"
         else:
             title_key = "desktop_request.title_install"
             subtitle_key = "desktop_request.subtitle_install"
@@ -248,51 +160,12 @@ class RequestDialog(QDialog):
         self.title_label.setText(self.windowTitle())
         self.subtitle_label.setText(tr(subtitle_key))
         self.detail_label.setText(self._detail_text())
-        self.preview_label.setVisible(is_approval)
-        self.approver_caption.setVisible(is_approval)
-        self.approver_combo.setVisible(is_approval)
-        self.approver_caption.setText(tr("desktop_request.approver"))
-        if is_approval:
-            current = self.approver_combo.currentData()
-            self.approver_combo.blockSignals(True)
-            self.approver_combo.clear()
-            candidates = []
-            if isinstance(self._preview, dict) and isinstance(self._preview.get("candidates"), list):
-                candidates = [
-                    item
-                    for item in self._preview.get("candidates") or []
-                    if isinstance(item, dict) and item.get("id")
-                ]
-            for candidate in candidates:
-                label = str(candidate.get("name") or candidate.get("id"))
-                self.approver_combo.addItem(f"{label} ({candidate.get('id')})", str(candidate.get("id")))
-            if isinstance(current, str) and current:
-                idx = self.approver_combo.findData(current)
-                if idx >= 0:
-                    self.approver_combo.setCurrentIndex(idx)
-            self.approver_combo.blockSignals(False)
-            if isinstance(self._preview, dict):
-                digest = str(self._preview.get("digest") or "")
-                mode = str(self._preview.get("approval_mode") or "single")
-                self.preview_label.setText(
-                    tr("desktop_request.digest", digest=digest, mode=mode)
-                )
-            else:
-                self.preview_label.setText(tr("desktop_request.preview_pending"))
-        else:
-            self.preview_label.setText("")
-        self.configure_button.setText(tr("desktop_request.configure_approvers"))
-        self.configure_button.setVisible(is_approval and self._config_required)
-        self.configure_button.setEnabled(not self._busy)
         self.decline_button.setText(tr("desktop_request.decline"))
         self.confirm_button.setText(
             tr("desktop_request.processing") if self._busy else tr("desktop_request.confirm")
         )
         self.decline_button.setEnabled(not self._busy)
-        self.approver_combo.setEnabled(not self._busy)
         ready = bool(self._request) and not self._busy and self._error is None
-        if is_approval:
-            ready = ready and self.approver_combo.count() > 0
         self.confirm_button.setEnabled(ready)
         helper_error = False
         if self._error is not None:
@@ -300,9 +173,6 @@ class RequestDialog(QDialog):
             helper_error = True
         elif self._busy:
             helper_text = tr("desktop_request.processing")
-        elif is_approval and self._preview is not None and self.approver_combo.count() == 0:
-            helper_text = tr("desktop_request.no_approvers")
-            helper_error = True
         else:
             helper_text = tr("desktop_request.helper")
         self.helper_label.setText(helper_text)

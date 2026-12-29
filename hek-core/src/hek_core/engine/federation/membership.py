@@ -18,7 +18,6 @@ from ...kernel.yaml import dump_yaml
 from ..onboarding.service import detect as onboarding_detect
 from ..onboarding.service import legacy_active_files
 from .binding import (
-    binding_path,
     bindings_dir,
     get_binding,
     save_binding,

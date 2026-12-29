@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QVBoxLayout, QWidget
 
 from ...i18n import tr
 from ...theme import M3
@@ -50,8 +50,6 @@ class BoardUnitCard(QFrame):
         layout.addWidget(self.git_label)
         self.gates_label = make_label("", "body_small", parent=self)
         layout.addWidget(self.gates_label)
-        self.approvals_label = make_label("", "body_small", parent=self)
-        layout.addWidget(self.approvals_label)
         self.brief_label = make_label("", "body_small", parent=self)
         layout.addWidget(self.brief_label)
         self.changes_label = make_label("", "body_small", color=M3["on_surface_variant"], parent=self, wrap=True)
@@ -76,7 +74,6 @@ class BoardUnitCard(QFrame):
                     role=str(change.get("role") or "-"),
                     done=int(tasks.get("done") or 0),
                     total=int(tasks.get("total") or 0),
-                    approval=str(change.get("approval_status") or "-"),
                     gates=gates_text,
                 )
             )
@@ -119,8 +116,6 @@ class BoardUnitCard(QFrame):
                 )
             )
 
-        approvals = unit.get("approvals") if isinstance(unit.get("approvals"), list) else []
-        self.approvals_label.setText(tr("board.approvals_count", count=len(approvals)))
 
         brief = unit.get("brief") if isinstance(unit.get("brief"), dict) else None
         if brief is None:

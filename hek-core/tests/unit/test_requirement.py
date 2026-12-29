@@ -159,13 +159,14 @@ class RequirementServiceTests(unittest.TestCase):
             self.assertEqual(requirement["members"][0]["change_id"], "add-search-web")
             self.assertEqual(requirement["members"][0]["status"], "active")
             self.assertEqual(requirement["tasks"], {"total": 3, "completed": 1, "pending": 2})
-            self.assertEqual(requirement["next_phase"], "EXECUTE")
-            self.assertFalse(requirement["approval_ok"])
+            self.assertEqual(requirement["next_phase"], "REVIEW")
+            self.assertNotIn("approval_ok", requirement)
             self.assertTrue(requirement["governance_ok"])
             phases = {row["phase"]: row for row in requirement["phases"]}
             self.assertTrue(phases["DESIGN"]["ok"])
-            self.assertFalse(phases["EXECUTE"]["ok"])
-            self.assertEqual(len(phases["EXECUTE"]["results"]), 2)
+            self.assertTrue(phases["EXECUTE"]["ok"])
+            self.assertFalse(phases["REVIEW"]["ok"])
+            self.assertEqual(len(phases["REVIEW"]["results"]), 2)
 
             # Member project page sees the same requirement with its linked change.
             web_overview = lifecycle_service.requirement_overview(web)
@@ -178,13 +179,8 @@ class RequirementServiceTests(unittest.TestCase):
             self.assertEqual(design["status"], "ok", design.get("diagnostics"))
             self.assertEqual(len(design["results"]), 2)
             execute = lifecycle_service.check_requirement_phase(api, "add-search", "EXECUTE")
-            self.assertEqual(execute["status"], "blocked")
-            self.assertTrue(
-                any(error.startswith("api:") for error in execute["errors"]), execute["errors"]
-            )
-            self.assertTrue(
-                any(error.startswith("web:") for error in execute["errors"]), execute["errors"]
-            )
+            self.assertEqual(execute["status"], "ok", execute.get("errors"))
+            self.assertEqual(len(execute["results"]), 2)
 
             validate_adapter = _ValidateAdapter()
             with patch.object(
@@ -248,7 +244,7 @@ class RequirementServiceTests(unittest.TestCase):
                 return {
                     "status": "blocked",
                     "error_code": "lifecycle.phase-blocked",
-                    "errors": ["approval missing"],
+                    "errors": ["gate evidence missing"],
                     "diagnostics": [],
                 }
 
@@ -289,7 +285,7 @@ class RequirementServiceTests(unittest.TestCase):
             self.assertTrue(requirement["local"])
             self.assertEqual(len(requirement["projects"]), 1)
             self.assertEqual(requirement["projects"][0]["role"], "local")
-            self.assertEqual(requirement["next_phase"], "EXECUTE")
+            self.assertEqual(requirement["next_phase"], "REVIEW")
             self.assertEqual(requirement["tasks"], {"total": 1, "completed": 0, "pending": 1})
 
             with patch.object(
@@ -304,8 +300,7 @@ class RequirementServiceTests(unittest.TestCase):
             self.assertEqual(design["status"], "ok", design.get("diagnostics"))
             self.assertEqual(len(design["results"]), 1)
             execute = lifecycle_service.check_requirement_phase(root, "local-req", "EXECUTE")
-            self.assertEqual(execute["status"], "blocked")
-            self.assertTrue(any("approval" in error for error in execute["errors"]))
+            self.assertEqual(execute["status"], "ok", execute.get("errors"))
 
             gate_calls: list[tuple[str, str]] = []
 
@@ -537,13 +532,16 @@ class RequirementServiceTests(unittest.TestCase):
         for name in (
             "hek_requirement_overview",
             "hek_requirement_propose",
-            "hek_requirement_validate",
             "hek_requirement_check_phase",
+        ):
+            self.assertIn(name, tool_names)
+        for removed in (
+            "hek_requirement_create",
+            "hek_requirement_validate",
             "hek_requirement_run_gates",
             "hek_requirement_archive",
         ):
-            self.assertIn(name, tool_names)
-        self.assertNotIn("hek_requirement_create", tool_names)
+            self.assertNotIn(removed, tool_names)
         with tempfile.TemporaryDirectory() as directory, isolated_env():
             api, web = self._workspace(directory)
             with patch.object(

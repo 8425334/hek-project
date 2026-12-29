@@ -43,7 +43,7 @@ apply:
   requires: [tasks]
   tracks: tasks.md
   instruction: |
-    Before implementation, require Harness approval.json for the current contract.
+    Before implementation, confirm the design contract and OpenSpec artifacts are current.
     Execute pending OpenSpec tasks, record each run in execution-evidence.json,
     run focused verification, then mark that OpenSpec task complete. Pause on
-    contract drift and obtain renewed approval before continuing.
+    contract drift and renew the design confirmation before continuing.

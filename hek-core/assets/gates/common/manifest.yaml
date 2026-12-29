@@ -79,32 +79,6 @@ gates:
     presets:
       - standard
       - regulated
-  - id: common.fitness-protection
-    version: 1
-    title: Protected fitness control-plane change check
-    description: Protected fitness control-plane change check
-    domain: common
-    stacks: []
-    category: fitness-protection
-    status: stable
-    tier_default: fast
-    stages:
-      - review
-      - sync
-    hard_gate_default: true
-    configurable: true
-    parameters: []
-    path_scope: []
-    runtime:
-      type: builtin
-      entry: common.fitness_protection
-      timeout: 300
-    tool_requirements: []
-    depends_on: []
-    conflicts: []
-    presets:
-      - standard
-      - regulated
   - id: common.context-budget
     version: 1
     title: Context input byte budget
@@ -163,8 +137,8 @@ gates:
       - regulated
   - id: common.requirement-governance
     version: 1
-    title: Requirement reflection/approval/evidence integrity
-    description: Requirement reflection/approval/evidence integrity
+    title: Requirement governance and evidence integrity
+    description: Requirement governance and evidence integrity
     domain: common
     stacks: []
     category: requirement

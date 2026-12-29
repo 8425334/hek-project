@@ -11,7 +11,6 @@ from tests.support import create_change, init_project, isolated_env
 
 from hek_core.api.server import handle_message
 from hek_core.contracts import validate
-from hek_core.engine.approval import center as approval_center
 from hek_core.engine.gates.config import resolve_effective
 from hek_core.engine.governance import (
     evaluate_requirement_governance,
@@ -201,7 +200,7 @@ class WorkflowProfileContractTests(unittest.TestCase):
             legacy = resolve_workflow(change)
             self.assertTrue(legacy["valid"])
             self.assertEqual(legacy["profile"], "legacy")
-            self.assertTrue(workflow_view(legacy)["approval_required"])
+            self.assertNotIn("approval_required", workflow_view(legacy))
             invalid = dict(governance := {"schema_version": 2, "change_id": "legacy", "workflow": {"profile": "turbo"}})
             (change / "governance.json").write_text(json.dumps(invalid), encoding="utf-8")
             resolved = resolve_workflow(change)
@@ -235,7 +234,7 @@ class WorkflowProfileLifecycleTests(unittest.TestCase):
             self.assertTrue(design["ok"], design["diagnostics"])
             codes = [d.get("code") for d in design["diagnostics"]]
             self.assertIn("workflow.phase-inactive", codes)
-            # Design/specs/approval/gates are not required for active simple phases.
+            # Design/specs/gates are not required for active simple phases.
             proposal = lifecycle_service.check_requirement_phase(root, "quick-fix", "PROPOSE")
             self.assertTrue(proposal["ok"], proposal["diagnostics"])
             execute = lifecycle_service.check_requirement_phase(root, "quick-fix", "EXECUTE")
@@ -275,8 +274,7 @@ class WorkflowProfileLifecycleTests(unittest.TestCase):
             self.assertTrue(design_ok["ok"], design_ok["diagnostics"])
             execute = lifecycle_service.check_requirement_phase(root, "std-change", "EXECUTE")
             self.assertTrue(execute["ok"], execute["diagnostics"])
-            # Standard has no design approval requirement.
-            self.assertEqual(execute["workflow"]["approval_required"], False)
+            self.assertNotIn("approval_required", execute["workflow"])
             # Task checkbox edits do not invalidate the design reflection.
             (change / "tasks.md").write_text("- [x] 1.1 task\n", encoding="utf-8")
             self.assertEqual(validate_reflection(root, "std-change", "design")["status"], "ok")
@@ -300,7 +298,7 @@ class WorkflowProfileLifecycleTests(unittest.TestCase):
             self.assertFalse(stale_design["ok"])
             self.assertIn("reflection.stale", [d["code"] for d in stale_design["diagnostics"]])
 
-    def test_strict_requires_approval_and_governance_by_profile(self) -> None:
+    def test_strict_profile_and_governance_by_profile(self) -> None:
         with tempfile.TemporaryDirectory() as directory, isolated_env():
             root = _project(directory, "wf-strict")
             change = create_change(root, "strict-change")
@@ -319,31 +317,11 @@ class WorkflowProfileLifecycleTests(unittest.TestCase):
                 encoding="utf-8",
             )
             _write_reflection(root, "strict-change", "design")
-            execute_blocked = lifecycle_service.check_requirement_phase(root, "strict-change", "EXECUTE")
-            self.assertFalse(execute_blocked["ok"])
-            self.assertIn("approval.required", [d["code"] for d in execute_blocked["diagnostics"]])
-            preview = approval_center.preview_approval(
-                root,
-                scope="design",
-                subject_id="strict-change",
-                requester="agent",
-                change_id="strict-change",
-            )
-            approval_center.approve_subject(
-                root,
-                scope="design",
-                subject_id="strict-change",
-                approver_id="alice",
-                requester="agent",
-                channel="desktop-gui",
-                change_id="strict-change",
-                expected_digest=preview["digest"],
-            )
             execute_ok = lifecycle_service.check_requirement_phase(root, "strict-change", "EXECUTE")
             self.assertTrue(execute_ok["ok"], execute_ok["diagnostics"])
 
-            # Governance: standard/simple allow source edits without approval; strict/legacy do not.
-            for profile, expected_blocked in (("simple", False), ("standard", False), ("strict", True)):
+            # Governance covers source edits with a complete active change in every profile.
+            for profile in ("simple", "standard", "strict"):
                 with tempfile.TemporaryDirectory() as sub:
                     project = _project(sub, f"gov-{profile}")
                     change = project / "openspec" / "changes" / f"gov-{profile}"
@@ -373,8 +351,8 @@ class WorkflowProfileLifecycleTests(unittest.TestCase):
                     source = project / "src" / "app.py"
                     source.parent.mkdir(parents=True, exist_ok=True)
                     source.write_text("print('x')\n", encoding="utf-8")
-                    outcome = evaluate_requirement_governance(project, require_approval=True)
-                    self.assertEqual(outcome["status"] == "failed", expected_blocked, (profile, outcome))
+                    outcome = evaluate_requirement_governance(project)
+                    self.assertNotEqual(outcome["status"], "failed", (profile, outcome))
 
             self.assertTrue(is_agent_protected_control_path("openspec/changes/x/governance.json"))
             self.assertTrue(is_agent_protected_control_path("openspec/changes/x/.openspec.yaml"))

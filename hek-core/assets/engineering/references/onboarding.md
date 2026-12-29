@@ -19,7 +19,7 @@ Use this reference when a repository is not integrated, was onboarded with an ol
 3. `hek_onboarding_state_set` (`state: "configuring"`).
    Fill only placeholders backed by verified repository facts; never invent commands or permissions; preserve existing project facts unless evidence corrects them.
 4. `hek_onboarding_state_set` (`state: "verifying"`).
-   Call `hek_project_check` (or `hek_onboarding_check`); fix only reported issues; repeat until `status: ok`. If blocked or unable to finish, set `blocked` or `failed` with a concrete `message`.
+   Call `hek_project_check`; fix only reported issues; repeat until `status: ok`. If blocked or unable to finish, set `blocked` or `failed` with a concrete `message`.
 5. `hek_onboarding_state_set` (`state: "ready"`, `message: "hek check passed"`) — Core re-runs the project check and refuses if it fails.
 6. `hek_onboarding_state_show` to confirm state and allowed next transitions.
 

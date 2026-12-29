@@ -9,11 +9,9 @@ from hek_core.config import assets_root
 from hek_core.contracts import available_schemas, ensure_valid, load_diagnostic_catalog, validate
 from hek_core.contracts.legacy import (
     LegacyReadError,
-    read_approval,
     read_governance,
     read_identity,
     schema_version,
-    upgrade_approval_v1,
     upgrade_governance_v1,
     upgrade_identity_v1,
 )
@@ -34,9 +32,6 @@ class ContractTests(unittest.TestCase):
             "governance.v1",
             "governance.v2",
             "governance.workspace.v2",
-            "approval.v1",
-            "approval.v2",
-            "approval-config.v1",
             "gates-config.v1",
             "gate-manifest.v1",
             "gates-effective.v1",
@@ -87,11 +82,6 @@ class ContractTests(unittest.TestCase):
             "coordinator.missing",
             "coordinator.multiple",
             "coordinator.incomplete",
-            "approval.digest-mismatch",
-            "approval.self-approval",
-            "approval.channel-forbidden",
-            "approval.legacy-env-deprecated",
-            "gates.approval-required",
             "gates.report-stale",
             "gates.legacy-report-rejected",
             "migration.required",
@@ -208,7 +198,7 @@ class LegacyReaderTests(unittest.TestCase):
                 read_identity(path)
             self.assertEqual(caught.exception.code, "schema.unsupported")
 
-    def test_governance_and_approval_legacy(self) -> None:
+    def test_governance_legacy(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             governance = {"schema_version": 1, "change_id": "c1", "workspace": {"workspace_id": "product-x"}}
@@ -221,31 +211,7 @@ class LegacyReaderTests(unittest.TestCase):
             self.assertEqual(upgraded["workspace"]["schema_version"], 2)
             upgraded_direct = upgrade_governance_v1(governance)
             self.assertEqual(upgraded_direct["schema_version"], 2)
-            approval = {
-                "schema_version": 1,
-                "status": "approved",
-                "actor": "alice",
-                "source": "pr",
-                "approval_id": "PR-1",
-                "at": "2026-01-01",
-                "artifacts": {"proposal.md": "sha256:x"},
-            }
-            approval_path = root / "approval.json"
-            approval_path.write_text(json.dumps(approval), encoding="utf-8")
-            with self.assertRaises(LegacyReadError) as caught:
-                read_approval(approval_path)
-            self.assertEqual(caught.exception.code, "migration.required")
-            normalized = read_approval(approval_path, migration=True)
-            self.assertEqual(normalized["approval_id"], "PR-1")
-            self.assertEqual(upgrade_approval_v1(approval)["status"], "approved")
 
-    def test_current_approval_v2_validation(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "approval.json"
-            path.write_text(json.dumps({"schema_version": 2, "status": "approved"}), encoding="utf-8")
-            with self.assertRaises(LegacyReadError) as caught:
-                read_approval(path)
-            self.assertEqual(caught.exception.code, "approval.invalid")
 
 
 if __name__ == "__main__":

@@ -7,7 +7,6 @@ import unittest
 from pathlib import Path
 
 from tests.support import (
-    commit_all,
     create_change,
     git_repo,
     init_project,
@@ -106,60 +105,54 @@ class McpToolTests(unittest.TestCase):
     def test_tool_surface_and_schemas(self) -> None:
         tools = list_tools()
         names = {item["name"] for item in tools}
-        required = {
-            "hek_environment_probe",
+        expected = {
             "hek_skill_read",
-            "hek_project_inspect",
             "hek_project_check",
-            "hek_onboarding_detect",
-            "hek_onboarding_check",
-            "hek_onboarding_plan_preview",
             "hek_onboarding_state_show",
             "hek_onboarding_state_begin",
             "hek_onboarding_state_set",
-            "hek_upgrade_plan",
-            "hek_upgrade_apply",
+            "hek_repair_diagnose",
             "hek_repair_apply",
-            "hek_workspace_guard",
-            "hek_gates_catalog",
-            "hek_gates_status",
             "hek_gates_run",
-            "hek_lifecycle_status",
-            "hek_lifecycle_changes",
-            "hek_lifecycle_change",
-            "hek_lifecycle_evidence",
-            "hek_lifecycle_check_phase",
+            "hek_workspace_guard",
+            "hek_workflow_profile",
             "hek_requirement_overview",
             "hek_requirement_propose",
-            "hek_requirement_validate",
             "hek_requirement_check_phase",
-            "hek_requirement_run_gates",
-            "hek_requirement_archive",
-            "hek_workspace_status",
-            "hek_workspace_board",
-            "hek_workspace_guard",
             "hek_ask_user",
             "hek_agent_reply",
-            "hek_desktop_request_install",
-            "hek_desktop_request_approval",
+            "hek_agent_status",
             "hek_desktop_request_status",
+            "hek_desktop_request_install",
+        }
+        self.assertEqual(names, expected)
+        # Desktop-GUI-only write operations and trimmed legacy/duplicate tools are not exposed.
+        for removed in (
+            "hek_onboarding_apply",
+            "hek_approval_apply",
+            "hek_desktop_request_approval",
+            "hek_requirement_create",
+            "hek_onboarding_plan_preview",
+            "hek_upgrade_plan",
+            "hek_upgrade_apply",
+            "hek_project_inspect",
+            "hek_gates_catalog",
+            "hek_gates_status",
+            "hek_gates_explain",
+            "hek_lifecycle_changes",
+            "hek_workspace_board",
+            "hek_receipts_list",
             "hek_desktop_request_list",
             "hek_desktop_request_cancel",
-            "hek_approval_list",
-            "hek_receipts_list",
-            "hek_operations_list",
-        }
-        self.assertTrue(required.issubset(names), required - names)
-        # Desktop-GUI-only write operations must never be exposed as tools.
-        self.assertNotIn("hek_onboarding_apply", names)
-        self.assertNotIn("hek_approval_apply", names)
-        self.assertNotIn("hek_requirement_create", names)
+        ):
+            self.assertNotIn(removed, names)
         for tool in tools:
             self.assertEqual(tool["inputSchema"]["type"], "object")
             self.assertTrue(tool["description"])
             self.assertIsInstance(tool["inputSchema"]["properties"], dict)
-        with self.assertRaises(UnknownTool):
-            call_tool("hek_onboarding_apply", {})
+        for removed in ("hek_onboarding_apply", "hek_upgrade_plan", "hek_gates_status"):
+            with self.assertRaises(UnknownTool):
+                call_tool(removed, {})
 
     def test_resources_expose_guide_and_skill_tree(self) -> None:
         from hek_core.engine.onboarding.engineering_skill import engineering_skill_files
@@ -235,24 +228,6 @@ class McpToolTests(unittest.TestCase):
             self.assertEqual(rejected_type["status"], "error")
             self.assertEqual(rejected_type["error_code"], "skill.path-invalid")
 
-    def test_plan_preview_is_read_only(self) -> None:
-        with tempfile.TemporaryDirectory() as directory, isolated_env():
-            root = git_repo(Path(directory) / "preview-repo")
-            envelope = call_tool(
-                "hek_onboarding_plan_preview",
-                {"path": str(root), "agent": "claude", "tier": 2},
-            )
-            self.assertEqual(envelope["status"], "preview")
-            self.assertFalse(envelope["data"]["writes"])
-            self.assertTrue(envelope["data"]["plan"]["plan_id"])
-            self.assertFalse((root / ".hek").exists())
-            # Desktop-only apply is not reachable through MCP.
-            blocked = call_tool(
-                "hek_onboarding_plan_preview",
-                {"path": str(root), "mode": "mystery"},
-            )
-            self.assertEqual(blocked["status"], "error")
-
     def test_onboarding_state_machine_tools(self) -> None:
         with tempfile.TemporaryDirectory() as directory, isolated_env():
             root = Path(directory) / "state-repo"
@@ -299,39 +274,6 @@ class McpToolTests(unittest.TestCase):
                 # Ready is gated by Core hek check; only a passing project may finish.
                 self.assertEqual(ready["error_code"], "onboarding.check-failed")
 
-    def test_upgrade_plan_and_confirmed_apply(self) -> None:
-        with tempfile.TemporaryDirectory() as directory, isolated_env():
-            root = Path(directory) / "upgrade-repo"
-            outcome = init_project(
-                root,
-                unit_id="upgrade-repo",
-                workspace_id="ws-upgrade",
-                commit=True,
-            )
-            self.assertEqual(outcome.get("status"), "ok")
-            (root / ".hek" / "VERSION").write_text("2.0.0\n", encoding="utf-8")
-            commit_all(root, "old version")
-            planned = call_tool("hek_upgrade_plan", {"path": str(root), "mode": "upgrade"})
-            self.assertEqual(planned["status"], "preview", planned.get("errors"))
-            plan_id = planned["data"]["plan_id"]
-            self.assertTrue(plan_id)
-            denied = call_tool(
-                "hek_upgrade_apply",
-                {"path": str(root), "plan_id": plan_id, "mode": "upgrade", "confirm": False},
-            )
-            self.assertEqual(denied["status"], "blocked")
-            self.assertEqual(denied["error_code"], "confirmation.required")
-            self.assertEqual((root / ".hek" / "VERSION").read_text(encoding="utf-8").strip(), "2.0.0")
-            applied = call_tool(
-                "hek_upgrade_apply",
-                {"path": str(root), "plan_id": plan_id, "mode": "upgrade", "confirm": True},
-            )
-            self.assertEqual(applied["status"], "ok", applied.get("errors"))
-            self.assertEqual(
-                (root / ".hek" / "VERSION").read_text(encoding="utf-8").strip(),
-                KIT_VERSION,
-            )
-
     def test_lifecycle_and_gates_tools(self) -> None:
         with tempfile.TemporaryDirectory() as directory, isolated_env():
             root = Path(directory) / "life-mcp"
@@ -343,32 +285,36 @@ class McpToolTests(unittest.TestCase):
             )
             self.assertEqual(outcome.get("status"), "ok")
             create_change(root, "feature-mcp")
-            listed = call_tool("hek_lifecycle_changes", {"path": str(root)})
+            listed = call_tool("hek_requirement_overview", {"path": str(root)})
             self.assertEqual(listed["status"], "ok")
             self.assertTrue(
-                any(item["change_id"] == "feature-mcp" for item in listed["data"]["changes"])
+                any(
+                    item["requirement_id"] == "feature-mcp"
+                    for item in listed["data"]["requirements"]
+                )
             )
             phase = call_tool(
-                "hek_lifecycle_check_phase",
-                {"path": str(root), "change_id": "feature-mcp", "phase": "DESIGN"},
+                "hek_requirement_check_phase",
+                {
+                    "path": str(root),
+                    "requirement_id": "feature-mcp",
+                    "phase": "DESIGN",
+                },
             )
             self.assertEqual(phase["status"], "ok")
-            catalog = call_tool("hek_gates_catalog", {"group": "common"})
-            self.assertEqual(catalog["status"], "ok")
-            explain = call_tool("hek_gates_explain", {"gate_id": "common.sdd-quality"})
-            self.assertEqual(explain["status"], "ok")
-            status = call_tool("hek_gates_status", {"path": str(root)})
-            self.assertEqual(status["status"], "ok")
-            receipts = call_tool("hek_receipts_list", {"path": str(root)})
-            self.assertEqual(receipts["status"], "ok")
+            profile = call_tool(
+                "hek_workflow_profile",
+                {"path": str(root), "change_id": "feature-mcp"},
+            )
+            self.assertEqual(profile["status"], "ok")
 
-    def test_gates_tools_accept_optional_workspace_id(self) -> None:
+    def test_gates_run_accepts_optional_workspace_id(self) -> None:
         tools = {item["name"]: item for item in list_tools()}
-        for name in ("hek_gates_status", "hek_gates_run"):
-            schema = tools[name]["inputSchema"]
-            self.assertIn("workspace_id", schema["properties"])
-            self.assertNotIn("workspace_id", schema.get("required", []))
-        # MCP still exposes no gate configuration write tools.
+        schema = tools["hek_gates_run"]["inputSchema"]
+        self.assertIn("workspace_id", schema["properties"])
+        self.assertNotIn("workspace_id", schema.get("required", []))
+        # MCP still exposes no gate configuration read/write tools.
+        self.assertNotIn("hek_gates_status", tools)
         self.assertFalse(any("workspace_plan" in name or "gates_plan" in name for name in tools))
         with tempfile.TemporaryDirectory() as directory, isolated_env():
             from hek_core.engine.gates import service as gates_service
@@ -386,12 +332,6 @@ class McpToolTests(unittest.TestCase):
             self.assertEqual(
                 gates_service.workspace_gates_apply("ws-mcp", planned["plan_id"])["status"], "ok"
             )
-            with_ws = call_tool("hek_gates_status", {"path": str(root), "workspace_id": "ws-mcp"})
-            self.assertEqual(with_ws["status"], "ok")
-            self.assertIn("workspace_config_digest", with_ws["data"])
-            plain = call_tool("hek_gates_status", {"path": str(root)})
-            self.assertEqual(plain["status"], "ok")
-            self.assertNotIn("workspace_config_digest", plain["data"])
             run = call_tool(
                 "hek_gates_run",
                 {"path": str(root), "stage": "review", "tier": "fast", "workspace_id": "ws-mcp"},

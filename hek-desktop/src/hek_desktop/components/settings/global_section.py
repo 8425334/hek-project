@@ -7,7 +7,7 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QVBoxLayout, QWidget
 
 from ...i18n import LANGUAGES, tr
 from ...services.agent_language import AGENT_LANGUAGES
-from ...theme import M3, THEMES, theme_manager
+from ...theme import M3, THEMES
 from ...ui.style import make_label
 from ...ui.widgets import MaterialComboBox
 

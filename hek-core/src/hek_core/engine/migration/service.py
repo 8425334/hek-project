@@ -8,10 +8,8 @@ from pathlib import Path
 from typing import Any
 
 from ... import KIT_VERSION
-from ...adapters.assets.manifest import asset_manifest
 from ...adapters.openspec import OpenSpecAdapter
 from ...adapters.storage.jsonio import read_json, write_json
-from ...config import assets_root
 from ...contracts import validate
 from ...contracts.legacy import (
     LegacyReadError,
@@ -21,27 +19,22 @@ from ...contracts.legacy import (
 )
 from ...kernel.apply import bind_plan
 from ...kernel.backup import backup_root, restore_backup
-from ...kernel.diagnostics import BLOCKED, Diagnostic
+from ...kernel.diagnostics import BLOCKED
 from ...kernel.git import GitError, is_git_repo, run_git
 from ...kernel.operation import Action, Plan
 from ...kernel.plan_store import apply_stored_plan, save_plan
 from ...kernel.versioning import compare_versions, parse_version, read_version, utc_now
 from ...kernel.yaml import YamlError, dump_yaml, parse_yaml
-from ..gates.catalog import detect_stacks
 from ..gates.config import GATES_CONFIG_REL, load_gates_config, resolve_effective, validate_config
 from ..onboarding.service import (
     IDENTITY_REL as ONBOARDING_IDENTITY_REL,
     OFFSET_MARKER,
-    PLACEHOLDER_RE,
     _legacy_active_files,
     _root_entry_file,
     KIT_STORAGE_CORE,
-    _root_entry_template,
     kit_fingerprint,
     kit_identity_manifest,
     legacy_active_files,
-    render_template,
-    sha256_bytes,
     shipped_kit_assets,
 )
 from ..agent_management.service import analyze_agents, render_root_entry
@@ -73,7 +66,7 @@ def detect_legacy(root: Path) -> dict[str, Any]:
             if not change.is_dir() or change.name == "archive":
                 continue
             entry: dict[str, Any] = {"change_id": change.name}
-            for name, key in (("governance.json", "governance_version"), ("approval.json", "approval_version")):
+            for name, key in (("governance.json", "governance_version"),):
                 path = change / name
                 if path.is_file():
                     try:
@@ -208,7 +201,7 @@ def build_migration_plan(root: Path, *, primary: bool = True, agent: str | None 
             if membership.get("primary"):
                 # The primary unit id comes from the authoritative primary identity.
                 primary_unit_id = primary_unit_id
-    # Active change governance / legacy approvals.
+    # Active change governance.
     changes_dir = root / "openspec" / "changes"
     if changes_dir.is_dir():
         for change in sorted(changes_dir.iterdir()):
@@ -235,30 +228,6 @@ def build_migration_plan(root: Path, *, primary: bool = True, agent: str | None 
                                 "message": exc.message,
                             }
                         )
-            approval_path = change / "approval.json"
-            if approval_path.is_file():
-                try:
-                    payload = json.loads(approval_path.read_text(encoding="utf-8"))
-                except (OSError, ValueError):
-                    payload = None
-                if isinstance(payload, dict) and payload.get("schema_version") == 1:
-                    archive_rel = f"{MIGRATION_REL_DIR}/archive/approvals/{change.name}/approval.json"
-                    put_action(
-                        Action(
-                            kind="move",
-                            target=archive_rel,
-                            from_target=approval_path.relative_to(root).as_posix(),
-                            reason="archive active legacy approval v1; re-approve in GUI",
-                        )
-                    )
-                    manual_items.append(
-                        {
-                            "id": f"approval:{change.name}",
-                            "kind": "approval",
-                            "target": approval_path.relative_to(root).as_posix(),
-                            "message": f"active change {change.name} used approval v1; re-approve in the Desktop approval center after migration",
-                        }
-                    )
     # Legacy fitness migration.
     fitness = legacy["fitness"]
     fitness_legacy = bool(
@@ -285,7 +254,7 @@ def build_migration_plan(root: Path, *, primary: bool = True, agent: str | None 
         readme = (
             "# Fitness control plane\n\nLegacy `.hek/fitness` rules, scripts and the old executor were migrated one-time to "
             "`gates.yaml` (gate engine). The archived originals are under `.hek/state/migrations/archive/fitness/`.\n\n"
-            "Call HEK MCP tool `hek_gates_run` (stage: review, tier: normal) and approve gate changes in the Desktop approval center.\n"
+            "Call HEK MCP tool `hek_gates_run` (stage: review, tier: normal) to verify gate configuration.\n"
         )
         put_action(Action(kind="sync" if (root / ".hek/fitness/README.md").is_file() else "create", target=".hek/fitness/README.md", reason="fitness migration note", content=readme))
         manual_items.extend(fitness.get("manual_review", []))
@@ -454,7 +423,7 @@ def build_migration_plan(root: Path, *, primary: bool = True, agent: str | None 
             content=json.dumps(record, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
         )
     )
-    gitignore_entries = [".hek/state/workspace/", ".hek/state/approvals/", ".hek/state/plans/", ".hek/state/gates/", ".hek/state/receipts/"]
+    gitignore_entries = [".hek/state/workspace/", ".hek/state/plans/", ".hek/state/gates/", ".hek/state/receipts/"]
     if not (root / ".hek" / ".gitignore").is_file():
         warnings.append(
             {
@@ -559,7 +528,7 @@ def post_check(root: Path | str) -> dict[str, Any]:
     rules_gone = not any((root / ".hek/fitness/rules").glob("*.md")) if (root / ".hek/fitness/rules").is_dir() else True
     add("legacy-fitness-archived", fitness_executor_gone and rules_gone and (not legacy_fitness.get("fitness_present") or True), "legacy fitness executor/rules archived")
     add("kit-identity", (root / KIT_IDENTITY_REL).is_file(), "kit-identity.json present")
-    resolved = resolve_effective(root, require_approval=False)
+    resolved = resolve_effective(root)
     add("gates-config", not resolved["blocked"], "gates config resolves" if not resolved["blocked"] else "; ".join(item.message for item in resolved["diagnostics"] if item.level == BLOCKED))
     record_path = root / MIGRATION_REL_DIR / f"{KIT_VERSION}.json"
     add("migration-record", record_path.is_file(), "migration record present")

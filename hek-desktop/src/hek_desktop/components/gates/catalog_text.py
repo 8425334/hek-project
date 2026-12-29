@@ -32,13 +32,6 @@ _COMMON: dict[str, dict[str, str]] = {
         "en_desc": "Validates agent-policy.yaml structure, path scope and repository boundaries.",
         "en_purpose": "Prevents agents from escaping repository scope or relying on invalid policy.",
     },
-    "common.fitness-protection": {
-        "zh_title": "受保护 Fitness 控制面变更检查",
-        "zh_desc": "检查受保护控制面（如 .hek/fitness）的变更是否带有有效 GUI 审批。",
-        "zh_purpose": "保护门禁与审批控制面不被未经审批的修改绕过。",
-        "en_desc": "Checks that changes to protected control-plane paths carry a valid GUI approval.",
-        "en_purpose": "Protects gate and approval controls from unapproved modification.",
-    },
     "common.context-budget": {
         "zh_title": "上下文输入字节预算",
         "zh_desc": "检查上下文文件总字节数是否超过配置预算。",
@@ -54,11 +47,11 @@ _COMMON: dict[str, dict[str, str]] = {
         "en_purpose": "Prevents contract drift and incompatibility across repositories.",
     },
     "common.requirement-governance": {
-        "zh_title": "需求治理/审批/证据完整性",
-        "zh_desc": "检查活跃变更的需求反思、审批与执行证据是否完整一致。",
-        "zh_purpose": "确保需求生命周期每个阶段都有可审计证据与有效审批。",
-        "en_desc": "Checks requirement reflection, approvals and execution evidence for active changes.",
-        "en_purpose": "Ensures every lifecycle stage has auditable evidence and valid approval.",
+        "zh_title": "需求治理与证据完整性",
+        "zh_desc": "检查活跃变更的需求反思与执行证据是否完整一致。",
+        "zh_purpose": "确保需求生命周期每个阶段都有可审计证据。",
+        "en_desc": "Checks requirement reflection and execution evidence for active changes.",
+        "en_purpose": "Ensures every lifecycle stage has auditable evidence.",
     },
     "common.secrets-scan": {
         "zh_title": "密钥与凭据扫描",

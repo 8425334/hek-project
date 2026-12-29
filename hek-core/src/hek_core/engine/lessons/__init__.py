@@ -1,1 +1,1 @@
-"""Project lesson memory engine (candidate/approval/retrieval/preflight)."""
+"""Project lesson memory engine (candidate/retrieval/preflight)."""

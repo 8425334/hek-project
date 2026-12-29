@@ -6,15 +6,12 @@ import json
 from pathlib import Path
 from typing import Any
 
-from ... import KIT_VERSION
 from ...adapters.storage.jsonio import read_json, write_json
 from ...contracts import ensure_valid
 from ...contracts.legacy import LegacyReadError
-from ...kernel.diagnostics import BLOCKED
-from ...kernel.paths import PathSafetyError, normalize_posix
+from ...kernel.paths import PathSafetyError
 from ...kernel.versioning import read_version, utc_now
 from .binding import (
-    binding_path,
     get_binding,
     save_binding,
     validate_binding,
@@ -206,7 +203,7 @@ def generate_brief(root: Path | str, workspace_id: str, *, binding: dict[str, An
         "session": {
             "mode": "workspace",
             "writable_units": local_ids,
-            "rules": "可读写绑定成员仓；仓外/未绑定仓/嵌套仓阻断；每仓的 .hek 门禁、审批、fitness 保护与证据仍独立生效",
+            "rules": "可读写绑定成员仓；仓外/未绑定仓/嵌套仓阻断；每仓的 .hek 门禁、fitness 保护与证据仍独立生效",
         },
         "extensions": {},
     }

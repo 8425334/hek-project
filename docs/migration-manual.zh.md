@@ -12,13 +12,13 @@
 | 项目版本不高于当前 Core | 预检 `kit-version` 比较 | 项目版本比 Core 新时 `kit.version-mismatch` 阻断（禁止降级），先升级 Desktop |
 | 备份目录可写 | `<HEK_BACKUP_ROOT 或 ~/.hek-desktop/backups>` 写探针 | 修正权限或设置 `HEK_BACKUP_ROOT`，否则预检 `migration.preflight-failed` |
 | Node ≥ 20.19 与 OpenSpec 1.12 | 预检会给出 `node.missing` / `openspec.missing` **warning** | 建议安装（供迁移后的生命周期命令使用）；缺失不会阻断迁移本身 |
-| 理解迁移影响并备份 | 第 3 步的 preflight 会检测 legacy 文件、Fitness 资产、active change 的 v1 governance/approval、pre-0.6 布局 | 迁移 apply 前 Core 会自动创建仓外全量备份；也可先 `git` 提交当前工作区 |
+| 理解迁移影响并备份 | 第 3 步的 preflight 会检测 legacy 文件、Fitness 资产、active change 的 v1 governance、pre-0.6 布局 | 迁移 apply 前 Core 会自动创建仓外全量备份；也可先 `git` 提交当前工作区 |
 
 ### 何时需要迁移
 
 满足任一条件时判定为 `needs_migration`（`hek-core/src/hek_core/engine/migration/service.py::detect_legacy`）：
 
-- 存在活跃旧格式文件：`.hek/project/identity.yaml`（`schema_version: 1`）、`.hek/project/*` 旧结构、活跃 change 的 v1 `governance.json` / `approval.json`；
+- 存在活跃旧格式文件：`.hek/project/identity.yaml`（`schema_version: 1`）、`.hek/project/*` 旧结构、活跃 change 的 v1 `governance.json`；
 - `.hek/fitness/` 下存在规则、脚本、`verification-ledger.md` 或旧执行器 `scripts/fitness.py`；
 - pre-0.6 布局：`docs/methodology/` 或 `docs/fitness/`；
 - 已安装版本低于当前 Core 且主版本更低（例如 `1.0.0 → 2.x`）。
@@ -48,7 +48,7 @@
    ```bash
    hek --version                 # 2.x
    hek check --path <repo>       # 应无 migration.required；identity v2、kit-files 等通过
-   hek doctor --path <repo>      # 仅剩人工项（如 approval.yaml 未配置、版本漂移等）
+   hek doctor --path <repo>      # 仅剩人工项（如版本漂移等）
    hek gates catalog --json      # 确认 gates 目录可用
    ```
    Desktop 工程详情页的 HEK 状态应显示当前版本，迁移按钮不再出现。
@@ -61,7 +61,6 @@
 
 | 人工项 ID 示例 | 触发条件 | 含义 / 迁移后动作 |
 |---|---|---|
-| `approval:<change_id>` | 活跃 OpenSpec change 使用 `approval.json` v1 | 旧审批记录会归档到 `.hek/state/migrations/archive/approvals/<change_id>/approval.json`，不会自动转换为 v2 审批；迁移后需在 Desktop 审批中心重新审批（design/coordinator scope） |
 | `fitness-rule:<rule>` / `fitness-script:<name>` | `.hek/fitness/rules/*.md` 或脚本无法自动完全映射到内置门禁 | 已知规则映射为 `gates.yaml` 内置门禁或 `custom.<name>`；未映射项需人工复核 |
 | `relayout` | 存在 `docs/methodology/` 或 `docs/fitness/`（pre-0.6 布局） | 原目录归档到 `.hek/state/migrations/archive/relayout/`，旧文档路径需按新文档结构引用 |
 | `identity-*` | identity 不可读或 schema 版本不支持 | 需先手工修复 `.hek/project/identity.yaml`（v1 可自动升级 v2，v2 多 workspace 保持不动） |
@@ -74,13 +73,12 @@
 | 版本 | `.hek/VERSION` = `1.x` | 写入当前 `KIT_VERSION`（2.x） | 迁移记录 `.hek/state/migrations/<version>.json`（status/applied_at/plan_id/backup_id/receipt_path/post_checks） |
 | identity | `schema_version: 1`（`workspace_id` 单值） | `schema_version: 2`，`workspaces: [{workspace_id, primary: true}]`；多仓按 `primary` 参数分别生成 `primary: true/false` | 已是 v2 的多 workspace identity 不会被改写；不可读/不支持版本进入人工项 |
 | 活跃 change governance | `governance.json` `schema_version: 1` | 升级为 v2 workspace/legacy 结构 | 保留 change 目录与证据 |
-| 活跃 change approval | `approval.json` v1（`schema_version: 1`） | **不自动转换**；归档原文件 | 归档至 `.hek/state/migrations/archive/approvals/<change_id>/approval.json`，迁移后需在 Desktop 重新审批 |
 | Fitness 资产 | `.hek/fitness/rules/*.md`、`scripts/*`、`scripts/fitness.py`、`verification-ledger.md` | 映射到 `.hek/project/gates.yaml`：已知 checker/rule 按 `hek-core/assets/migrations/gates-v2.json` 映射到内置 gate id，其余生成 `custom.<name>`；写入 `.hek/fitness/README.md` 说明 | 旧执行器/规则归档到 `.hek/state/migrations/archive/fitness/`；可自动映射的参数（阈值等）写入配置，无法映射项进入人工确认 |
 | pre-0.6 布局 | `docs/methodology/`、`docs/fitness/` | 移除并归档 | `.hek/state/migrations/archive/relayout/{methodology,fitness}/` |
 | 旧 HEK v1 引用 | `CLAUDE.md`/`AGENTS.md`/`GEMINI.md`/context/policy 中的 `.hek/kit/**` 等旧路径 | 重写为 Core 资产/全局路径引用 | `migrate_references`（同步资产、工具与规则一致性） |
 | Kit 资产 | 项目内 `.hek/kit/**`（旧 `kit_storage: project`） | 资产只驻留 Core 安装路径（`kit_storage: core`）；项目仅保留 `.hek/VERSION`、`.hek/state/kit-identity.json`、`.hek/state/onboarding.json` | 不复制 `.hek/kit/**` 进项目；`kit-identity` 指纹与 manifest 刷新 |
 | Agent 集成 | 旧 Skills/命令/规则 | 注册 OpenSpec 原生 Skills（7 个 `openspec-*` + Claude `/opsx` 命令）、`openspec/schemas/harness-engineering/`、Claude Code PreToolUse/Stop hooks（`.claude/settings.json` 合并保留用户设置）、Agent MCP 配置（`.mcp.json` 等）；`engineering` Skill 由 HEK Core 通过 MCP（`hek://skill/engineering` / `hek_skill_read`）托管，不再写入项目或全局目录，遗留副本由升级/修复移除 | 见 `platform_skills.py`、`agent_hooks.py`、`agent_mcp.py`、`mcp/{resources,tools}.py` |
-| 其它 | — | 建议 `.hek/.gitignore`（`migration.gitignore-suggested` warning）、刷新 onboarding/kit 状态 | 项目事实文件（`agent-policy.yaml`、`profile.yaml`、`approval.yaml`、`gates.yaml` 中用户自定义项、`ai.json`）不被静默覆盖 |
+| 其它 | — | 建议 `.hek/.gitignore`（`migration.gitignore-suggested` warning）、刷新 onboarding/kit 状态 | 项目事实文件（`agent-policy.yaml`、`profile.yaml`、`gates.yaml` 中用户自定义项、`ai.json`）不被静默覆盖 |
 
 ## 5. 备份、恢复与回滚
 
@@ -125,13 +123,13 @@ Desktop 验证：工程详情页 HEK 状态显示迁移后的 2.x 版本，“�
 
 ## 8. 1.x 夹具演练记录（2026-12-27）
 
-使用 `hek-core/tests/support.py::write_legacy_project` 构造 1.x 夹具（`version: 1.0.0`、identity v1、活跃 change `legacy-change` 含 v1 governance/approval、`.hek/fitness` 自定义规则 `my-custom.md` + 脚本 `extra.py`、pre-0.6 `docs/methodology/`），通过 Desktop `MigrationService`（同一 Core 引擎，与 Desktop 对话框同一调用序列）执行：
+使用 `hek-core/tests/support.py::write_legacy_project` 构造 1.x 夹具（`version: 1.0.0`、identity v1、活跃 change `legacy-change` 含 v1 governance、`.hek/fitness` 自定义规则 `my-custom.md` + 脚本 `extra.py`、pre-0.6 `docs/methodology/`），通过 Desktop `MigrationService`（同一 Core 引擎，与 Desktop 对话框同一调用序列）执行：
 
 1. `needs_migration(root)` → `True`。
 2. `preflight(root)` → `ok: True`，诊断：`warning legacy.relayout`。
-3. `plan(root)`（无 confirmations）→ `status: confirmation-required`，人工项：`['approval:legacy-change', 'fitness-rule:my-custom', 'fitness-script:extra', 'relayout']`。
+3. `plan(root)`（无 confirmations）→ `status: confirmation-required`，人工项：`['fitness-rule:my-custom', 'fitness-script:extra', 'relayout']`。
 4. `plan(root, confirmations=全部人工项)` → `status: preview`，生成 `plan_id`，`1.0.0 → 2.x`，共 21 个动作。
-5. `apply(root, plan_id)` → `status: ok`，生成 `backup_id`；后置检查全部通过：`version / no-active-legacy / identity-v2 / legacy-fitness-archived / kit-identity / gates-config / migration-record`；`.hek/VERSION` 为当前 `KIT_VERSION`，identity 为 v2，`gates.yaml` 含 `custom.my-custom`，旧 fitness/approval/methodology 均已归档到 `.hek/state/migrations/archive/...`，迁移记录存在，`needs_migration` 变为 `False`。
+5. `apply(root, plan_id)` → `status: ok`，生成 `backup_id`；后置检查全部通过：`version / no-active-legacy / identity-v2 / legacy-fitness-archived / kit-identity / gates-config / migration-record`；`.hek/VERSION` 为当前 `KIT_VERSION`，identity 为 v2，`gates.yaml` 含 `custom.my-custom`，旧 fitness/methodology 均已归档到 `.hek/state/migrations/archive/...`，迁移记录存在，`needs_migration` 变为 `False`。
 6. `rollback(root, backup_id)` → `status: ok`；`.hek/VERSION` 回到 `1.0.0`，legacy fitness 与 `docs/methodology` 恢复，`needs_migration` 重新为 `True`。
 7. 回滚后 `check_project(root)` → `ok: False`，诊断包含 `migration.required`（旧格式被正常拒绝，需重新迁移）。
 

@@ -12,11 +12,9 @@ from tests.support import (
     create_change,
     init_project,
     isolated_env,
-    standard_approval_config,
 )
 
 from hek_core.contracts import validate
-from hek_core.engine.approval import center as approval_center
 from hek_core.engine.gates import service as gs
 from hek_core.engine.gates.builtins import run_builtin
 from hek_core.engine.gates.catalog import CatalogError, catalog, catalog_digest, detect_stacks, find_gate, manifests
@@ -43,12 +41,12 @@ def _python_project(directory: Path) -> Path:
 class GateCatalogTests(unittest.TestCase):
     def test_packages_and_full_gate_list(self) -> None:
         items = manifests()
-        self.assertEqual(len(items), 76)
-        self.assertEqual(len({item["id"] for item in items}), 76)
+        self.assertEqual(len(items), 75)
+        self.assertEqual(len({item["id"] for item in items}), 75)
         by_group = {}
         for item in items:
             by_group.setdefault(item["domain"], []).append(item)
-        self.assertEqual(len(by_group["common"]), 8)
+        self.assertEqual(len(by_group["common"]), 7)
         self.assertEqual(len(by_group["backend"]), 34)
         self.assertEqual(len(by_group["frontend"]), 34)
         java = [item for item in items if item["domain"] == "backend" and "java" in item["stacks"]]
@@ -68,7 +66,7 @@ class GateCatalogTests(unittest.TestCase):
         self.assertEqual(payload["total_gates"], 20)
         self.assertTrue(all("java" in gate["id"] for gate in payload["groups"][0]["gates"]))
         common = catalog(group="common")
-        self.assertEqual(common["total_gates"], 8)
+        self.assertEqual(common["total_gates"], 7)
         vue = catalog(group="frontend", stack="vue")
         self.assertTrue(all(gate["id"].startswith("frontend.vue.") for gate in vue["groups"][0]["gates"]))
         with self.assertRaises(CatalogError):
@@ -157,7 +155,7 @@ class GateConfigTests(unittest.TestCase):
             self.assertTrue(dependency["blocked"])
             self.assertTrue(any("depends on disabled" in item.message for item in dependency["diagnostics"]))
 
-    def test_high_risk_gate_config_requires_gui_approval(self) -> None:
+    def test_high_risk_gate_config_previews_and_applies(self) -> None:
         with tempfile.TemporaryDirectory() as directory, isolated_env():
             root = _python_project(Path(directory))
             config = {
@@ -167,26 +165,18 @@ class GateConfigTests(unittest.TestCase):
                 "gates": {"common.sdd-quality": {"enabled": False, "reason": "temporary"}},
             }
             resolved = resolve_effective(root, config=config)
-            self.assertTrue(resolved["blocked"])
-            self.assertIn("gates.approval-required", [item.code for item in resolved["diagnostics"]])
+            self.assertFalse(resolved["blocked"])
             self.assertTrue(resolved["high_risk"])
             planned = gs.gates_plan(root, config)
-            self.assertEqual(planned["status"], "blocked")
-            self.assertIn("gates.approval-required", [item["code"] for item in planned["diagnostics"]])
-            digest = planned["config_digest"]
-            with self.assertRaises(Exception):
-                approval_center.approve_subject(root, scope="gate_config", subject_id="gates.yaml", approver_id="alice", requester="agent", channel="cli", digest=digest)
-            approval_center.approve_subject(root, scope="gate_config", subject_id="gates.yaml", approver_id="alice", requester="agent", channel="desktop-gui", digest=digest)
-            preview = gs.gates_plan(root, config)
-            self.assertEqual(preview["status"], "preview")
-            applied = gs.gates_apply(root, preview["plan_id"])
+            self.assertEqual(planned["status"], "preview", planned.get("errors"))
+            applied = gs.gates_apply(root, planned["plan_id"])
             self.assertEqual(applied["status"], "ok")
             self.assertEqual((root / ".hek/project/gates.yaml").exists(), True)
             self.assertIn("common.sdd-quality", (root / ".hek/project/gates.yaml").read_text(encoding="utf-8"))
             effective_after = resolve_effective(root)
             self.assertFalse(effective_after["blocked"])
 
-    def test_relaxing_threshold_requires_approval(self) -> None:
+    def test_relaxing_threshold_reports_high_risk(self) -> None:
         with tempfile.TemporaryDirectory() as directory, isolated_env():
             root = _python_project(Path(directory))
             config = {
@@ -196,12 +186,10 @@ class GateConfigTests(unittest.TestCase):
                 "gates": {"backend.python.test-coverage": {"enabled": True, "params": {"minimum_percent": 50}}},
             }
             resolved = resolve_effective(root, config=config)
-            self.assertTrue(resolved["blocked"])
+            self.assertFalse(resolved["blocked"])
             self.assertIn("relaxes parameter minimum_percent", json.dumps(resolved["high_risk"]))
-            digest = config_digest(config)
-            approval_center.approve_subject(root, scope="gate_config", subject_id="gates.yaml", approver_id="alice", requester="agent", channel="desktop-gui", digest=digest)
-            after = resolve_effective(root, config=config)
-            self.assertFalse(after["blocked"])
+            planned = gs.gates_plan(root, config)
+            self.assertEqual(planned["status"], "preview", planned.get("errors"))
 
     def test_effective_digest_stable_and_sensitive(self) -> None:
         with tempfile.TemporaryDirectory() as directory, isolated_env():
@@ -366,50 +354,17 @@ class RequirementGovernanceGateTests(unittest.TestCase):
             self.assertIn("gates.governance-change-required", codes)
             self.assertIn("src/py_service/core.py", gate["message"])
 
-    def test_source_change_requires_design_approval_when_configured(self) -> None:
+    def test_source_change_covered_by_ready_change(self) -> None:
         with tempfile.TemporaryDirectory() as directory, isolated_env():
             root = _python_project(Path(directory))
             core = root / "src" / "py_service" / "core.py"
             core.write_text(core.read_text(encoding="utf-8") + "\n# governed edit\n", encoding="utf-8")
             create_change(root, "add-export")
-            pending = run_gates(root, stage="review", tier="normal")
-            self.assertEqual(pending["status"], "blocked")
-            pending_gate = self._gate(pending)
-            codes = [item["code"] for item in pending_gate["diagnostics"]]
-            self.assertNotIn("gates.governance-change-required", codes)
-            self.assertIn("approval.required", codes)
-
-            preview = approval_center.preview_approval(
-                root, scope="design", subject_id="add-export", requester="agent", change_id="add-export"
-            )
-            approval_center.approve_subject(
-                root,
-                scope="design",
-                subject_id="add-export",
-                approver_id="alice",
-                requester="agent",
-                channel="desktop-gui",
-                change_id="add-export",
-                expected_digest=preview["digest"],
-            )
             outcome = run_gates(root, stage="review", tier="normal")
             gate = self._gate(outcome)
             self.assertEqual(gate["status"], "passed", gate["diagnostics"])
+            self.assertNotIn("gates.governance-change-required", [item["code"] for item in gate["diagnostics"]])
             self.assertNotEqual(outcome["status"], "blocked")
-
-    def test_source_change_blocks_when_approval_config_missing(self) -> None:
-        with tempfile.TemporaryDirectory() as directory, isolated_env():
-            root = _python_project(Path(directory))
-            core = root / "src" / "py_service" / "core.py"
-            core.write_text(core.read_text(encoding="utf-8") + "\n# governed edit\n", encoding="utf-8")
-            create_change(root, "add-export")
-            (root / ".hek" / "project" / "approval.yaml").unlink()
-            outcome = run_gates(root, stage="review", tier="normal")
-            self.assertEqual(outcome["status"], "blocked")
-            gate = self._gate(outcome)
-            codes = [item["code"] for item in gate["diagnostics"]]
-            self.assertIn("approval.config-missing", codes)
-            self.assertNotIn("gates.governance-change-required", codes)
 
     def test_incomplete_active_change_does_not_cover_source_change(self) -> None:
         with tempfile.TemporaryDirectory() as directory, isolated_env():
@@ -515,31 +470,20 @@ class GateEvidenceTests(unittest.TestCase):
             self.assertFalse(result["ok"])
             self.assertIn("gates.legacy-report-rejected", [item["code"] for item in result["diagnostics"]])
 
-    def test_check_phase_requires_approval_and_evidence(self) -> None:
+    def test_check_phase_requires_evidence(self) -> None:
         with tempfile.TemporaryDirectory() as directory, isolated_env():
             root = self._project_with_change(Path(directory))
             create_change(root, "add-export")
             design_phase = check_phase(root, "add-export", "DESIGN")
             self.assertTrue(design_phase["ok"], design_phase["diagnostics"])
-            execute_before = check_phase(root, "add-export", "EXECUTE")
-            self.assertFalse(execute_before["ok"])
-            self.assertIn("approval.required", [item["code"] for item in execute_before["diagnostics"]])
-            preview = approval_center.preview_approval(root, scope="design", subject_id="add-export", requester="agent", change_id="add-export")
-            approval_center.approve_subject(root, scope="design", subject_id="add-export", approver_id="alice", requester="agent", channel="desktop-gui", change_id="add-export", expected_digest=preview["digest"])
-            execute_after = check_phase(root, "add-export", "EXECUTE")
-            self.assertTrue(execute_after["ok"], execute_after["diagnostics"])
+            execute = check_phase(root, "add-export", "EXECUTE")
+            self.assertTrue(execute["ok"], execute["diagnostics"])
             review_missing = check_phase(root, "add-export", "REVIEW")
             self.assertFalse(review_missing["ok"])
             run_gates(root, stage="review", tier="fast", change_id="add-export")
             review_ok = check_phase(root, "add-export", "REVIEW")
             self.assertTrue(review_ok["ok"], review_ok["diagnostics"])
 
-
-if __name__ == "__main__":
-    unittest.main()
-
-
-class GlobalGatesManagementTests(unittest.TestCase):
     def _soft_gate_id(self) -> str:
         for gate in manifests():
             if gate["domain"] == "backend" and "python" in gate.get("stacks", []) and not gate.get("hard_gate_default"):
@@ -572,7 +516,7 @@ class GlobalGatesManagementTests(unittest.TestCase):
             # Project override wins over global for the same gate.
             project_cfg = load_gates_config(root)
             project_cfg["gates"] = {soft_id: {"enabled": True, "tier": "normal", "hard_gate": False}}
-            override = resolve_effective(root, config=project_cfg, require_approval=False)
+            override = resolve_effective(root, config=project_cfg)
             gate = next(g for g in override["effective"]["gates"] if g["id"] == soft_id)
             self.assertEqual(gate["source"], "project")
             self.assertEqual(gate["tier"], "normal")
@@ -584,7 +528,7 @@ class GlobalGatesManagementTests(unittest.TestCase):
             # The gate catalog remains available and unchanged for the project.
             self.assertTrue(any(g["id"] == gate_def["id"] for g in manifests()))
 
-    def test_global_high_risk_requires_desktop_gui_approval(self) -> None:
+    def test_global_high_risk_config_previews_and_applies(self) -> None:
         with tempfile.TemporaryDirectory() as directory, isolated_env():
             root = _python_project(Path(directory))
             config = {
@@ -593,21 +537,10 @@ class GlobalGatesManagementTests(unittest.TestCase):
                 "auto_detect": True,
                 "gates": {"common.sdd-quality": {"enabled": False}},
             }
-            blocked = gs.global_gates_plan(config)
-            self.assertEqual(blocked["status"], "blocked")
-            digest = blocked["config_digest"]
-            self.assertTrue(blocked["high_risk"])
-            self.assertTrue(any("gates.approval-required" in str(e) for e in blocked["errors"]))
-            resolved_blocked = resolve_effective(root, global_config=config)
-            self.assertTrue(resolved_blocked["blocked"])
-            self.assertIn("gates.approval-required", [d.code for d in resolved_blocked["diagnostics"]])
-            cli_attempt = gs.approve_global_gate_config(digest, "alice", channel="cli")
-            self.assertEqual(cli_attempt["status"], "blocked")
-            approved = gs.approve_global_gate_config(digest, "alice", channel="desktop-gui")
-            self.assertEqual(approved["status"], "ok")
-            preview = gs.global_gates_plan(config)
-            self.assertEqual(preview["status"], "preview", preview.get("errors"))
-            applied = gs.global_gates_apply(preview["plan_id"])
+            planned = gs.global_gates_plan(config)
+            self.assertEqual(planned["status"], "preview", planned.get("errors"))
+            self.assertTrue(planned["high_risk"])
+            applied = gs.global_gates_apply(planned["plan_id"])
             self.assertEqual(applied["status"], "ok", applied.get("errors"))
             self.assertFalse(resolve_effective(root)["blocked"])
 
@@ -711,7 +644,7 @@ class WorkspaceGatesLayerTests(unittest.TestCase):
             project_cfg = load_gates_config(root)
             project_cfg["gates"] = {soft_id: {"enabled": True, "tier": "normal", "hard_gate": False}}
             project_resolved = resolve_effective(
-                root, config=project_cfg, workspace_id="ws-py", require_approval=False
+                root, config=project_cfg, workspace_id="ws-py"
             )
             gate = next(g for g in project_resolved["effective"]["gates"] if g["id"] == soft_id)
             self.assertEqual(gate["source"], "project")
@@ -732,7 +665,7 @@ class WorkspaceGatesLayerTests(unittest.TestCase):
             if run.get("report"):
                 self.assertIsNotNone(run["report"].get("effective_config_digest"))
 
-    def test_workspace_high_risk_requires_desktop_gui_approval(self) -> None:
+    def test_workspace_high_risk_config_previews_and_applies(self) -> None:
         with tempfile.TemporaryDirectory() as directory, isolated_env():
             root = _python_project(Path(directory))
             config = {
@@ -741,41 +674,14 @@ class WorkspaceGatesLayerTests(unittest.TestCase):
                 "auto_detect": True,
                 "gates": {"common.sdd-quality": {"enabled": False}},
             }
-            blocked = gs.workspace_gates_plan("ws-py", config)
-            self.assertEqual(blocked["status"], "blocked")
-            digest = blocked["config_digest"]
-            self.assertTrue(digest and digest.startswith("sha256:"))
-            self.assertTrue(blocked["high_risk"])
-            self.assertEqual(blocked["high_risk"][0]["layer"], "workspace")
-            self.assertTrue(any("gates.approval-required" in str(e) for e in blocked["errors"]))
-            resolved_blocked = resolve_effective(root, workspace_id="ws-py", workspace_config=config)
-            self.assertTrue(resolved_blocked["blocked"])
-            self.assertIn("gates.approval-required", [d.code for d in resolved_blocked["diagnostics"]])
-            self.assertIn("workspace_config_digest", resolved_blocked)
-            # Non-GUI channels are rejected by the approval entry.
-            cli_attempt = gs.approve_workspace_gate_config("ws-py", digest, "alice", channel="cli")
-            self.assertEqual(cli_attempt["status"], "blocked")
-            self.assertEqual(cli_attempt["error_code"], "gates.approval-channel")
-            self.assertEqual(gs.approve_workspace_gate_config("bad id", digest, "alice")["status"], "blocked")
-            approved = gs.approve_workspace_gate_config("ws-py", digest, "alice", channel="desktop-gui")
-            self.assertEqual(approved["status"], "ok")
-            self.assertEqual(approved["approval"]["subject_id"], "workspace-gates.yaml")
-            # Approval is scoped to the workspace: another workspace is still blocked.
-            other_blocked = gs.workspace_gates_plan("ws-other", config)
-            self.assertEqual(other_blocked["status"], "blocked")
-            preview = gs.workspace_gates_plan("ws-py", config)
-            self.assertEqual(preview["status"], "preview", preview.get("errors"))
-            applied = gs.workspace_gates_apply("ws-py", preview["plan_id"])
+            planned = gs.workspace_gates_plan("ws-py", config)
+            self.assertEqual(planned["status"], "preview", planned.get("errors"))
+            self.assertTrue(planned["high_risk"])
+            self.assertEqual(planned["high_risk"][0]["layer"], "workspace")
+            self.assertTrue(planned["config_digest"].startswith("sha256:"))
+            applied = gs.workspace_gates_apply("ws-py", planned["plan_id"])
             self.assertEqual(applied["status"], "ok", applied.get("errors"))
             self.assertFalse(resolve_effective(root, workspace_id="ws-py")["blocked"])
-            # Changing the digest invalidates the earlier approval.
-            changed = dict(config)
-            changed["gates"] = {
-                "common.sdd-quality": {"enabled": False, "tier": "fast"},
-            }
-            changed_blocked = gs.workspace_gates_plan("ws-py", changed)
-            self.assertEqual(changed_blocked["status"], "blocked")
-            self.assertNotEqual(changed_blocked["config_digest"], digest)
             # Applying an unknown plan fails without writing.
             missing = gs.workspace_gates_apply("ws-py", "nonexistent-plan")
             self.assertEqual(missing["status"], "error")

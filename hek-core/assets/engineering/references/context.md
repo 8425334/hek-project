@@ -2,7 +2,7 @@
 
 Root `.hek/context/ai.json` is a compact routing index, never a second policy file. It contains only the project summary, module paths, short module summaries, `read_when` keywords, referenced `AI.md` paths, and canonical entrypoints. Keep it compact (HEK v2 budget: 8192 bytes). Indexed `AI.md` files contain detailed local responsibilities, boundaries, invariants, dependencies, entrypoints, contracts, and verification guidance. They remain supplemental to native instructions and `.hek/project/agent-policy.yaml`.
 
-For every non-trivial change decide and record context impact before approval/apply:
+For every non-trivial change decide and record context impact before apply:
 
 - Update `ai.json` for `project-summary`, `module-topology`, `context-route`, or `entrypoint` changes.
 - Update affected `AI.md` files for `responsibility`, `boundary`, `invariant`, `dependency`, `contract`, or `local-verification` changes.

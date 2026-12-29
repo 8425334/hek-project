@@ -333,7 +333,6 @@ class WorkspaceBoardDialog(QDialog):
                     "board.coordinator_meta",
                     done=int(tasks.get("done") or 0),
                     total=int(tasks.get("total") or 0),
-                    approval=str(coordinator.get("approval_status") or "-"),
                     gates=str(gates.get("summary") or tr("board.gates_not_run")) if gates else tr("board.gates_not_run"),
                 )
             )

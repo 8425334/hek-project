@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import getpass
 import threading
 from typing import Any
 
@@ -10,12 +9,10 @@ from PySide6.QtCore import QObject, Signal
 
 from ..async_task import AsyncTaskSignals, submit, submit_progress
 from ..components.confirm_dialog import ConfirmDialog
-from ..components.desktop_requests.dialog import RequestDialog
 from ..components.gates.custom_gate_dialog import CustomGateDialog
 from ..components.gates.manager_dialog import GatesManagerDialog
 from ..components.gates.panel import GatesConfigPanel
 from ..i18n import tr
-from ..services.desktop_request_service import DesktopRequestService
 from ..services.gates_service import GatesService
 
 
@@ -34,9 +31,7 @@ class _GatesLayerController(QObject):
         self._load_seq = 0
         self._plan_seq = 0
         self._apply_seq = 0
-        self._approve_seq = 0
         self._draft: dict[str, Any] | None = None
-        self._digest = ""
         self._plan_id = ""
         self._load_signals = AsyncTaskSignals(self)
         self._load_signals.finished.connect(self._on_load_finished)
@@ -47,12 +42,8 @@ class _GatesLayerController(QObject):
         self._apply_signals = AsyncTaskSignals(self)
         self._apply_signals.finished.connect(self._on_apply_finished)
         self._apply_signals.failed.connect(self._on_apply_failed)
-        self._approve_signals = AsyncTaskSignals(self)
-        self._approve_signals.finished.connect(self._on_approve_finished)
-        self._approve_signals.failed.connect(self._on_approve_failed)
         self.panel.preview_requested.connect(self.preview)
         self.panel.apply_requested.connect(self.apply)
-        self.panel.approve_requested.connect(self.approve)
         self.panel.explain_requested.connect(self.explain)
 
     # ── hooks ─────────────────────────────────────────────────────────────
@@ -68,9 +59,6 @@ class _GatesLayerController(QObject):
     def _apply_remote(self, plan_id: str) -> dict[str, Any]:
         raise NotImplementedError
 
-    def _approve_remote(self, digest: str, approver_id: str) -> dict[str, Any]:
-        raise NotImplementedError
-
     def _after_apply(self, payload: dict[str, Any]) -> None:
         if str(payload.get("status") or "") == "ok":
             self.load()
@@ -83,9 +71,7 @@ class _GatesLayerController(QObject):
         self._load_seq += 1
         self._plan_seq += 1
         self._apply_seq += 1
-        self._approve_seq += 1
         self._draft = None
-        self._digest = ""
         self._plan_id = ""
 
     def load(self) -> None:
@@ -127,43 +113,11 @@ class _GatesLayerController(QObject):
             self._on_plan_failed(seq, RuntimeError(tr("detail.invalid_data")))
             return
         self._plan_id = str(payload.get("plan_id") or "") if str(payload.get("status")) == "preview" else ""
-        self._digest = str(payload.get("config_digest") or "")
         self.panel.set_preview(payload)
 
     def _on_plan_failed(self, seq: int, error: object) -> None:
         if seq != self._plan_seq:
             return
-        self.panel.set_error(str(error) or tr("common.unknown_error"))
-
-    def approve(self) -> None:
-        if not self._digest or not self._ready_to_load():
-            return
-        self.panel.set_busy(True)
-        self._approve_seq += 1
-        seq = self._approve_seq
-        approver = getpass.getuser() or "desktop-user"
-        digest = self._digest
-        submit(
-            seq,
-            lambda: self._approve_remote(digest, approver),
-            self._approve_signals,
-        )
-
-    def _on_approve_finished(self, seq: int, payload: object) -> None:
-        if seq != self._approve_seq:
-            return
-        if isinstance(payload, dict) and str(payload.get("status") or "") == "ok":
-            if self._draft is not None:
-                self.preview(self._draft)
-            return
-        self.panel.set_busy(False)
-        message = "; ".join(str(e) for e in (payload.get("errors") if isinstance(payload, dict) else []) or [tr("common.unknown_error")])
-        self.panel.set_error(message)
-
-    def _on_approve_failed(self, seq: int, error: object) -> None:
-        if seq != self._approve_seq:
-            return
-        self.panel.set_busy(False)
         self.panel.set_error(str(error) or tr("common.unknown_error"))
 
     def apply(self) -> None:
@@ -217,13 +171,6 @@ class GatesGlobalController(_GatesLayerController):
     def _apply_remote(self, plan_id: str) -> dict[str, Any]:
         return self._service.global_apply(plan_id)
 
-    def _approve_remote(self, digest: str, approver_id: str) -> dict[str, Any]:
-        return self._service.approve_global_gate_config(
-            digest=digest,
-            approver_id=approver_id,
-            requester="desktop-user",
-            channel="desktop-gui",
-        )
 
 
 class WorkspaceGatesController(_GatesLayerController):
@@ -269,14 +216,7 @@ class WorkspaceGatesController(_GatesLayerController):
     def _apply_remote(self, plan_id: str) -> dict[str, Any]:
         return self._service.workspace_apply(self._workspace_id, plan_id)
 
-    def _approve_remote(self, digest: str, approver_id: str) -> dict[str, Any]:
-        return self._service.approve_workspace_gate_config(
-            self._workspace_id,
-            digest=digest,
-            approver_id=approver_id,
-            requester="desktop-user",
-            channel="desktop-gui",
-        )
+
 
     def _after_apply(self, payload: dict[str, Any]) -> None:
         if str(payload.get("status") or "") == "ok":
@@ -288,35 +228,27 @@ class WorkspaceGatesController(_GatesLayerController):
 class GatesController(QObject):
     """Drives the Project Detail gates dialog (custom gates, overrides, runs)."""
 
-    configure_approvers_requested = Signal(str)
-
     def __init__(
         self,
         parent_widget: Any,
         service: GatesService | None = None,
         *,
-        request_service: DesktopRequestService | None = None,
         on_applied: Any = None,
     ) -> None:
         super().__init__(parent_widget)
         self._parent = parent_widget
         self._service = service or GatesService()
-        self._request_service = request_service or DesktopRequestService()
         self._on_applied = on_applied
         self._dialog: GatesManagerDialog | None = None
         self._root = ""
         self._overview: dict[str, Any] = {}
         self._draft: dict[str, Any] | None = None
-        self._digest = ""
         self._plan_id = ""
-        self._approval_dialog: RequestDialog | None = None
-        self._approval_config_pending = False
         self._run_event: threading.Event | None = None
         self._load_seq = 0
         self._quiet_load = False
         self._plan_seq = 0
         self._apply_seq = 0
-        self._approve_seq = 0
         self._run_seq = 0
         self._report_seq = 0
         self._load_signals = AsyncTaskSignals(self)
@@ -328,9 +260,6 @@ class GatesController(QObject):
         self._apply_signals = AsyncTaskSignals(self)
         self._apply_signals.finished.connect(self._on_apply_finished)
         self._apply_signals.failed.connect(self._on_apply_failed)
-        self._approve_signals = AsyncTaskSignals(self)
-        self._approve_signals.finished.connect(self._on_approve_finished)
-        self._approve_signals.failed.connect(self._on_approve_failed)
         self._run_signals = AsyncTaskSignals(self)
         self._run_signals.progress.connect(self._on_run_progress)
         self._run_signals.finished.connect(self._on_run_finished)
@@ -354,7 +283,6 @@ class GatesController(QObject):
         panel = dialog.config_panel
         panel.preview_requested.connect(self.preview)
         panel.apply_requested.connect(self.apply)
-        panel.approve_requested.connect(self.approve)
         panel.explain_requested.connect(self.explain)
         panel.custom_add_requested.connect(self._custom_add)
         panel.custom_edit_requested.connect(self._custom_edit)
@@ -374,8 +302,6 @@ class GatesController(QObject):
         dialog = self._dialog
         self._dialog = None
         self._root = ""
-        self._approval_config_pending = False
-        self._close_approval()
         if dialog is not None:
             try:
                 dialog.blockSignals(True)
@@ -389,10 +315,8 @@ class GatesController(QObject):
         if self._dialog is dialog:
             self._dialog = None
             self._root = ""
-            self._approval_config_pending = False
             if self._run_event is not None:
                 self._run_event.set()
-            self._close_approval()
         dialog.deleteLater()
 
     def on_events(self, events: list[dict[str, Any]]) -> None:
@@ -469,7 +393,6 @@ class GatesController(QObject):
             self._on_plan_failed(seq, RuntimeError(tr("detail.invalid_data")))
             return
         self._plan_id = str(payload.get("plan_id") or "") if str(payload.get("status")) == "preview" else ""
-        self._digest = str(payload.get("config_digest") or "")
         self._dialog.config_panel.set_preview(payload)
 
     def _on_plan_failed(self, seq: int, error: object) -> None:
@@ -501,122 +424,6 @@ class GatesController(QObject):
         if seq != self._apply_seq or self._dialog is None:
             return
         self._dialog.config_panel.set_applied({"status": "error", "errors": [str(error) or tr("common.unknown_error")]})
-
-    def approve(self) -> None:
-        if self._dialog is None or not self._root or not self._digest:
-            return
-        self._close_approval()
-        request = {
-            "request_id": "local-gate-approval",
-            "operation": "approval.apply",
-            "params": {
-                "scope": "gate_config",
-                "subject_id": "gates.yaml",
-                "change_id": "gates.yaml",
-                "requester": "desktop-user",
-                "digest": self._digest,
-            },
-        }
-        dialog = RequestDialog(self._parent)
-        dialog.set_request(request)
-        try:
-            preview = self._request_service.preview_approval(self._root, request)
-        except Exception as exc:  # noqa: BLE001
-            preview = {"status": "blocked", "errors": [str(exc)]}
-        if isinstance(preview, dict) and preview.get("status") == "ok" and isinstance(preview.get("preview"), dict):
-            dialog.set_preview(preview["preview"])
-        else:
-            errors = preview.get("errors") if isinstance(preview, dict) else None
-            error_code = str(preview.get("error_code") or "") if isinstance(preview, dict) else ""
-            dialog.set_preview_error(
-                "; ".join(str(e) for e in errors or [tr("common.unknown_error")]),
-                error_code=error_code,
-            )
-        dialog.confirm_requested.connect(lambda d=dialog: self._confirm_approval(d))
-        dialog.configure_approvers_requested.connect(
-            lambda d=dialog: self._configure_approvers(d)
-        )
-        dialog.finished.connect(lambda _r, d=dialog: self._on_approval_closed(d))
-        self._approval_dialog = dialog
-        dialog.open()
-
-    def _configure_approvers(self, dialog: RequestDialog) -> None:
-        if self._approval_dialog is not dialog:
-            return
-        root = self._root
-        if not root:
-            return
-        self._approval_dialog = None
-        self._approval_config_pending = True
-        try:
-            dialog.blockSignals(True)
-            dialog.reject()
-            dialog.blockSignals(False)
-            dialog.deleteLater()
-        except RuntimeError:
-            pass
-        self.configure_approvers_requested.emit(root)
-
-    def resume_approval(self) -> None:
-        if not self._approval_config_pending:
-            return
-        self._approval_config_pending = False
-        if self._dialog is not None and self._root:
-            self.approve()
-
-    def _confirm_approval(self, dialog: RequestDialog) -> None:
-        if self._dialog is None or not self._root or not self._digest:
-            return
-        approver = dialog.selected_approver_id()
-        if not approver:
-            dialog.set_error(tr("desktop_request.no_approvers"))
-            return
-        dialog.set_busy(True)
-        self._approve_seq += 1
-        seq = self._approve_seq
-        root, digest = self._root, self._digest
-        submit(seq, lambda: self._service.approve_project_gate_config(root, digest=digest, approver_id=approver, requester="desktop-user"), self._approve_signals)
-
-    def _on_approve_finished(self, seq: int, payload: object) -> None:
-        if seq != self._approve_seq:
-            return
-        dialog = self._approval_dialog
-        if isinstance(payload, dict) and str(payload.get("status") or "") == "ok":
-            if dialog is not None:
-                dialog.accept()
-            if self._draft is not None:
-                self.preview(self._draft)
-            return
-        message = "; ".join(str(e) for e in (payload.get("errors") if isinstance(payload, dict) else []) or [tr("common.unknown_error")])
-        if dialog is not None:
-            dialog.set_busy(False)
-            dialog.set_error(message)
-
-    def _on_approve_failed(self, seq: int, error: object) -> None:
-        if seq != self._approve_seq:
-            return
-        dialog = self._approval_dialog
-        if dialog is not None:
-            dialog.set_busy(False)
-            dialog.set_error(str(error) or tr("common.unknown_error"))
-
-    def _on_approval_closed(self, dialog: RequestDialog) -> None:
-        if self._approval_dialog is dialog:
-            self._approval_dialog = None
-        dialog.deleteLater()
-
-    def _close_approval(self) -> None:
-        dialog = self._approval_dialog
-        if dialog is None:
-            return
-        self._approval_dialog = None
-        try:
-            dialog.blockSignals(True)
-            dialog.reject()
-            dialog.blockSignals(False)
-            dialog.deleteLater()
-        except RuntimeError:
-            pass
 
     def explain(self, gate_id: str) -> None:
         if self._dialog is None:

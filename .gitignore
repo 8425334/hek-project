@@ -15,7 +15,6 @@ node_modules/
 
 # HEK local cache / machine-local bindings (never commit)
 .hek/state/workspace/
-.hek/state/approvals/
 .hek/state/migrations/
 .hek/state/*.cache.json
 

@@ -7,12 +7,11 @@ from typing import Any, Callable
 
 from ...adapters.storage.jsonio import read_json, write_json
 from ...contracts import validate
-from ...kernel.diagnostics import BLOCKED
 from ...kernel.plan_store import apply_stored_plan, save_plan
 from ...kernel.paths import ensure_safe_target
 from ...kernel.process import which
 from ..events import emit_event
-from .catalog import CatalogError, catalog, detect_stacks, find_gate, manifests
+from .catalog import catalog, detect_stacks, find_gate, manifests
 from .config import (
     GATES_CONFIG_REL,
     GatesConfigError,
@@ -28,8 +27,6 @@ from .config import (
     plan_gates_config,
     plan_global_gates_config,
     plan_workspace_gates_config,
-    record_global_gate_config_approval,
-    record_workspace_gate_config_approval,
     resolve_effective,
     validate_config,
     validate_global_config,
@@ -70,7 +67,7 @@ def gates_plan(root: Path, new_config: dict[str, Any], *, reason: str = "update 
     if plan.blocked:
         response = _plan_response(plan, "gates.plan")
         try:
-            resolved = resolve_effective(root, config=new_config, require_approval=False)
+            resolved = resolve_effective(root, config=new_config)
             response["config_digest"] = resolved.get("config_digest")
             response["high_risk"] = resolved.get("high_risk", [])
         except Exception:  # noqa: BLE001
@@ -324,18 +321,6 @@ def global_gates_apply(plan_id: str) -> dict[str, Any]:
     return apply_stored_plan(global_gates_root(), plan_id, operation="gates.global.apply")
 
 
-def approve_global_gate_config(
-    digest: str, approver_id: str, *, requester: str = "desktop-user", channel: str = "desktop-gui"
-) -> dict[str, Any]:
-    try:
-        record = record_global_gate_config_approval(
-            digest, approver_id, requester=requester, channel=channel
-        )
-    except GatesConfigError as exc:
-        return {"status": "blocked", "error_code": exc.code, "errors": [exc.message]}
-    return {"status": "ok", "exit_code": 0, "approval": record}
-
-
 def workspace_gates_get(workspace_id: str) -> dict[str, Any]:
     try:
         key = validate_workspace_id(workspace_id)
@@ -422,30 +407,11 @@ def workspace_gates_apply(workspace_id: str, plan_id: str) -> dict[str, Any]:
     return apply_stored_plan(workspace_gates_root(key), plan_id, operation="gates.workspace.apply")
 
 
-def approve_workspace_gate_config(
-    workspace_id: str,
-    digest: str,
-    approver_id: str,
-    *,
-    requester: str = "desktop-user",
-    channel: str = "desktop-gui",
-) -> dict[str, Any]:
-    try:
-        key = validate_workspace_id(workspace_id)
-        record = record_workspace_gate_config_approval(
-            key, digest, approver_id, requester=requester, channel=channel
-        )
-    except GatesConfigError as exc:
-        return {"status": "blocked", "error_code": exc.code, "errors": [exc.message]}
-    return {"status": "ok", "exit_code": 0, "approval": record}
-
-
 __all__ = [
     "GATES_CONFIG_REL",
     "GatesConfigError",
     "GatesRunCancelled",
     "GatesRunError",
-    "approve_global_gate_config",
     "catalog",
     "config_digest",
     "detect_stacks",
@@ -459,7 +425,6 @@ __all__ = [
     "global_gates_apply",
     "global_gates_get",
     "global_gates_plan",
-    "approve_workspace_gate_config",
     "list_gate_reports",
     "load_gates_config",
     "load_preset",

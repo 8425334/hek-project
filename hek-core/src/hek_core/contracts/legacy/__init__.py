@@ -16,12 +16,10 @@ from ..validate import ContractError, validate
 SUPPORTED_CURRENT = {
     "identity": 2,
     "governance": 2,
-    "approval": 2,
 }
 LEGACY_VERSIONS = {
     "identity": (1,),
     "governance": (1,),
-    "approval": (1,),
 }
 
 
@@ -125,25 +123,6 @@ def upgrade_governance_v1(data: dict[str, Any], *, workspace_id: str | None = No
     return upgraded
 
 
-def upgrade_approval_v1(data: dict[str, Any]) -> dict[str, Any]:
-    """Normalize a legacy v1 approval (read only; new approvals must be v2)."""
-    errors = validate("approval.v1", data)
-    if errors:
-        raise LegacyReadError("approval.invalid", "approval v1 validation failed: " + "; ".join(errors))
-    normalized = {
-        "schema_version": 1,
-        "status": data.get("status", "approved"),
-        "actor": data.get("actor"),
-        "source": data.get("source"),
-        "approval_id": data.get("approval_id"),
-        "at": data.get("at"),
-        "artifacts": dict(data.get("artifacts", {})),
-    }
-    if isinstance(data.get("subject"), dict):
-        normalized["subject"] = data["subject"]
-    return normalized
-
-
 def read_identity(path: Path, *, migration: bool = False, primary: bool = True) -> dict[str, Any]:
     data = _load(path, "identity")
     version = schema_version(data)
@@ -174,20 +153,6 @@ def read_governance(path: Path, *, migration: bool = False) -> dict[str, Any]:
     return data
 
 
-def read_approval(path: Path, *, migration: bool = False) -> dict[str, Any]:
-    data = _load(path, "approval")
-    version = schema_version(data)
-    if version == 1:
-        if not migration:
-            raise LegacyReadError("migration.required", "approval v1 requires one-time migration")
-        return upgrade_approval_v1(data)
-    reject_active_legacy("approval", data)
-    errors = validate("approval.v2", data)
-    if errors:
-        raise LegacyReadError("approval.invalid", "approval v2 validation failed: " + "; ".join(errors))
-    return data
-
-
 __all__ = [
     "LegacyReadError",
     "SUPPORTED_CURRENT",
@@ -196,8 +161,6 @@ __all__ = [
     "reject_active_legacy",
     "upgrade_identity_v1",
     "upgrade_governance_v1",
-    "upgrade_approval_v1",
     "read_identity",
     "read_governance",
-    "read_approval",
 ]

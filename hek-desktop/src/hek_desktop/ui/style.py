@@ -74,6 +74,21 @@ def build_app_qss() -> str:
         border: 1px solid {M3['outline_variant']};
         border-radius: 12px;
     }}
+    QFrame#workspaceChatDock {{
+        background: {M3['surface_container_lowest']};
+        border: 1px solid {M3['outline_variant']};
+        border-radius: 16px;
+    }}
+    QFrame#conversationSidebar {{
+        background: {M3['surface_container_low']};
+        border: none;
+        border-right: 1px solid {M3['outline_variant']};
+    }}
+    QFrame#workspaceConfigBar {{
+        background: {M3['surface_container_low']};
+        border: 1px solid {M3['outline_variant']};
+        border-radius: 14px;
+    }}
     QFrame#workflowProfileCard {{
         background: {M3['surface_container_lowest']};
         border: 1px solid {M3['outline_variant']};
@@ -136,11 +151,46 @@ def build_app_qss() -> str:
         background: {M3['surface_container_highest']};
         color: {M3['on_surface_variant']};
     }}
+    QFrame#agentAuxPopup {{
+        background: {M3['surface_container']};
+        border: 1px solid {M3['outline_variant']};
+        border-radius: 14px;
+    }}
+    QPushButton#agentAuxActionCard {{
+        background: {M3['surface_container_lowest']};
+        border: 1px solid {M3['outline_variant']};
+        border-radius: 10px;
+        padding: 0px;
+        text-align: left;
+    }}
+    QPushButton#agentAuxActionCard:hover {{
+        background: {M3['primary_container']};
+        border: 1px solid {M3['primary']};
+    }}
+    QPushButton#agentAuxActionCard:pressed {{
+        background: {M3['secondary_container']};
+    }}
+    QPlainTextEdit#agentInputField {{
+        background: {M3['surface']};
+        color: {M3['on_surface']};
+        border: 1px solid {M3['outline']};
+        border-radius: 10px;
+        padding: 8px 10px;
+        selection-background-color: {M3['primary']};
+        selection-color: {M3['on_primary']};
+    }}
+    QPlainTextEdit#agentInputField:focus {{
+        border: 2px solid {M3['primary']};
+        padding: 7px 9px;
+    }}
+    QPlainTextEdit#agentInputField:disabled {{
+        background: {M3['surface_container_high']};
+    }}
     QScrollArea#agentFeedScroll, QWidget#agentFeed {{
         background: transparent;
         border: none;
     }}
-    QFrame#agentMessageCard, QFrame#agentApprovalCard {{
+    QFrame#agentMessageCard {{
         background: {M3['surface_container_low']};
         border: 1px solid {M3['outline_variant']};
         border-radius: 12px;
@@ -194,15 +244,6 @@ def build_app_qss() -> str:
     QFrame#workspaceRow:hover {{
         background: {M3['surface_container_low']};
         border: 1px solid {M3['primary']};
-    }}
-    QFrame#projectRow {{
-        background: {M3['surface_container_lowest']};
-        border: 1px solid {M3['outline_variant']};
-        border-radius: 12px;
-    }}
-    QFrame#projectRow:hover {{
-        background: {M3['surface_container_low']};
-        border: 1px solid {M3['outline']};
     }}
     QFrame#toolBadge {{
         background: {M3['surface_container_low']};
@@ -432,16 +473,21 @@ def build_app_qss() -> str:
     }}
     QListWidget::indicator:disabled {{ border-color: {M3['outline_variant']}; }}
     QListWidget#workspaceList::item {{ padding: 0px; margin: 0px; }}
-    QListWidget#projectList::item {{ padding: 0px; margin: 0px; }}
-    QListWidget#lifecycleMemberList::item {{ padding: 4px 8px; border-radius: 6px; }}
-    QListWidget#lifecycleMemberList::item:hover {{ background: {M3['surface_container_high']}; }}
-    QListWidget#lifecycleChangeList::item {{
-        padding: 6px 8px;
-        border-radius: 8px;
+    QListWidget#conversationHistoryList {{
+        background: transparent;
+        border: none;
+        outline: none;
+    }}
+    QListWidget#conversationHistoryList::item {{
+        padding: 8px 10px;
+        margin: 2px 0px;
+        border-radius: 10px;
         color: {M3['on_surface']};
     }}
-    QListWidget#lifecycleChangeList::item:hover {{ background: {M3['surface_container_high']}; }}
-    QListWidget#lifecycleChangeList::item:selected {{
+    QListWidget#conversationHistoryList::item:hover {{
+        background: {M3['surface_container_high']};
+    }}
+    QListWidget#conversationHistoryList::item:selected {{
         background: {M3['secondary_container']};
         color: {M3['on_secondary_container']};
     }}

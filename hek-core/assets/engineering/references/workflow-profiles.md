@@ -7,21 +7,21 @@ Requirements created in HEK Desktop carry a pinned workflow profile in `openspec
 Before planning or applying work, call HEK MCP:
 
 - `hek_workflow_profile` with `{path, change_id}` (and `workspace_id` for multi-repo) to get the effective profile, active phases, gate minimum tier, required reflection stages and reflection file paths.
-- `hek_requirement_overview` / `hek_lifecycle_change` for `workflow`, `reflections`, `next_phase` and `next_action`.
-- `hek_requirement_check_phase` / `hek_lifecycle_check_phase` for deterministic phase exit criteria and diagnostics.
+- `hek_requirement_overview` for `workflow`, `reflections`, `next_phase` and `next_action`.
+- `hek_requirement_check_phase` for deterministic phase exit criteria and diagnostics.
 
 Do not select or change the workflow profile by editing `governance.json`, `.openspec.yaml` or MCP creation arguments. Profile selection and upgrades are Desktop-GUI only; agents cannot choose a relaxed profile.
 
 ## Profiles
 
-| Profile | OpenSpec schema | Active phases | Gate evidence | Reflection | Design/coordinator approval |
-| --- | --- | --- | --- | --- | --- |
-| `simple` | `harness-quick` (`proposal` + `tasks`) | `PROPOSE`, `EXECUTE`, `ARCHIVE` | none | none | none |
-| `standard` | `harness-engineering` | all 7 phases | `review` and `sync` reports, minimum tier `normal` | design and review | none |
-| `strict` | `harness-engineering` | all 7 phases | `review` and `sync` reports, minimum tier `normal` | design and review | required from `EXECUTE` onward |
-| legacy | `harness-engineering` | all 7 phases | existing behavior | none | existing behavior |
+| Profile | OpenSpec schema | Active phases | Gate evidence | Reflection |
+| --- | --- | --- | --- | --- |
+| `simple` | `harness-quick` (`proposal` + `tasks`) | `PROPOSE`, `EXECUTE`, `ARCHIVE` | none | none |
+| `standard` | `harness-engineering` | all 7 phases | `review` and `sync` reports, minimum tier `normal` | design and review |
+| `strict` | `harness-engineering` | all 7 phases | `review` and `sync` reports, minimum tier `normal` | design and review |
+| legacy | `harness-engineering` | all 7 phases | existing behavior | none |
 
-Protected control paths (`.hek/project/gates.yaml`, `.hek/fitness/**`, `.hek/project/approval.yaml`, approvals, governance.json, `.openspec.yaml`) remain protected and approval-bound in every profile.
+Protected control paths (`.hek/project/gates.yaml`, `.hek/fitness/**`, governance.json, `.openspec.yaml`) remain protected in every profile.
 
 ## Reflection artifacts (`reflection.v1`)
 
@@ -61,4 +61,4 @@ Required JSON fields:
   - design: `proposal.md`, `specs/**/*.md`, `design.md` (sorted path + sha256 lines; `tasks.md` is intentionally excluded);
   - review: the same design inputs plus `evidence/gates-review.json` bytes.
 - Any change to reviewed inputs makes the reflection stale (`reflection.stale`) until regenerated. Recompute and write the current digest after editing the artifacts or rerunning gates.
-- Use `hek_requirement_check_phase` / `hek_workflow_profile` diagnostics to verify status (`ok`, `missing`, `invalid`, `stale`). Never edit `.openspec.yaml`, `governance.json` or approval files to bypass checks.
+- Use `hek_requirement_check_phase` / `hek_workflow_profile` diagnostics to verify status (`ok`, `missing`, `invalid`, `stale`). Never edit `.openspec.yaml` or `governance.json` to bypass checks.

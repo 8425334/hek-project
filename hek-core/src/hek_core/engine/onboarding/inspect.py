@@ -6,10 +6,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ...config import assets_root
 from ...kernel.diagnostics import BLOCKED, Diagnostic
 from ...kernel.git import GitError, git_toplevel
-from ...kernel.paths import PathSafetyError
 from ...kernel.versioning import classify_versions, read_version
 from ... import KIT_VERSION
 

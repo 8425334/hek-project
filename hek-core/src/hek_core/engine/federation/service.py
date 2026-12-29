@@ -5,10 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from ...adapters.storage.jsonio import read_json
-from ...kernel.diagnostics import BLOCKED
 from .binding import (
-    binding_path,
     bindings_for_root,
     get_binding,
     list_bindings,

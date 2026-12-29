@@ -32,14 +32,14 @@ A workspace Agent session SHALL be launched only from the primary repository and
 
 #### Scenario: Write inside bound member
 - **WHEN** a workspace session writes a target inside a bound member repository
-- **THEN** the guard permits the write and the target repository's own gates and approvals still apply
+- **THEN** the guard permits the write and the target repository's own gates still apply
 
 #### Scenario: Write outside workspace
 - **WHEN** a workspace session targets an unbound repository or an outside path
 - **THEN** the guard blocks with `boundary.outside-workspace` and exit code 2
 
 ### Requirement: Brief Projection and Board
-Core SHALL generate gitignored workspace briefs per member repository from local bindings and identities, and the Desktop board SHALL present main-repo planning, members, contracts, sessions, approvals, gates and commit state without becoming an authority.
+Core SHALL generate gitignored workspace briefs per member repository from local bindings and identities, and the Desktop board SHALL present main-repo planning, members, contracts, sessions, gates and commit state without becoming an authority.
 
 #### Scenario: Stale brief detection
 - **WHEN** a member path moves or its identity digest changes

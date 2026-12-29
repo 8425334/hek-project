@@ -1,7 +1,7 @@
 # gates-engine Specification
 
 ## Purpose
-定义 hek_core 的统一门禁体系：按通用/前端/后端分组并细分为 Java/Python/Vue/React 等栈，支持 GUI 配置、标准预设、执行报告与高风险审批，并完成旧 Fitness 规则的一次性迁移替换。
+定义 hek_core 的统一门禁体系：按通用/前端/后端分组并细分为 Java/Python/Vue/React 等栈，支持 GUI 配置、标准预设、执行报告与高风险配置提示，并完成旧 Fitness 规则的一次性迁移替换。
 
 ## Requirements
 
@@ -18,10 +18,6 @@ The gate catalog SHALL organize gates into `common`, `frontend`, and `backend` g
 
 ### Requirement: Gate Configuration and Standard Preset
 The system SHALL resolve effective gates from profile, `standard` preset defaults, gate manifests, and `.hek/project/gates.yaml` overrides; the first release SHALL include the full common/frontend/backend gate list with configurable default thresholds.
-
-#### Scenario: High-risk configuration requires approval
-- **WHEN** a configuration change disables a default hard gate or relaxes its threshold without an approval record
-- **THEN** gate plan is blocked with a remedy describing the required GUI approval
 
 #### Scenario: Effective config is fingerprinted
 - **WHEN** gates run for a stage

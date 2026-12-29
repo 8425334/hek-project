@@ -1,9 +1,0 @@
-schema_version: 1
-approval_mode: single
-approvers: {{approvers}}
-policy:
-  design: {required_roles: [tech-lead], min_approvals: 1, allow_self_approval: false, require_local_reauth: true}
-  coordinator: {required_roles: [architect], min_approvals: 1, allow_self_approval: false}
-  gate_config: {required_roles: [architect], min_approvals: 1, allow_self_approval: false}
-  fitness_change: {required_roles: [security-lead], min_approvals: 1, allow_self_approval: false}
-  production: {required_roles: [tech-lead, security-lead], min_approvals: 1, allow_self_approval: false, require_local_reauth: true}

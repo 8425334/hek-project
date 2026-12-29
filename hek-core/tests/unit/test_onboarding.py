@@ -12,14 +12,12 @@ from tests.support import (
     git_repo,
     init_project,
     isolated_env,
-    standard_approval_config,
     legacy_kit_files,
     write_legacy_project,
 )
 
 from hek_core import KIT_VERSION
 from hek_core.contracts import validate
-from hek_core.engine.approval.protection import check_fitness_protection
 from hek_core.engine.migration import service as migration
 from hek_core.engine.migration.fitness import scan_legacy_fitness
 from hek_core.engine.onboarding import preset as preset_mod
@@ -129,28 +127,6 @@ class OnboardingStateTests(unittest.TestCase):
             self.assertEqual(check["exit_code"], 2)
             self.assertTrue(check["placeholders"])
             self.assertIn("placeholders", [item["name"] for item in check["checks"] if item["status"] == "failed"])
-
-    def test_check_warns_when_approval_config_missing(self) -> None:
-        with tempfile.TemporaryDirectory() as directory, isolated_env():
-            root = git_repo(Path(directory) / "approval-missing-project")
-            plan = plan_onboarding(
-                root,
-                {
-                    "agent": "claude",
-                    "project_facts": {"name": "Approval Missing", "owner": "team", "commands": {"test": "true"}},
-                },
-            )
-            self.assertEqual(plan["status"], "preview")
-            self.assertEqual(apply_onboarding(root, plan["plan_id"])["status"], "ok")
-            check = check_installation(root)
-            self.assertTrue(check["ok"], check["diagnostics"])
-            approval = [item for item in check["checks"] if item["name"] == "approval"][0]
-            self.assertEqual(approval["status"], "warning")
-            self.assertIn("approval.config-missing", [item["code"] for item in check["diagnostics"]])
-            (root / ".hek" / "project" / "approval.yaml").write_text(dump_yaml(standard_approval_config()), encoding="utf-8")
-            fixed = check_installation(root)
-            approval_after = [item for item in fixed["checks"] if item["name"] == "approval"][0]
-            self.assertEqual(approval_after["status"], "passed")
 
     def test_plan_changed_and_rollback_on_apply_failure(self) -> None:
         with tempfile.TemporaryDirectory() as directory, isolated_env():
@@ -280,7 +256,6 @@ class RepairUninstallTests(unittest.TestCase):
             diag = repair_service.diagnose(root)
             codes = {item["id"] for item in diag["findings"]}
             self.assertIn("control-plane-drift", codes)
-            self.assertIn("approval-config-missing" if not (root / ".hek/project/approval.yaml").exists() else "control-plane-drift", codes)
             self.assertTrue(diag["plan_id"])
             outcome = repair_service.apply_repair(root, diag["plan_id"])
             self.assertEqual(outcome["status"], "ok", outcome)
@@ -529,7 +504,6 @@ class MigrationTests(unittest.TestCase):
             first = migration.plan_migration(root)
             self.assertEqual(first["status"], "confirmation-required")
             ids = [item["id"] for item in first["manual_items"]]
-            self.assertIn("approval:legacy-change", ids)
             self.assertIn("relayout", ids)
             self.assertIn("fitness-rule:my-custom", ids)
             partial = migration.plan_migration(root, confirmations=ids[:1])
@@ -546,7 +520,6 @@ class MigrationTests(unittest.TestCase):
             self.assertIn("primary: true", identity)
             self.assertFalse(legacy_active_files(root))
             self.assertTrue((root / ".hek/state/migrations/archive/fitness/scripts/fitness.py").is_file())
-            self.assertTrue((root / ".hek/state/migrations/archive/approvals/legacy-change/approval.json").is_file())
             self.assertFalse((root / "docs/methodology").exists())
             self.assertTrue((root / ".hek/state/migrations/archive/relayout/methodology/README.md").is_file())
             gates_yaml = (root / ".hek/project/gates.yaml").read_text(encoding="utf-8")

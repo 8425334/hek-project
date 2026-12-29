@@ -54,17 +54,6 @@ class WorkspaceScope:
         primary_norm = _norm(self.primary.path)
         return [project for project in self.projects if _norm(project.path) != primary_norm]
 
-    @property
-    def lifecycle_root(self) -> str | None:
-        """Primary project path usable for requirement lifecycle operations."""
-        if self.primary is not None and self.primary.hek_version:
-            return self.primary.path
-        return None
-
-    @property
-    def initialized_primary(self) -> bool:
-        return self.lifecycle_root is not None
-
     def project_for_path(self, path: str | None) -> Project | None:
         if not path:
             return None

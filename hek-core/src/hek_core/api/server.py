@@ -19,9 +19,6 @@ from ..adapters.agents.registry import AGENTS
 from ..adapters.environment import handshake_data, probe_environment
 from ..contracts import ContractError, ensure_valid
 from ..engine import gitops, oplog
-from ..engine.approval import center as approval_center
-from ..engine.approval import config as approval_config
-from ..engine.approval.protection import legacy_env_validation
 from ..engine.federation import service as federation
 from ..engine.federation.board import board, board_run_gates
 from ..engine.federation.coordinator import validate_governance_change
@@ -38,7 +35,6 @@ from ..engine.oplog import export_support_bundle, read_operations
 from ..engine.repair import service as repair_service
 from ..engine.repair.uninstall import apply_uninstall, plan_uninstall
 from ..kernel.backup import list_backups, restore_backup
-from ..kernel.plan_store import apply_stored_plan, save_plan
 from .envelope import error as envelope_error
 from .envelope import ok as envelope_ok
 
@@ -653,20 +649,6 @@ def _gates_global_apply(params: dict[str, Any], ctx: ServerContext) -> dict[str,
     return _envelope("gates.global.apply", result)
 
 
-@method("gates.global.approve")
-def _gates_global_approve(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
-    _require_desktop(params, "gates.global.approve")
-    digest = _require_str(params, "digest")
-    approver_id = _require_str(params, "approver_id")
-    result = gate_service.approve_global_gate_config(
-        digest,
-        approver_id,
-        requester=str(params.get("requester") or "desktop-user"),
-        channel=str(params.get("channel") or "desktop-gui"),
-    )
-    return _envelope("gates.global.approve", result)
-
-
 @method("gates.workspace.get")
 def _gates_workspace_get(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
     workspace_id = _require_str(params, "workspace_id")
@@ -696,22 +678,6 @@ def _gates_workspace_apply(params: dict[str, Any], ctx: ServerContext) -> dict[s
     result = gate_service.workspace_gates_apply(workspace_id, plan_id)
     ctx.event("receipt", {"operation": "gates.workspace.apply", "status": result.get("status")})
     return _envelope("gates.workspace.apply", result)
-
-
-@method("gates.workspace.approve")
-def _gates_workspace_approve(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
-    _require_desktop(params, "gates.workspace.approve")
-    workspace_id = _require_str(params, "workspace_id")
-    digest = _require_str(params, "digest")
-    approver_id = _require_str(params, "approver_id")
-    result = gate_service.approve_workspace_gate_config(
-        workspace_id,
-        digest,
-        approver_id,
-        requester=str(params.get("requester") or "desktop-user"),
-        channel=str(params.get("channel") or "desktop-gui"),
-    )
-    return _envelope("gates.workspace.approve", result)
 
 
 @method("gates.plan")
@@ -785,122 +751,6 @@ def _gates_run(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
 @method("gates.watch")
 def _gates_watch(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
     return _gates_run_impl("gates.watch", params, ctx)
-
-
-# approval center
-@method("approval.config.get")
-def _approval_config_get(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
-    root = _root_from(params)
-    try:
-        config = approval_config.load_approval_config(root)
-    except ValueError as exc:
-        return _blocked("approval.config.get", "approval.config-invalid", str(exc))
-    if config is None:
-        return envelope_ok("approval.config.get", {"config": None, "default": approval_config.default_approval_config(), "missing": True})
-    errors = approval_config.validate_approval_config(config)
-    return envelope_ok("approval.config.get", {"config": config, "missing": False, "valid": not errors, "errors": errors, "digest": approval_config.approver_config_digest(config)})
-
-
-@method("approval.config.plan")
-def _approval_config_plan(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
-    _require_desktop(params, "approval.config.plan")
-    root = _root_from(params)
-    config = params.get("config")
-    if not isinstance(config, dict):
-        return _blocked("approval.config.plan", "approval.config-invalid", "config object is required")
-    plan, diagnostics = approval_config.plan_approval_config(root, config, reason=str(params.get("reason") or "update approval configuration"))
-    data = plan.to_dict()
-    if plan.blocked:
-        return _envelope(
-            "approval.config.plan",
-            {
-                "status": "blocked",
-                "exit_code": 2,
-                "blocked": True,
-                "plan_id": plan.plan_id,
-                "plan": data,
-                "errors": list(plan.errors),
-                "diagnostics": [item.to_dict() for item in diagnostics],
-            },
-        )
-    save_plan(root, plan, operation="approval.config.apply", extra={"config": config})
-    return _envelope(
-        "approval.config.plan",
-        {"status": "preview", "exit_code": 0, "blocked": False, "plan_id": plan.plan_id, "plan": data, "warnings": plan.warnings, "diagnostics": [item.to_dict() for item in diagnostics]},
-    )
-
-
-@method("approval.config.apply")
-def _approval_config_apply(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
-    _require_desktop(params, "approval.config.apply")
-    root = _root_from(params)
-    plan_id = _require_str(params, "plan_id")
-    outcome = apply_stored_plan(root, plan_id, operation="approval.config.apply")
-    if outcome.get("status") == "ok":
-        try:
-            config = approval_config.load_approval_config(root)
-            digest = approval_config.approver_config_digest(config) if config else None
-            outcome["config_digest"] = digest
-            outcome["audit"] = {"event": "approval.config.updated", "digest": digest, "plan_id": plan_id}
-        except ValueError:
-            pass
-    return _envelope("approval.config.apply", outcome)
-
-
-@method("approval.list")
-def _approval_list(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
-    root = _root_from(params)
-    return envelope_ok("approval.list", approval_center.list_pending(root))
-
-
-@method("approval.preview")
-def _approval_preview(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
-    root = _root_from(params)
-    scope = _require_str(params, "scope")
-    subject_id = str(params.get("subject_id") or params.get("change_id") or "")
-    requester = str(params.get("requester") or "")
-    try:
-        result = approval_center.preview_approval(
-            root,
-            scope=scope,
-            subject_id=subject_id,
-            requester=requester,
-            change_id=params.get("change_id"),
-            artifacts=params.get("artifacts"),
-            digest=params.get("digest"),
-        )
-    except approval_center.ApprovalError as exc:
-        return _blocked("approval.preview", exc.code, exc.message, diagnostics=exc.diagnostics)
-    return envelope_ok("approval.preview", result)
-
-
-@method("approval.apply")
-def _approval_apply(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
-    root = _root_from(params)
-    scope = _require_str(params, "scope")
-    subject_id = str(params.get("subject_id") or params.get("change_id") or "")
-    approver_id = _require_str(params, "approver_id")
-    requester = str(params.get("requester") or "")
-    channel = str(params.get("channel") or "")
-    try:
-        result = approval_center.approve_subject(
-            root,
-            scope=scope,
-            subject_id=subject_id,
-            approver_id=approver_id,
-            requester=requester,
-            channel=channel,
-            attestation_method=str(params.get("attestation_method") or params.get("attestation") or "local-confirm"),
-            change_id=params.get("change_id"),
-            artifacts=params.get("artifacts"),
-            expected_digest=params.get("expected_digest"),
-            digest=params.get("digest"),
-            subject_extra=params.get("subject"),
-        )
-    except approval_center.ApprovalError as exc:
-        return _blocked("approval.apply", exc.code, exc.message, diagnostics=exc.diagnostics)
-    ctx.event("approval.updated", {"scope": scope, "subject_id": subject_id, "approval_id": result["record"]["approval_id"]})
-    return envelope_ok("approval.apply", result)
 
 
 # git
@@ -1453,11 +1303,6 @@ def _support_export(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any
     output = params.get("output")
     result = export_support_bundle(root, output)
     return envelope_ok("support.export", {k: v for k, v in result.items() if k != "manifest"})
-
-
-@method("approval.legacy-env")
-def _approval_legacy_env(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
-    return envelope_ok("approval.legacy-env", legacy_env_validation())
 
 
 # ── transport ───────────────────────────────────────────────────────────────

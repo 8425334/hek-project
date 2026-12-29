@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -17,36 +16,21 @@ from ...kernel.paths import PathSafetyError, ensure_safe_target
 from ...kernel.plan_store import delete_plan, load_plan_record, save_plan
 from ...kernel.versioning import read_version, utc_now
 from ..agent_management.service import analyze_agents, render_root_entry
-from ..approval.protection import check_fitness_protection
 from ..gates.config import GATES_CONFIG_REL, resolve_effective
-from ..onboarding.agent_hooks import desired_claude_hook_settings, inspect_claude_hooks
-from ..onboarding.agent_mcp import desired_agent_mcp_settings, inspect_agent_mcp
 from ..onboarding.legacy_refs import find_stale_references
-from ..onboarding.platform_skills import (
-    inspect_openspec_schema,
-    inspect_platform_skills,
-    legacy_engineering_skill_dirs,
-    openspec_schema_files,
-    platform_skill_files,
-)
 from ..onboarding.service import (
     HEK_VERSION_REL,
     IDENTITY_REL,
-    OFFSET_MARKER,
     PLACEHOLDER_RE,
     POLICY_REL,
     PROJECT_FACT_FILES,
-    KIT_PREFIX,
     KIT_STORAGE_CORE,
     KIT_STORAGE_PROJECT,
     _root_entry_file,
-    _root_entry_template,
     detect,
     kit_fingerprint,
     kit_identity_manifest,
     legacy_active_files,
-    objmarker,
-    render_template,
     sha256_bytes,
     shipped_kit_assets,
     shipped_kit_manifest,
@@ -240,18 +224,6 @@ def diagnose(root: Path | str) -> dict[str, Any]:
                     target=relative,
                 )
             )
-    if not (root / ".hek" / "project" / "approval.yaml").is_file():
-        findings.append(
-            _finding(
-                "approval-config-missing",
-                "approval.config-missing",
-                "manual",
-                "approval",
-                "approval.yaml is not configured",
-                remedy="Configure approvers in the Desktop approval center",
-                target=".hek/project/approval.yaml",
-            )
-        )
     # Placeholders in project facts.
     placeholder_files = list(PROJECT_FACT_FILES) + ["CLAUDE.md", "AGENTS.md", "GEMINI.md"]
     placeholders: list[str] = []
@@ -480,7 +452,7 @@ def diagnose(root: Path | str) -> dict[str, Any]:
         )
     # Gates config validity.
     if (root / GATES_CONFIG_REL).is_file():
-        resolved = resolve_effective(root, require_approval=False)
+        resolved = resolve_effective(root)
         if resolved["blocked"]:
             findings.append(
                 _finding(
@@ -493,22 +465,6 @@ def diagnose(root: Path | str) -> dict[str, Any]:
                     target=GATES_CONFIG_REL,
                 )
             )
-    # Protected fitness control-plane changes without approval.
-    protection = check_fitness_protection(root)
-    if protection["blocked"]:
-        findings.append(
-            _finding(
-                "fitness-change-requires-approval",
-                "approval.fitness-invalid",
-                "manual",
-                "approval",
-                protection["message"],
-                remedy="Approve the protected change in the Desktop approval center",
-            )
-        )
-        for diag in protection.get("diagnostics", []):
-            if diag.get("code") == "approval.legacy-env-deprecated":
-                findings.append(_finding("legacy-env-approval", diag["code"], "informational", "approval", diag["message"], remedy=diag.get("remedy")))
     if not (root / "openspec" / "config.yaml").is_file():
         findings.append(
             _finding(

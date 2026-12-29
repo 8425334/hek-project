@@ -50,7 +50,6 @@ backup.not-found: blocked | Backup not found | Select an existing backup
 gates.config-invalid: blocked | Gate configuration is invalid | Fix gates.yaml and regenerate the plan
 gates.unknown-gate: blocked | Unknown gate id | Use a gate id from the catalog
 gates.dependency-cycle: blocked | Gate dependencies contain a cycle | Remove the cyclic depends_on entries
-gates.approval-required: blocked | High-risk gate configuration change requires GUI approval | Approve the change in the Desktop approval center
 gates.hard-gate-failed: blocked | A hard gate failed | Fix the reported failures and rerun gates
 gates.soft-gate-failed: warning | A soft gate failed | Review the warning and optionally fix it
 gates.tool-missing: warning | A required tool is missing | Install the required toolchain or skip the gate
@@ -63,8 +62,7 @@ gates.legacy-active: blocked | Legacy fitness files require migration | Run the 
 gates.governance-change-required: blocked | Source changes have no complete active OpenSpec change | Create/confirm the requirement in HEK Desktop (or complete the active change with openspec-propose) before editing source files
 gates.archived-change: info | Source changes are covered by an archived OpenSpec change | No action required
 governance.change-incomplete: warning | Active OpenSpec change is missing required artifacts | Complete proposal, specs, design and tasks before implementation
-governance.approval-pending: warning | Active OpenSpec change has no current design approval | Approve the design in the Desktop approval center
-governance.control-path-protected: blocked | Protected HEK approval/control files cannot be edited by agents | Use the Desktop approval center or HEK CLI commands
+governance.control-path-protected: blocked | Protected HEK control files cannot be edited by agents | Use HEK CLI/Desktop flows
 
 # workflow profiles / reflection
 workflow.profile-invalid: blocked | Workflow profile pin is invalid or tampered | Fix governance.json through the Desktop create/upgrade flow
@@ -121,18 +119,6 @@ coordinator.invalid: blocked | Coordinator change is invalid | Fix role, primary
 coordinator.incomplete: blocked | Coordinator change cannot archive before related changes complete | Archive related implementation changes first
 brief.stale: warning | Workspace brief is stale | Regenerate the brief from Desktop
 
-# approval
-approval.config-missing: blocked | approval.yaml is missing | Configure approvers in Desktop first
-approval.config-invalid: blocked | approval.yaml is invalid | Fix the approval configuration
-approval.invalid: blocked | Approval is invalid | Review policy and approver selection
-approval.channel-forbidden: blocked | Approval may only be created from the Desktop GUI | Use the Desktop approval center
-approval.self-approval: blocked | Requester cannot approve their own subject | Select another authorized approver
-approval.approver-not-authorized: blocked | Approver lacks required role or scope | Select an authorized enabled approver
-approval.digest-mismatch: blocked | Approval digest does not match current artifacts | Re-approve in the Desktop approval center
-approval.required: blocked | Approval is required | Approve in the Desktop approval center
-approval.legacy-env-deprecated: warning | Legacy environment variable approval is deprecated | Migrate to a GUI approval record
-approval.legacy-env-unsupported: blocked | Legacy environment variable approval is no longer supported | Approve in the Desktop approval center
-approval.fitness-invalid: blocked | Protected fitness change is not approved | Approve the change in the Desktop approval center
 
 # context
 context.budget: blocked | Context exceeds the input byte budget | Reduce context size

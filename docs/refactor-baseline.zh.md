@@ -1,5 +1,7 @@
 # HEK 重构基线文档：现有功能总结与新工程设计方案
 
+> 注：审批功能（approval center、approval.yaml、approval.json v2、approval.* API/MCP 工具与审批门禁）已在后续重构中移除；本文档中的相关条目仅保留为历史设计记录。
+
 > 用途：在开启新工程重构 Harness Engineering Kit（HEK）之前，完整固定当前项目的功能边界、架构、数据契约与已知问题，作为新工程的输入基线。
 >
 > 基线：`main` @ `3278ca0`，`VERSION=1.0.0`，包含 CHANGELOG `[Unreleased]` 中已落地的本地工作台、版本内容指纹、卸载、自修复、多仓初始化等能力。整理日期：2026-12-24。

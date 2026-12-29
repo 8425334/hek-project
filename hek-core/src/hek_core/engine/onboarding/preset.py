@@ -9,7 +9,6 @@ from typing import Any
 
 from ...adapters.storage.jsonio import read_json
 from ...contracts import validate
-from ...kernel.paths import PathSafetyError, normalize_posix
 from ...kernel.redact import contains_secret_like
 from ...kernel.yaml import YamlError, parse_yaml
 

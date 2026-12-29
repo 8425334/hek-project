@@ -232,7 +232,6 @@ class AgentNormalizeDialogTests(unittest.TestCase):
         self.assertIn(".mcp.json", detail)
         self.assertIn(".agents/skills", detail)
         self.assertTrue(dialog.confirm_button.isEnabled())
-        self.assertFalse(dialog.configure_button.isVisible())
         set_language("zh-CN")
         self.assertEqual(dialog.windowTitle(), "确认 HEK Agent 配置归一化")
         self.assertIn("Agent：claude, codex", dialog.detail_label.text())
@@ -248,11 +247,8 @@ class AgentNormalizeDialogTests(unittest.TestCase):
             def list_pending(self, root):
                 return []
 
-            def preview_approval(self, root, request):
-                return {"status": "error", "errors": ["not used"]}
-
-            def execute(self, root, request, *, approver_id=None):
-                calls.append(("execute", str(root), request.get("request_id"), approver_id))
+            def execute(self, root, request):
+                calls.append(("execute", str(root), request.get("request_id")))
                 return {"status": "ok", "plan_id": "plan-1"}
 
             def reject(self, root, request_id):
@@ -274,7 +270,7 @@ class AgentNormalizeDialogTests(unittest.TestCase):
             dialog.confirm_button.click()
             self.assertTrue(_wait(lambda: any(call[0] == "execute" for call in calls)))
             self.assertTrue(_wait(lambda: flow.dialog is None))
-            self.assertIn(("execute", str(root), "req-agent-dialog", None), calls)
+            self.assertIn(("execute", str(root), "req-agent-dialog"), calls)
 
 
 if __name__ == "__main__":

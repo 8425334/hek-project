@@ -8,18 +8,15 @@ import re
 from pathlib import Path
 from typing import Any
 
-from ...adapters.storage.jsonio import read_json, write_json
 from ...config import assets_root, global_dir
 from ...contracts import validate
 from ...kernel.apply import bind_plan
-from ...kernel.diagnostics import BLOCKED, WARNING, Diagnostic
+from ...kernel.diagnostics import BLOCKED, Diagnostic
 from ...kernel.operation import Action, Plan
 from ...kernel.yaml import YamlError, dump_yaml, parse_yaml
-from ...kernel.versioning import utc_now
-from .catalog import CatalogError, catalog_digest, detect_stacks, manifests
+from .catalog import catalog_digest, detect_stacks, manifests
 
 GATES_CONFIG_REL = ".hek/project/gates.yaml"
-APPROVALS_DIR = ".hek/state/approvals"
 DEFAULT_PRESET = "standard"
 GLOBAL_GATES_DIRNAME = "gates-config"
 GLOBAL_GATES_FILE = "gates.yaml"
@@ -246,20 +243,9 @@ RELAXABLE_PARAMS = {"minimum_percent", "max_params", "max_lines", "max_props", "
 
 
 def config_digest(config: dict[str, Any]) -> str:
-    """Digest of the proposed project gate configuration (for gate_config approval)."""
+    """Digest of the proposed project gate configuration."""
     payload = json.dumps(config, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     return "sha256:" + hashlib.sha256(payload).hexdigest()
-
-
-def _verify_gate_config_approval(root: Path, digest: str) -> tuple[bool, str | None]:
-    """Verify a digest-bound GUI gate_config approval record exists."""
-    from ..approval.center import verify_scope_approval
-
-    result = verify_scope_approval(Path(root), scope="gate_config", digest=digest)
-    if result["ok"]:
-        record = result.get("record") or {}
-        return True, record.get("approval_id")
-    return False, None
 
 
 def _custom_gate_manifest(custom: dict[str, Any]) -> dict[str, Any]:
@@ -393,58 +379,6 @@ def workspace_gates_risk(config: dict[str, Any]) -> tuple[list[str], list[dict[s
     return _layer_gates_risk(config, layer="workspace")
 
 
-def _global_approval_path(digest: str) -> Path:
-    hex_digest = digest.split(":", 1)[-1][:16]
-    return global_gates_root() / APPROVALS_DIR / f"gate-config-global-{hex_digest}.json"
-
-
-def record_global_gate_config_approval(
-    digest: str,
-    approver_id: str,
-    *,
-    requester: str = "desktop-user",
-    channel: str = "desktop-gui",
-) -> dict[str, Any]:
-    """Write a digest-bound global gate_config approval (Desktop GUI only)."""
-    if channel not in ("desktop-gui",):
-        raise GatesConfigError("gates.approval-channel", "global gate_config approval requires the desktop-gui channel")
-    if not digest or not str(approver_id or "").strip():
-        raise GatesConfigError("approval.invalid", "digest and approver_id are required")
-    record = {
-        "schema_version": 2,
-        "kind": "approval",
-        "scope": "gate_config",
-        "subject_id": "global-gates.yaml",
-        "digest": digest,
-        "approver_id": str(approver_id).strip(),
-        "approvers": [{"id": str(approver_id).strip(), "roles": ["global-admin"], "scopes": ["gate_config"]}],
-        "requester": requester,
-        "channel": channel,
-        "attestation": "local-confirm",
-        "created_at": utc_now(),
-    }
-    path = _global_approval_path(digest)
-    write_json(path, record)
-    return record
-
-
-def verify_global_gate_config_approval(digest: str) -> tuple[bool, str | None]:
-    path = _global_approval_path(digest)
-    if not path.is_file():
-        return False, None
-    try:
-        record = read_json(path)
-    except (OSError, ValueError):
-        return False, None
-    if not isinstance(record, dict):
-        return False, None
-    if record.get("scope") != "gate_config" or record.get("digest") != digest:
-        return False, None
-    if record.get("channel") != "desktop-gui" or not str(record.get("approver_id") or "").strip():
-        return False, None
-    return True, str(record.get("approver_id"))
-
-
 def validate_workspace_id(workspace_id: str) -> str:
     """Validate a HEK workspace id used for workspace-scoped gates config."""
     value = str(workspace_id or "").strip()
@@ -486,63 +420,10 @@ def validate_workspace_config(config: dict[str, Any]) -> list[str]:
     return errors
 
 
-def _workspace_approval_path(workspace_id: str, digest: str) -> Path:
-    hex_digest = digest.split(":", 1)[-1][:16]
-    return workspace_gates_root(workspace_id) / "approvals" / f"gate-config-workspace-{hex_digest}.json"
-
-
-def record_workspace_gate_config_approval(
-    workspace_id: str,
-    digest: str,
-    approver_id: str,
-    *,
-    requester: str = "desktop-user",
-    channel: str = "desktop-gui",
-) -> dict[str, Any]:
-    """Write a digest-bound workspace gate_config approval (Desktop GUI only)."""
-    if channel not in ("desktop-gui",):
-        raise GatesConfigError("gates.approval-channel", "workspace gate_config approval requires the desktop-gui channel")
-    if not digest or not str(approver_id or "").strip():
-        raise GatesConfigError("approval.invalid", "digest and approver_id are required")
-    record = {
-        "schema_version": 2,
-        "kind": "approval",
-        "scope": "gate_config",
-        "subject_id": "workspace-gates.yaml",
-        "digest": digest,
-        "approver_id": str(approver_id).strip(),
-        "approvers": [{"id": str(approver_id).strip(), "roles": ["workspace-admin"], "scopes": ["gate_config"]}],
-        "requester": requester,
-        "channel": channel,
-        "attestation": "local-confirm",
-        "created_at": utc_now(),
-    }
-    path = _workspace_approval_path(workspace_id, digest)
-    write_json(path, record)
-    return record
-
-
-def verify_workspace_gate_config_approval(workspace_id: str, digest: str) -> tuple[bool, str | None]:
-    path = _workspace_approval_path(workspace_id, digest)
-    if not path.is_file():
-        return False, None
-    try:
-        record = read_json(path)
-    except (OSError, ValueError):
-        return False, None
-    if not isinstance(record, dict):
-        return False, None
-    if record.get("scope") != "gate_config" or record.get("digest") != digest:
-        return False, None
-    if record.get("channel") != "desktop-gui" or not str(record.get("approver_id") or "").strip():
-        return False, None
-    return True, str(record.get("approver_id"))
-
-
 def plan_workspace_gates_config(
     workspace_id: str, new_config: dict[str, Any], *, reason: str = "update workspace default gates config"
 ) -> Plan:
-    """Build a bound Plan writing the workspace default gates config (GUI-approved if high-risk)."""
+    """Build a bound Plan writing the workspace default gates config."""
     key = validate_workspace_id(workspace_id)
     root = workspace_gates_root(key)
     errors = validate_workspace_config(new_config)
@@ -556,17 +437,6 @@ def plan_workspace_gates_config(
         plan.blocked = True
         plan.errors = errors
         return plan
-    digest = config_digest(new_config)
-    if risk:
-        approved, _approval_id = verify_workspace_gate_config_approval(key, digest)
-        if not approved:
-            plan.status = "blocked"
-            plan.blocked = True
-            details = "; ".join(f"{entry['gate_id']} ({', '.join(entry['reasons'])})" for entry in risk)
-            plan.errors = [
-                f"gates.approval-required: high-risk workspace default gates configuration requires Desktop GUI approval: {details}"
-            ]
-            return plan
     target = f"{key}.yaml"
     content = dump_yaml(new_config)
     existing = root / target
@@ -599,13 +469,11 @@ def resolve_effective(
     global_config: dict[str, Any] | None = None,
     workspace_id: str | None = None,
     workspace_config: dict[str, Any] | None = None,
-    require_approval: bool = True,
 ) -> dict[str, Any]:
     """Merge preset, manifests, detected stacks and gates.yaml into effective gates.
 
     Returns ``{"effective": ..., "diagnostics": [...], "blocked": bool,
-    "high_risk": [...]}``. High-risk overrides without a bound GUI approval
-    record block resolution with ``gates.approval-required``.
+    "high_risk": [...]}``.
     """
     root = Path(root)
     diagnostics: list[Diagnostic] = []
@@ -863,60 +731,6 @@ def resolve_effective(
     proposed_digest = config_digest(project_cfg)
     global_digest = config_digest(global_cfg) if global_cfg is not None else None
     workspace_digest = config_digest(workspace_cfg) if workspace_cfg is not None else None
-    approval_id: str | None = None
-    global_approval_id: str | None = None
-    workspace_approval_id: str | None = None
-    project_risk = [entry for entry in high_risk if entry.get("layer") not in ("global", "workspace")]
-    global_risk = [entry for entry in high_risk if entry.get("layer") == "global"]
-    workspace_risk = [entry for entry in high_risk if entry.get("layer") == "workspace"]
-    if require_approval and project_risk:
-        approved, approval_id = _verify_gate_config_approval(root, proposed_digest)
-        if not approved:
-            details = "; ".join(f"{entry['gate_id']} ({', '.join(entry['reasons'])})" for entry in project_risk)
-            diagnostics.append(
-                Diagnostic(
-                    "gates.approval-required",
-                    BLOCKED,
-                    f"high-risk gate configuration requires Desktop GUI approval: {details}",
-                    area="gates",
-                    remedy="Open the Desktop approval center, approve scope gate_config for this configuration digest, then regenerate the plan.",
-                )
-            )
-    if require_approval and global_risk and global_digest:
-        approved_global, global_approval_id = verify_global_gate_config_approval(global_digest)
-        if not approved_global:
-            details = "; ".join(f"{entry['gate_id']} ({', '.join(entry['reasons'])})" for entry in global_risk)
-            diagnostics.append(
-                Diagnostic(
-                    "gates.approval-required",
-                    BLOCKED,
-                    f"high-risk global general gates configuration requires Desktop GUI approval: {details}",
-                    area="gates",
-                    remedy="Confirm the high-risk change in Settings (Desktop GUI), then regenerate the plan.",
-                )
-            )
-    if require_approval and workspace_risk and workspace_digest:
-        approved_workspace = False
-        if workspace_key:
-            try:
-                approved_workspace, workspace_approval_id = verify_workspace_gate_config_approval(
-                    workspace_key, workspace_digest
-                )
-            except GatesConfigError:
-                approved_workspace, workspace_approval_id = False, None
-        if not approved_workspace:
-            details = "; ".join(
-                f"{entry['gate_id']} ({', '.join(entry['reasons'])})" for entry in workspace_risk
-            )
-            diagnostics.append(
-                Diagnostic(
-                    "gates.approval-required",
-                    BLOCKED,
-                    f"high-risk workspace default gates configuration requires Desktop GUI approval: {details}",
-                    area="gates",
-                    remedy="Confirm the high-risk change in Workspace Settings (Desktop GUI), then regenerate the plan.",
-                )
-            )
     if any(item.level == BLOCKED for item in diagnostics):
         blocked: dict[str, Any] = {
             "effective": None,
@@ -925,7 +739,6 @@ def resolve_effective(
             "high_risk": high_risk,
             "config_digest": proposed_digest,
             "global_config_digest": global_digest,
-            "approval_id": approval_id or global_approval_id or workspace_approval_id,
         }
         if workspace_digest is not None:
             blocked["workspace_config_digest"] = workspace_digest
@@ -971,7 +784,6 @@ def resolve_effective(
         "high_risk": high_risk,
         "config_digest": proposed_digest,
         "global_config_digest": global_digest,
-        "approval_id": approval_id or global_approval_id or workspace_approval_id,
         "global_config": global_cfg,
     }
     if workspace_digest is not None:
@@ -1003,7 +815,7 @@ def effective_summary(root: Path, *, workspace_id: str | None = None) -> dict[st
 
 
 def plan_gates_config(root: Path, new_config: dict[str, Any], *, reason: str = "update gates config") -> Plan:
-    """Build a bound Plan for writing gates.yaml (blocked if invalid/high-risk unapproved)."""
+    """Build a bound Plan for writing gates.yaml (blocked if invalid)."""
     root = Path(root)
     errors = validate_config(new_config)
     plan = Plan(project_root=str(root), status="preview", actions=[])
@@ -1060,17 +872,6 @@ def plan_global_gates_config(
         plan.blocked = True
         plan.errors = errors
         return plan
-    digest = config_digest(new_config)
-    if risk:
-        approved, _approval_id = verify_global_gate_config_approval(digest)
-        if not approved:
-            plan.status = "blocked"
-            plan.blocked = True
-            details = "; ".join(f"{entry['gate_id']} ({', '.join(entry['reasons'])})" for entry in risk)
-            plan.errors = [
-                f"gates.approval-required: high-risk global general gates configuration requires Desktop GUI approval: {details}"
-            ]
-            return plan
     target = GLOBAL_GATES_FILE
     content = dump_yaml(new_config)
     existing = root / target
@@ -1121,15 +922,11 @@ __all__ = [
     "plan_gates_config",
     "plan_global_gates_config",
     "plan_workspace_gates_config",
-    "record_global_gate_config_approval",
-    "record_workspace_gate_config_approval",
     "resolve_effective",
     "validate_config",
     "validate_global_config",
     "validate_workspace_config",
     "validate_workspace_id",
-    "verify_global_gate_config_approval",
-    "verify_workspace_gate_config_approval",
     "workspace_gates_config_path",
     "workspace_gates_risk",
     "workspace_gates_root",

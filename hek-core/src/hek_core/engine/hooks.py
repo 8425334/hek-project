@@ -35,7 +35,8 @@ def _project_root(payload: dict[str, Any]) -> Path | None:
     except OSError:
         return None
     for candidate in (start, *start.parents):
-        if (candidate / ".hek").is_dir():
+        hek_dir = candidate / ".hek"
+        if hek_dir.is_dir() and ((hek_dir / "VERSION").is_file() or (hek_dir / "project").is_dir()):
             return candidate
     return None
 
@@ -51,7 +52,7 @@ def _block_message(outcome: dict[str, Any]) -> str:
             line += f" | remedy: {remedy}"
         lines.append(line)
     lines.append(
-        "Read the engineering Skill via HEK MCP (resource hek://skill/engineering or tool hek_skill_read) and query the effective workflow profile via hek_workflow_profile/hek_lifecycle_change: before a requirement exists discuss read-only and submit a draft with hek_requirement_propose for Desktop confirmation; after creation follow openspec-explore -> openspec-propose -> design confirmation -> openspec-apply-change. Never directly edit HEK-managed agent configuration files; inspect agent drift read-only with hek_agent_status and wait for Desktop confirmation."
+        "Read the engineering Skill via HEK MCP (resource hek://skill/engineering or tool hek_skill_read) and query the effective workflow profile via hek_workflow_profile and hek_requirement_overview: before a requirement exists discuss read-only and submit a draft with hek_requirement_propose for Desktop confirmation; after creation follow openspec-explore -> openspec-propose -> design confirmation -> openspec-apply-change. Never directly edit HEK-managed agent configuration files; inspect agent drift read-only with hek_agent_status and wait for Desktop confirmation."
     )
     return "\n".join(lines) + "\n"
 
@@ -87,8 +88,8 @@ def run_claude_pre_tool(stdin_text: str) -> tuple[int, str, str]:
                     {
                         "code": "governance.control-path-protected",
                         "level": "blocked",
-                        "message": f"agent edits to protected HEK approval/control file are blocked: {relative}",
-                        "remedy": "Use the Desktop approval center or HEK CLI commands instead of editing HEK-owned files",
+                        "message": f"agent edits to protected HEK control file are blocked: {relative}",
+                        "remedy": "Use HEK CLI/Desktop flows instead of editing HEK-owned files",
                     }
                 ]
             }
@@ -99,7 +100,6 @@ def run_claude_pre_tool(stdin_text: str) -> tuple[int, str, str]:
         outcome = evaluate_requirement_governance(
             root,
             commit_paths=[relative],
-            require_approval=True,
             allow_archived=False,
         )
     except Exception as exc:  # noqa: BLE001 - hook boundary, non-blocking error
@@ -119,7 +119,7 @@ def run_claude_stop(stdin_text: str) -> tuple[int, str, str]:
     if root is None:
         return 0, "", ""
     try:
-        outcome = evaluate_requirement_governance(root, require_approval=True)
+        outcome = evaluate_requirement_governance(root)
     except Exception as exc:  # noqa: BLE001 - hook boundary, non-blocking error
         return 1, "", f"HEK governance hook error: {exc}\n"
     if outcome["status"] == "failed":

@@ -1,7 +1,7 @@
 """Dependency-free YAML subset parser/serializer.
 
 HEK Core must stay zero third-party dependency. Project facts (identity.yaml,
-gates.yaml, approval.yaml, agent-policy.yaml, gate manifests) use a simple
+gates.yaml, agent-policy.yaml, gate manifests) use a simple
 YAML subset: nested mappings/lists, flow collections, quoted/plain scalars,
 comments and block scalars. This module implements that subset deterministically.
 """

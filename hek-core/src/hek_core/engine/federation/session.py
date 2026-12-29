@@ -127,7 +127,7 @@ def build_session(workspace_id: str, *, root: Path | str | None = None, binding:
         f"Workspace session {workspace_id}\n"
         f"Primary repository: {primary_path} ({primary_unit})\n"
         f"Writable members: {', '.join(writable)}\n"
-        "Read `hek workspace brief --json` first; each target repository keeps its own gates, approvals and evidence. "
+        "Read `hek workspace brief --json` first; each target repository keeps its own gates and evidence. "
         "Writes outside bound member repositories or into nested repositories are blocked."
     )
     return {

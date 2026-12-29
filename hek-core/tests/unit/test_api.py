@@ -13,7 +13,6 @@ from tests.support import (
     git_repo,
     init_project,
     isolated_env,
-    standard_approval_config,
 )
 
 from hek_core.api.server import HANDLERS, ServerContext, handle_message, methods, serve_stdio
@@ -114,7 +113,6 @@ class ApiTests(unittest.TestCase):
             "preset.validate", "preset.export",
             "repair.diagnose", "repair.apply", "uninstall.plan", "uninstall.apply",
             "gates.catalog", "gates.detect", "gates.explain", "gates.status", "gates.plan", "gates.apply", "gates.run", "gates.watch",
-            "approval.config.get", "approval.config.plan", "approval.config.apply", "approval.list", "approval.preview", "approval.apply",
             "git.status", "git.diff", "git.commit",
             "workspace.list", "workspace.get", "workspace.validate", "workspace.create", "workspace.update", "workspace.remove",
             "workspace.relink", "workspace.apply-binding", "workspace.brief", "workspace.status", "workspace.verify", "workspace.compat",
@@ -142,7 +140,6 @@ class ApiTests(unittest.TestCase):
                     "agent": "claude",
                     "tier": 2,
                     "project_facts": {"name": "API Project", "owner": "team", "commands": {"test": "true"}},
-                    "approval_config": standard_approval_config(),
                 },
             )["result"]
             self.assertEqual(planned["status"], "preview", planned.get("errors"))
@@ -216,35 +213,23 @@ class ApiTests(unittest.TestCase):
             self.assertIn(run["status"], ("ok", "blocked", "passed", "passed_with_warnings", "error"))
             watch = self._request("gates.watch", {"path": str(root), "stage": "review", "tier": "fast", "workspace_id": "ws-api"})["result"]
             self.assertIn(watch["status"], ("ok", "blocked", "passed", "passed_with_warnings", "error"))
-            # High-risk workspace plan returns blocked data with digest and approval required.
+            # High-risk workspace plan returns high_risk metadata and previews without approval gating.
             dangerous = {
                 "schema_version": 1,
                 "preset": "standard",
                 "auto_detect": True,
                 "gates": {"common.sdd-quality": {"enabled": False}},
             }
-            blocked = self._request(
+            planned_risky = self._request(
                 "gates.workspace.plan",
                 {"workspace_id": "ws-api", "config": dangerous, "channel": "desktop-gui"},
             )["result"]
-            self.assertEqual(blocked["status"], "blocked")
-            self.assertEqual(blocked["data"]["status"], "blocked")
-            digest = blocked["data"]["config_digest"]
-            self.assertTrue(blocked["data"]["high_risk"])
-            self.assertTrue(any("gates.approval-required" in str(e) for e in blocked["data"].get("errors", [])))
-            approved = self._request(
-                "gates.workspace.approve",
-                {
-                    "workspace_id": "ws-api",
-                    "digest": digest,
-                    "approver_id": "alice",
-                    "channel": "desktop-gui",
-                },
-            )["result"]
-            self.assertEqual(approved["status"], "ok")
-            self.assertEqual(approved["data"]["status"], "ok")
+            self.assertEqual(planned_risky["status"], "preview", planned_risky.get("errors"))
+            self.assertEqual(planned_risky["data"]["status"], "preview")
+            self.assertTrue(planned_risky["data"]["high_risk"])
+            self.assertTrue(planned_risky["data"]["config_digest"].startswith("sha256:"))
 
-    def test_gates_plan_approval_apply_and_run_progress_cancel(self) -> None:
+    def test_gates_plan_apply_and_run_progress_cancel(self) -> None:
         with tempfile.TemporaryDirectory() as directory, isolated_env():
             root = Path(directory) / "gates-api"
             init_project(root, unit_id="gates-api", workspace_id="ws-api", commit=True)
@@ -252,27 +237,8 @@ class ApiTests(unittest.TestCase):
             (root / "src" / "app.py").write_text('"""App."""\n\ndef run():\n    """Run."""\n    return 1\n', encoding="utf-8")
             commit_all(root, "app")
             dangerous = {"schema_version": 1, "preset": "standard", "auto_detect": True, "gates": {"common.sdd-quality": {"enabled": False}}}
-            planned = self._request("gates.plan", {"path": str(root), "config": dangerous})["result"]
-            self.assertEqual(planned["status"], "blocked")
-            self.assertEqual(planned["error_code"], "gates.approval-required")
-            digest = planned["data"]["config_digest"]
-            preview = self._request("approval.preview", {"path": str(root), "scope": "gate_config", "subject_id": "gates.yaml", "requester": "agent", "digest": digest})["result"]
-            self.assertEqual(preview["status"], "ok")
-            approved = self._request(
-                "approval.apply",
-                {
-                    "path": str(root),
-                    "scope": "gate_config",
-                    "subject_id": "gates.yaml",
-                    "approver_id": "alice",
-                    "requester": "agent",
-                    "channel": "desktop-gui",
-                    "digest": digest,
-                },
-            )["result"]
-            self.assertEqual(approved["status"], "ok", approved.get("errors"))
             planned_ok = self._request("gates.plan", {"path": str(root), "config": dangerous})["result"]
-            self.assertEqual(planned_ok["status"], "preview")
+            self.assertEqual(planned_ok["status"], "preview", planned_ok.get("errors"))
             applied = self._request("gates.apply", {"path": str(root), "plan_id": planned_ok["data"]["plan_id"]})["result"]
             self.assertEqual(applied["status"], "ok")
             # Idempotency: reapplying the consumed plan fails closed.
@@ -328,38 +294,6 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(conflict["status"], "conflict")
             self.assertEqual(conflict["error_code"], "operation.conflict")
             self.assertEqual(conflict["exit_code"], 2)
-
-    def test_approval_apply_rejects_cli_channel(self) -> None:
-        with tempfile.TemporaryDirectory() as directory, isolated_env():
-            root = Path(directory) / "approval-api"
-            init_project(root, unit_id="approval-api", workspace_id="ws-approval-api", commit=True)
-            create_change(root, "add-one")
-            preview = self._request("approval.preview", {"path": str(root), "scope": "design", "change_id": "add-one", "subject_id": "add-one", "requester": "agent"})["result"]
-            self.assertEqual(preview["status"], "ok")
-            denied = self._request(
-                "approval.apply",
-                {"path": str(root), "scope": "design", "change_id": "add-one", "subject_id": "add-one", "approver_id": "alice", "requester": "agent", "channel": "cli", "expected_digest": preview["data"]["digest"]},
-            )["result"]
-            self.assertEqual(denied["status"], "blocked")
-            self.assertEqual(denied["error_code"], "approval.channel-forbidden")
-            accepted = self._request(
-                "approval.apply",
-                {"path": str(root), "scope": "design", "change_id": "add-one", "subject_id": "add-one", "approver_id": "alice", "requester": "agent", "channel": "desktop-gui", "expected_digest": preview["data"]["digest"]},
-            )["result"]
-            self.assertEqual(accepted["status"], "ok")
-            listed = self._request("approval.list", {"path": str(root)})["result"]
-            self.assertEqual(listed["status"], "ok")
-            self.assertTrue(any(item["subject"] == "add-one" and item["status"] == "approved" for item in listed["data"]["items"]))
-            config_get = self._request("approval.config.get", {"path": str(root)})["result"]
-            self.assertEqual(config_get["status"], "ok")
-            config = config_get["data"]["config"]
-            config["approvers"].append({"id": "carol", "name": "Carol", "roles": ["tech-lead"], "scopes": ["design"], "enabled": True})
-            denied_plan = self._request("approval.config.plan", {"path": str(root), "config": config})
-            self.assertEqual(denied_plan["error"]["code"], -32001)
-            cfg_plan = self._request("approval.config.plan", {"path": str(root), "config": config, "channel": "desktop"})["result"]
-            self.assertEqual(cfg_plan["status"], "preview")
-            cfg_applied = self._request("approval.config.apply", {"path": str(root), "plan_id": cfg_plan["data"]["plan_id"], "channel": "desktop"})["result"]
-            self.assertEqual(cfg_applied["status"], "ok")
 
     def test_git_and_workspace_and_backup_api(self) -> None:
         with tempfile.TemporaryDirectory() as directory, isolated_env():

@@ -11,9 +11,8 @@ from typing import Any, Callable
 from ... import KIT_VERSION
 from ...adapters.storage.jsonio import read_json, write_json
 from ...contracts.legacy import LegacyReadError
-from ...kernel.git import GitError, is_git_repo, run_git
+from ...kernel.git import GitError, run_git
 from ...kernel.versioning import read_version, utc_now
-from ..approval.center import list_pending
 from ..gitops import commit_summary, git_status
 from ..gates.config import resolve_effective
 from ..gates.runner import GatesRunCancelled, run_gates
@@ -81,7 +80,6 @@ def cache_key(workspace_id: str, binding: dict[str, Any]) -> str:
             active,
             _tree_sig(changes) if changes.is_dir() else "absent",
             _tree_sig(path / ".hek" / "state" / "gates") if (path / ".hek" / "state" / "gates").is_dir() else "absent",
-            _tree_sig(path / ".hek" / "state" / "approvals") if (path / ".hek" / "state" / "approvals").is_dir() else "absent",
             head,
             branch,
             hashlib.sha256(porcelain.encode("utf-8")).hexdigest(),
@@ -119,20 +117,6 @@ def _unit_changes(root: Path, unit_id: str, workspace_id: str) -> list[dict[str,
         workspace = workspace_block(change)
         role = workspace.get("role") if workspace else "independent"
         scope = "coordinator" if role == "coordinator" else "design"
-        approval_state = "pending"
-        approval_diag: list[dict[str, Any]] = []
-        try:
-            from ..approval.center import verify_approval
-
-            verification = verify_approval(root, scope=scope, change_id=change.name)
-            if verification["ok"]:
-                approval_state = "approved"
-            elif verification["path"]:
-                approval_state = "invalid"
-                approval_diag = verification["diagnostics"]
-        except Exception as exc:  # noqa: BLE001 - board is read-only/best-effort
-            approval_state = "invalid"
-            approval_diag = [{"code": "approval.invalid", "level": "warning", "message": str(exc)}]
         gates_state: dict[str, Any] | None = None
         evidence = change / "evidence" / "gates-review.json"
         if evidence.is_file():
@@ -163,8 +147,6 @@ def _unit_changes(root: Path, unit_id: str, workspace_id: str) -> list[dict[str,
                 "has_tasks": "tasks.md" in files,
                 "spec_count": specs,
                 "tasks": _tasks_progress(change),
-                "approval_status": approval_state,
-                "approval_diagnostics": approval_diag,
                 "gates": gates_state,
                 "path": f"openspec/changes/{change.name}",
                 "related_changes": (workspace or {}).get("related_changes", []) if workspace else [],
@@ -191,7 +173,6 @@ def _collect_unit(unit: dict[str, Any], workspace_id: str, primary_unit_id: str)
         "changes": [],
         "total_changes": 0,
         "git": None,
-        "approvals": [],
         "gate_config": None,
         "brief": None,
         "diagnostics": [],
@@ -223,12 +204,7 @@ def _collect_unit(unit: dict[str, Any], workspace_id: str, primary_unit_id: str)
         except Exception:  # noqa: BLE001
             entry["git"] = None
         try:
-            pending = list_pending(path)
-            entry["approvals"] = pending.get("items", [])
-        except Exception:  # noqa: BLE001
-            entry["approvals"] = []
-        try:
-            resolved = resolve_effective(path, require_approval=False, workspace_id=workspace_id)
+            resolved = resolve_effective(path, workspace_id=workspace_id)
             if not resolved["blocked"]:
                 groups: dict[str, int] = {"common": 0, "frontend": 0, "backend": 0, "custom": 0}
                 enabled_total = 0
@@ -307,7 +283,6 @@ def _build_board(workspace_id: str, binding: dict[str, Any]) -> dict[str, Any]:
         "coordination": {"ok": coordination.get("ok", False), "diagnostics": coordination.get("diagnostics", [])},
         "contracts": contracts["contracts"],
         "contract_edges": contracts["edges"],
-        "approvals": [item for unit in units for item in unit.get("approvals", [])],
         "sessions": sessions,
         "changes_total": len(all_changes),
         "extensions": {},

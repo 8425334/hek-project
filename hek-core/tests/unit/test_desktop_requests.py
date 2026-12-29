@@ -88,10 +88,6 @@ class DesktopRequestQueueTests(unittest.TestCase):
                 ("onboarding.install", {**base, "extra": 1}, "request.params-invalid"),
                 ("onboarding.install", {**base, "project_facts": {"blob": "x" * 9000}}, "request.params-invalid"),
                 ("onboarding.install", {**base, "project_facts": ["not", "object"]}, "request.params-invalid"),
-                ("approval.apply", {"scope": "design"}, "request.params-invalid"),
-                ("approval.apply", {"scope": "unknown", "change_id": "feat-a"}, "request.params-invalid"),
-                ("approval.apply", {"scope": "design", "change_id": "../bad"}, "request.params-invalid"),
-                ("approval.apply", {"scope": "gate_config", "subject_id": "g", "reason": "x" * 600}, "request.params-invalid"),
                 ("requirement.draft", {}, "request.params-invalid"),
                 ("requirement.draft", {"change_id": "Bad", "description": "d", "summary": "s"}, "request.params-invalid"),
                 ("requirement.draft", {"change_id": "ok-id", "description": "d"}, "request.params-invalid"),
@@ -107,51 +103,12 @@ class DesktopRequestQueueTests(unittest.TestCase):
                         dr.create_request(root, operation, params)
                     self.assertEqual(ctx.exception.code, code)
             with self.assertRaises(dr.RequestError) as ctx:
-                dr.create_request(Path(directory) / "missing", "approval.apply", {"scope": "gate_config", "subject_id": "g"})
+                dr.create_request(Path(directory) / "missing", "onboarding.install", {"agent": "claude", "workspace_id": "ws-x"})
             self.assertEqual(ctx.exception.code, "project.root-missing")
 
-    def test_approval_request_and_mcp_tools(self) -> None:
+    def test_install_request_and_mcp_tools(self) -> None:
         with tempfile.TemporaryDirectory() as directory, isolated_env():
-            root = git_repo(Path(directory) / "request-approval")
-            envelope = call_tool(
-                "hek_desktop_request_approval",
-                {
-                    "path": str(root),
-                    "scope": "design",
-                    "change_id": "feature-a",
-                    "requester": "alice-agent",
-                    "reason": "design ready",
-                },
-            )
-            self.assertEqual(envelope["status"], "ok", envelope.get("errors"))
-            record = envelope["data"]
-            self.assertEqual(record["status"], "pending")
-            self.assertEqual(record["operation"], "approval.apply")
-            self.assertEqual(record["params"]["subject_id"], "feature-a")
-            self.assertEqual(record["params"]["requester"], "alice-agent")
-            self.assertEqual(record["params"]["reason"], "design ready")
-            self.assertIn("Desktop", record["next"])
-            request_id = record["request_id"]
-
-            status = call_tool(
-                "hek_desktop_request_status",
-                {"path": str(root), "request_id": request_id},
-            )
-            self.assertEqual(status["status"], "ok")
-            self.assertEqual(status["data"]["status"], "pending")
-            listed = call_tool(
-                "hek_desktop_request_list",
-                {"path": str(root), "status": "pending"},
-            )
-            self.assertEqual(listed["status"], "ok")
-            self.assertEqual(listed["data"]["count"], 1)
-            cancelled = call_tool(
-                "hek_desktop_request_cancel",
-                {"path": str(root), "request_id": request_id},
-            )
-            self.assertEqual(cancelled["status"], "ok")
-            self.assertEqual(cancelled["data"]["status"], "cancelled")
-
+            root = git_repo(Path(directory) / "request-install-mcp")
             install = call_tool(
                 "hek_desktop_request_install",
                 {
@@ -162,8 +119,18 @@ class DesktopRequestQueueTests(unittest.TestCase):
                 },
             )
             self.assertEqual(install["status"], "ok", install.get("errors"))
-            self.assertEqual(install["data"]["operation"], "onboarding.install")
-            self.assertEqual(install["data"]["params"]["unit_id"], "req-unit")
+            record = install["data"]
+            self.assertEqual(record["status"], "pending")
+            self.assertEqual(record["operation"], "onboarding.install")
+            self.assertEqual(record["params"]["unit_id"], "req-unit")
+            request_id = record["request_id"]
+
+            status = call_tool(
+                "hek_desktop_request_status",
+                {"path": str(root), "request_id": request_id},
+            )
+            self.assertEqual(status["status"], "ok")
+            self.assertEqual(status["data"]["status"], "pending")
             invalid = call_tool(
                 "hek_desktop_request_install",
                 {"path": str(root), "agent": "nope", "workspace_id": "ws-req"},
@@ -576,11 +543,6 @@ class DesktopRequestQueueTests(unittest.TestCase):
                     {"path": str(root), "request_id": record["request_id"]},
                 )
                 self.assertEqual(status["data"]["result"]["selected"], ["dev"])
-                cancelled = call_tool(
-                    "hek_desktop_request_cancel",
-                    {"path": str(root), "request_id": "req-does-not-exist"},
-                )
-                self.assertEqual(cancelled["status"], "blocked")
 
 
 if __name__ == "__main__":

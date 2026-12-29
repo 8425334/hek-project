@@ -281,26 +281,6 @@ def check_phase(
         spec_files = list(specs_dir.rglob("*.md")) if specs_dir.is_dir() else []
         if not spec_files and not skip_specs:
             diagnostics.append(_diag("spec.missing", "at least one local spec is required under specs/**/*.md", area="lifecycle"))
-    if phase in ("EXECUTE", "REVIEW", "SYNC", "ARCHIVE") and rules["approval_required"]:
-        from ..approval.center import verify_approval
-
-        scope = "coordinator" if workspace and workspace.get("role") == "coordinator" else "design"
-        try:
-            verification = verify_approval(root, scope=scope, change_id=change_id)
-        except Exception as exc:  # noqa: BLE001 - phase check must stay deterministic
-            verification = {
-                "ok": False,
-                "diagnostics": [
-                    _diag(
-                        "approval.invalid",
-                        f"cannot verify approval: {exc}",
-                        area="approval",
-                        remedy="Create the change artifacts and approve the design in the Desktop approval center",
-                    )
-                ],
-            }
-        if not verification["ok"]:
-            diagnostics.extend(verification["diagnostics"])
     if phase in ("REVIEW", "SYNC"):
         stage = "review" if phase == "REVIEW" else "sync"
         if stage in rules["gate_stages"]:

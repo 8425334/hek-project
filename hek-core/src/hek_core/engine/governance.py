@@ -1,10 +1,7 @@
 """Requirement-governance facts shared by gates and agent runtime hooks.
 
 This module answers one deterministic question: are source-code changes in the
-repository covered by a complete active OpenSpec change and, when an approval is
-required, a current design approval backed by a valid ``approval.yaml``? A
-missing or invalid approval configuration fails closed instead of silently
-skipping the approval requirement. It is used by
+repository covered by a complete active OpenSpec change? It is used by
 ``common.requirement-governance`` / ``backend.java.requirement-governance`` and
 by the Claude Code PreToolUse/Stop hooks installed into ``.claude/settings.json``.
 
@@ -47,11 +44,9 @@ EXCLUDED_DIRS = {
     ".next", ".nuxt", ".gradle", ".mvn", ".tox", ".ruff_cache", ".cache",
 }
 
-APPROVAL_CONFIG_REL = ".hek/project/approval.yaml"
 CHANGES_REL = "openspec/changes"
 ARCHIVE_DIR_NAME = "archive"
 PROTECTED_CONTROL_PATHS = (
-    APPROVAL_CONFIG_REL,
     ".hek/VERSION",
     ".hek/state/kit-identity.json",
     ".hek/state/onboarding.json",
@@ -91,11 +86,11 @@ def is_governed_source(relative: str) -> bool:
 
 
 def is_agent_protected_control_path(relative: str) -> bool:
-    """True when an agent write target is a HEK-controlled approval/control file.
+    """True when an agent write target is a HEK-controlled control file.
 
-    Agents must never create or alter approval records, approval configuration,
-    protected fitness rules, or HEK-owned state directly; those paths are
-    written by HEK plans or the Desktop approval center.
+    Agents must never create or alter protected fitness rules, governance
+    sidecars, or HEK-owned state directly; those paths are written by HEK
+    plans or Desktop flows.
     """
     normalized = normalize_relative(relative)
     if not normalized:
@@ -105,12 +100,9 @@ def is_agent_protected_control_path(relative: str) -> bool:
         return False
     if normalized in PROTECTED_CONTROL_PATHS:
         return True
-    if normalized == ".hek/state/approvals" or normalized.startswith(".hek/state/approvals/"):
-        return True
     if normalized == ".hek/fitness" or normalized.startswith(".hek/fitness/"):
         return True
     if len(parts) >= 4 and parts[0] == "openspec" and parts[1] == "changes" and parts[-1] in (
-        "approval.json",
         "governance.json",
         ".openspec.yaml",
     ):
@@ -221,7 +213,6 @@ def inspect_changes(root: Path | str) -> list[dict[str, Any]]:
         resolved = resolve_workflow(change)
         rules = resolved.get("rules") if isinstance(resolved.get("rules"), dict) else {}
         requires_design_specs = bool(rules.get("requires_design_specs", True)) if resolved.get("valid") else True
-        approval_required = bool(rules.get("approval_required", True)) if resolved.get("valid") else True
         incomplete: list[str] = []
         if requires_design_specs and not skip_specs:
             if not (change / "design.md").is_file():
@@ -250,7 +241,6 @@ def inspect_changes(root: Path | str) -> list[dict[str, Any]]:
                 "scope": _change_scope(change),
                 "workflow": resolved.get("profile"),
                 "workflow_valid": bool(resolved.get("valid")),
-                "approval_required": approval_required,
                 "ready": not required_missing and not incomplete,
             }
         )
@@ -292,28 +282,16 @@ def archive_covers(root: Path | str, changed: list[str]) -> bool:
     return newest_changed <= latest
 
 
-def _approval_ok(root: Path, change_id: str, scope: str) -> bool:
-    from .approval.center import ApprovalError, verify_approval
-
-    try:
-        result = verify_approval(root, scope=scope, change_id=change_id)
-    except ApprovalError:
-        return False
-    return bool(result.get("ok"))
-
-
 def evaluate_requirement_governance(
     root: Path | str,
     *,
     commit_paths: list[str] | tuple[str, ...] = (),
-    require_approval: bool = False,
     allow_archived: bool = True,
 ) -> dict[str, Any]:
     """Evaluate whether current source changes are covered by OpenSpec governance.
 
     ``commit_paths`` lets a PreToolUse hook evaluate a file that is about to be
-    written (it may not be dirty yet). ``require_approval`` turns a missing
-    design approval into a blocked diagnostic when ``approval.yaml`` exists.
+    written (it may not be dirty yet).
     """
     root = Path(root)
     diagnostics: list[dict[str, Any]] = []
@@ -359,94 +337,11 @@ def evaluate_requirement_governance(
     merged.sort()
 
     ready = [change for change in changes if change["ready"]]
-    approved_ready: list[dict[str, Any]] = []
-    approval_configured = (root / APPROVAL_CONFIG_REL).is_file()
-    approval_missing_required = False
-    approval_config_invalid: str | None = None
     archive_covered = False
-    needs_approval_changes = [change for change in ready if change.get("approval_required", True)]
-    auto_changes = [change for change in ready if not change.get("approval_required", True)]
-    approved_required: list[dict[str, Any]] = []
-
-    if merged and ready and needs_approval_changes:
-        if require_approval:
-            if not approval_configured:
-                approval_missing_required = True
-                diagnostics.append(
-                    _diag(
-                        "approval.config-missing",
-                        "blocked",
-                        "approval.yaml is missing; configure approvers in the Desktop approval center before editing source files",
-                        remedy="Configure approvers in the Desktop approval center",
-                    )
-                )
-            else:
-                from .approval.config import load_approval_config, validate_approval_config
-
-                try:
-                    config = load_approval_config(root)
-                    errors = validate_approval_config(config) if isinstance(config, dict) else ["approval.yaml must be a mapping"]
-                except ValueError as exc:
-                    errors = [str(exc)]
-                if errors:
-                    approval_config_invalid = "; ".join(errors)
-                    diagnostics.append(
-                        _diag(
-                            "approval.config-invalid",
-                            "blocked",
-                            f"approval.yaml is invalid: {approval_config_invalid}",
-                            remedy="Fix the approval configuration in the Desktop approval center",
-                        )
-                    )
-        elif approval_configured:
-            from .approval.config import load_approval_config, validate_approval_config
-
-            try:
-                config = load_approval_config(root)
-                errors = validate_approval_config(config) if isinstance(config, dict) else ["approval.yaml must be a mapping"]
-            except ValueError as exc:
-                errors = [str(exc)]
-            if not errors:
-                approved_required = [
-                    change for change in needs_approval_changes
-                    if _approval_ok(root, change["id"], change["scope"])
-                ]
-
-    if merged and ready and require_approval and not approval_missing_required and not approval_config_invalid:
-        if needs_approval_changes and approval_configured:
-            approved_required = [
-                change for change in needs_approval_changes
-                if _approval_ok(root, change["id"], change["scope"])
-            ]
-    approved_ready = list(auto_changes) + list(approved_required)
-    if merged and ready and not needs_approval_changes:
-        approved_ready = list(ready)
 
     if merged:
-        if ready and needs_approval_changes and (approval_missing_required or approval_config_invalid):
-            pass  # The blocked approval config diagnostic above already explains the failure.
-        elif ready and (approved_ready or not approval_configured):
+        if ready:
             pass
-        elif ready and not approved_ready:
-            ids = ", ".join(change["id"] for change in ready)
-            if require_approval:
-                diagnostics.append(
-                    _diag(
-                        "approval.required",
-                        "blocked",
-                        f"active OpenSpec change {ids} has no current design approval",
-                        remedy="Approve the design in the Desktop approval center before editing source files",
-                    )
-                )
-            else:
-                diagnostics.append(
-                    _diag(
-                        "governance.approval-pending",
-                        "warning",
-                        f"active OpenSpec change {ids} has no current design approval",
-                        remedy="Approve the design in the Desktop approval center",
-                    )
-                )
         elif allow_archived and archive_covers(root, merged):
             archive_covered = True
             diagnostics.append(
@@ -473,8 +368,8 @@ def evaluate_requirement_governance(
         message = blocked[0]["message"]
     elif merged:
         status = "passed"
-        if ready and approved_ready:
-            message = "source changes covered by active OpenSpec change(s): " + ", ".join(c["id"] for c in approved_ready)
+        if ready:
+            message = "source changes covered by active OpenSpec change(s): " + ", ".join(c["id"] for c in ready)
         elif archive_covered:
             message = "source changes covered by an archived OpenSpec change"
         else:
@@ -495,14 +390,11 @@ def evaluate_requirement_governance(
         "source": source,
         "changes": changes,
         "ready_changes": [change["id"] for change in ready],
-        "approved_changes": [change["id"] for change in approved_ready] if ready else [],
         "archive_covered": archive_covered,
-        "approval_configured": approval_configured,
     }
 
 
 __all__ = [
-    "APPROVAL_CONFIG_REL",
     "EXCLUDED_DIRS",
     "SOURCE_SUFFIXES",
     "archive_covers",

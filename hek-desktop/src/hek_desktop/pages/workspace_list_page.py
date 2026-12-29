@@ -1,13 +1,26 @@
-"""Workspace list page: select an existing workspace or create a new one.
+"""Home page: choose a local project directory or reopen a recent project.
 
-Composition only: lifecycle, async state, dialogs and i18n orchestration live
-here; widgets come from ``components/`` and ``ui/``.
+Selecting a project opens the project operations hub dialog; the home page no
+longer blocks on environment installation. Environment tags remain visible as
+non-blocking status information.
 """
 
 from __future__ import annotations
 
-from PySide6.QtCore import QSize, Qt
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QListWidget, QListWidgetItem, QStackedWidget, QVBoxLayout
+import os
+from collections.abc import Callable
+from pathlib import Path
+
+from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtWidgets import (
+    QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QListWidget,
+    QListWidgetItem,
+    QStackedWidget,
+    QVBoxLayout,
+)
 
 from ..async_task import AsyncTaskSignals, submit
 from ..components.agent_environment_tags import AgentEnvironmentTags
@@ -16,12 +29,15 @@ from ..components.page_header import PageHeader
 from ..components.runtime_environment_tags import RuntimeEnvironmentTags
 from ..components.state_views import EmptyState, ErrorState, LoadingState
 from ..components.window_title_bar import TITLE_BAR_ICON_SIZE
-from ..components.workspace_create_dialog import WorkspaceCreateDialog
 from ..components.workspace_row import WorkspaceRow
 from ..i18n import tr
-from ..navigation import Navigator, PageKey
+from ..navigation import Navigator
 from ..services.workspace_binding_service import WorkspaceBindingService
-from ..services.workspace_service import Workspace, WorkspaceService
+from ..services.workspace_service import (
+    NAME_MAX_LENGTH,
+    Workspace,
+    WorkspaceService,
+)
 from ..ui.style import apply_style, make_icon_button
 from ..ui.widgets import FitListWidget
 from .base_page import Page
@@ -30,22 +46,28 @@ _STATE_INDEX = {"loading": 0, "empty": 1, "error": 2, "ready": 3}
 
 
 class WorkspaceListPage(Page):
+    project_requested = Signal(str)
+
     def __init__(
         self,
         navigator: Navigator,
         workspace_service: WorkspaceService,
         workspace_binding_service: WorkspaceBindingService | None = None,
+        *,
+        directory_picker: Callable[[], str] | None = None,
     ) -> None:
         super().__init__(navigator)
         self.setObjectName("page")
         self._service = workspace_service
         self._binding_service = workspace_binding_service or WorkspaceBindingService()
+        self.directory_picker = directory_picker
+        self._last_directory = ""
         self._request_seq = 0
         self._create_seq = 0
         self._state = "loading"
         self._workspaces: list[Workspace] = []
-        self._create_dialog: WorkspaceCreateDialog | None = None
         self._submitting_create = False
+        self._pending_project_open = ""
         self._delete_dialog: ConfirmDialog | None = None
         self._pending_delete_id = ""
         self._delete_seq = 0
@@ -68,15 +90,16 @@ class WorkspaceListPage(Page):
 
     # ── layout (composition) ──────────────────────────────────────────────
     def _build_ui(self) -> None:
-        self.new_button = make_icon_button(
-            "add",
+        self.select_project_button = make_icon_button(
+            "folder_open",
             tr("list.new"),
-            self._open_create_dialog,
+            self._choose_project,
             parent=self,
-            object_name="workspaceListNewButton",
+            object_name="projectSelectButton",
             icon_size=TITLE_BAR_ICON_SIZE,
         )
-        self.new_button.setVisible(False)  # shown only when there are workspaces
+        self.select_project_button.setAccessibleName(tr("list.new"))
+        self.new_button = self.select_project_button
         self.settings_button = make_icon_button(
             "tune",
             tr("settings.title"),
@@ -98,7 +121,7 @@ class WorkspaceListPage(Page):
             action_object_name="workspaceEmptyCreateButton",
             parent=self,
         )
-        self.empty_state.action_requested.connect(self._open_create_dialog)
+        self.empty_state.action_requested.connect(self._choose_project)
         self.error_state = ErrorState(
             tr("list.error_title"),
             tr("common.retry"),
@@ -166,12 +189,12 @@ class WorkspaceListPage(Page):
 
     def on_leave(self) -> None:
         self._request_seq += 1
-        self._dismiss_create_dialog()
         self._dismiss_delete_dialog()
 
     def retranslate(self, *_args: object) -> None:
         self.header.set_titles(tr("list.title"), tr("list.subtitle"))
         self.new_button.setToolTip(tr("list.new"))
+        self.new_button.setAccessibleName(tr("list.new"))
         self.settings_button.setToolTip(tr("settings.title"))
         self.loading_state.set_text(tr("list.loading"))
         self.empty_state.set_title(tr("list.empty_title"))
@@ -204,12 +227,12 @@ class WorkspaceListPage(Page):
         self._update_actions()
 
     def _update_actions(self) -> None:
-        runtime_ready = self.runtime_tags.runtime_ready
-        has_workspaces = self._state == "ready"
-        self.new_button.setVisible(has_workspaces)
-        self.new_button.setEnabled(has_workspaces and runtime_ready)
-        self.empty_create_button.setEnabled(self._state == "empty" and runtime_ready)
-        self.list_widget.setEnabled(self._state != "loading")
+        ready = self._state in ("ready", "empty")
+        self.new_button.setEnabled(ready and not self._submitting_create)
+        self.empty_create_button.setEnabled(
+            self._state == "empty" and not self._submitting_create
+        )
+        self.list_widget.setEnabled(self._state != "loading" and not self._submitting_create)
 
     # ── loading ───────────────────────────────────────────────────────────
     def _on_load_finished(self, seq: int, payload: object) -> None:
@@ -249,85 +272,87 @@ class WorkspaceListPage(Page):
     def _enter(self, workspace_id: str) -> None:
         if not workspace_id or self._state == "loading":
             return
-        self.navigator.go(PageKey.WORKSPACE_OVERVIEW, workspace_id=workspace_id)
+        self.project_requested.emit(workspace_id)
 
-    # ── create ────────────────────────────────────────────────────────────
-    def _open_create_dialog(self) -> None:
-        if self._state == "loading":
-            return
-        if not self.runtime_tags.runtime_ready:
-            self.navigator.status(
-                tr(
-                    "create.env_required",
-                    tools=", ".join(tool.name for tool in self.runtime_tags.missing_required),
-                ),
-                5000,
-            )
-            return
-        if self._create_dialog is not None:
-            self._create_dialog.raise_()
-            self._create_dialog.activateWindow()
-            return
-        dialog = WorkspaceCreateDialog(
-            self,
-            existing_names=[workspace.name for workspace in self._workspaces],
-            existing_ids=[workspace.workspace_id for workspace in self._workspaces],
-            runtime_ready=self.runtime_tags.runtime_ready,
-            missing_runtime=[tool.name for tool in self.runtime_tags.missing_required],
+    # ── project selection ─────────────────────────────────────────────────
+    def _pick_directory(self) -> str:
+        if self.directory_picker is not None:
+            return str(self.directory_picker() or "")
+        initial = self._last_directory
+        if not initial and self._workspaces:
+            initial = self._workspaces[0].path
+        return QFileDialog.getExistingDirectory(
+            self, tr("list.select_title"), initial or str(Path.home())
         )
-        self._create_dialog = dialog
-        dialog.submit_requested.connect(self._submit_create)
-        dialog.finished.connect(self._on_create_dialog_finished)
-        dialog.open()
 
-    def _submit_create(self, name: str, path: str, workspace_id: str, owner: str) -> None:
-        if self._create_dialog is None or self._submitting_create:
+    def _choose_project(self) -> None:
+        if self._state == "loading" or self._submitting_create:
             return
+        raw = self._pick_directory()
+        if not raw:
+            return
+        try:
+            resolved = str(Path(raw).expanduser().resolve())
+        except (OSError, ValueError):
+            self.navigator.status(tr("list.create_failed", error=raw), 6000)
+            return
+        if not Path(resolved).is_dir():
+            self.navigator.status(tr("list.create_failed", error=resolved), 6000)
+            return
+        self._last_directory = resolved
+        normalized = os.path.normcase(os.path.normpath(resolved))
+        for workspace in self._workspaces:
+            try:
+                candidate = os.path.normcase(os.path.normpath(workspace.path))
+            except (TypeError, ValueError):
+                continue
+            if candidate == normalized:
+                self.project_requested.emit(workspace.workspace_id)
+                return
+        name = self._unique_workspace_name(Path(resolved).name or "project")
         self._submitting_create = True
+        self._update_actions()
+        self.navigator.status(tr("list.creating_project"), 6000)
         self._create_seq += 1
         seq = self._create_seq
-        self._create_dialog.set_submitting(True)
         submit(
             seq,
-            lambda: self._service.create_workspace(
-                name, path, workspace_id=workspace_id, owner=owner
-            ),
+            lambda: self._service.create_workspace(name, resolved),
             self._create_signals,
         )
 
+    def _unique_workspace_name(self, base: str) -> str:
+        cleaned = (base or "project").strip() or "project"
+        cleaned = cleaned[:NAME_MAX_LENGTH]
+        existing = {workspace.name.casefold() for workspace in self._workspaces}
+        candidate = cleaned
+        suffix = 2
+        while candidate.casefold() in existing:
+            tail = f"-{suffix}"
+            candidate = f"{cleaned[: NAME_MAX_LENGTH - len(tail)]}{tail}"
+            suffix += 1
+        return candidate
+
     def _on_create_finished(self, seq: int, payload: object) -> None:
-        if seq != self._create_seq or self._create_dialog is None:
-            return
-        if not isinstance(payload, Workspace):
+        if seq != self._create_seq:
             return
         self._submitting_create = False
-        dialog = self._create_dialog
-        dialog.set_submitting(False)
-        dialog.accept()
-        self.navigator.go(PageKey.WORKSPACE_OVERVIEW, workspace_id=payload.workspace_id)
+        if not isinstance(payload, Workspace):
+            self._update_actions()
+            return
+        self._pending_project_open = payload.workspace_id
+        self.refresh()
+        self.project_requested.emit(payload.workspace_id)
 
     def _on_create_failed(self, seq: int, error: object) -> None:
-        if seq != self._create_seq or self._create_dialog is None:
+        if seq != self._create_seq:
             return
         self._submitting_create = False
-        self._create_dialog.set_submitting(False)
-        self._create_dialog.set_error(str(error) or tr("create.error_failed"))
-
-    def _on_create_dialog_finished(self, _result: int) -> None:
-        dialog = self._create_dialog
-        self._create_dialog = None
-        self._submitting_create = False
-        self._create_seq += 1
-        if dialog is not None:
-            dialog.deleteLater()
-
-    def _dismiss_create_dialog(self) -> None:
-        dialog = self._create_dialog
-        if dialog is None:
-            return
-        self._create_seq += 1
-        self._submitting_create = False
-        dialog.reject()
+        self._update_actions()
+        self.navigator.status(
+            tr("list.create_failed", error=str(error) or tr("common.unknown_error")),
+            6000,
+        )
 
     # ── delete ────────────────────────────────────────────────────────────
     def _open_delete_dialog(self, workspace_id: str, name: str) -> None:

@@ -17,7 +17,7 @@ All persistent records and cross-boundary messages SHALL conform to versioned JS
 - **THEN** validation fails closed with a structured contract error
 
 ### Requirement: Plan Apply Receipt Safety
-Every mutating Core operation SHALL execute through `Plan → Confirm → Apply → Receipt`, binding approval to a `plan_id` computed from the plan and target snapshots, with backup and rollback on failure.
+Every mutating Core operation SHALL execute through `Plan → Confirm → Apply → Receipt`, binding confirmation to a `plan_id` computed from the plan and target snapshots, with backup and rollback on failure.
 
 #### Scenario: Target changes after preview
 - **WHEN** a target file changes between plan generation and apply

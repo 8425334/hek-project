@@ -20,7 +20,6 @@ from PySide6.QtWidgets import (
 
 from ...i18n import language_manager, tr
 from ...ui.style import make_button, make_icon_button, make_label, make_progress, repolish
-from ..tag import make_tag_label
 from ...theme import M3, make_font
 from ...ui.widgets import ElidedLabel, MaterialComboBox, MaterialSearchField
 from .catalog_text import gate_text, gate_tooltip
@@ -209,7 +208,6 @@ class GateRowWidget(QFrame):
 class GatesConfigPanel(QWidget):
     preview_requested = Signal(object)
     apply_requested = Signal()
-    approve_requested = Signal()
     explain_requested = Signal(str)
     custom_add_requested = Signal()
     custom_edit_requested = Signal(str)
@@ -337,10 +335,7 @@ class GatesConfigPanel(QWidget):
         actions.addStretch(1)
         self.preview_button = make_button(tr("gates.action.preview"), "tonal", self._emit_preview, parent=self, object_name="gatesPreviewButton")
         self.apply_button = make_button(tr("gates.action.apply"), "primary", self.apply_requested.emit, parent=self, object_name="gatesApplyButton")
-        self.approve_button = make_button(tr("gates.action.approve"), "primary", self.approve_requested.emit, parent=self, object_name="gatesApproveButton")
-        self.approve_button.setVisible(False)
         self.apply_button.setEnabled(False)
-        actions.addWidget(self.approve_button)
         actions.addWidget(self.preview_button)
         actions.addWidget(self.apply_button)
         root.addLayout(actions)
@@ -359,7 +354,6 @@ class GatesConfigPanel(QWidget):
         self.progress_bar.setVisible(self._busy)
         self.preview_button.setEnabled(not self._busy)
         self.apply_button.setEnabled(not self._busy and bool(self._plan_id))
-        self.approve_button.setEnabled(not self._busy)
 
     def _config_key(self) -> str:
         if self.project_mode:
@@ -457,7 +451,6 @@ class GatesConfigPanel(QWidget):
         self._plan_id = ""
         self.preview_label.setVisible(False)
         self.preview_label.setText("")
-        self.approve_button.setVisible(False)
         self.apply_button.setEnabled(False)
         preset_text = str((overview.get("effective") or {}).get("preset") or preset)
         extra = ""
@@ -605,7 +598,6 @@ class GatesConfigPanel(QWidget):
     def _invalidate_preview(self) -> None:
         self._plan_id = ""
         self.apply_button.setEnabled(False)
-        self.approve_button.setVisible(False)
         self.preview_label.setVisible(False)
 
     def _apply_filter(self) -> None:
@@ -708,16 +700,10 @@ class GatesConfigPanel(QWidget):
                         lines.insert(0, tr("gates.preview.action", kind=action.get("kind"), target=action.get("target"), reason=action.get("reason", "")))
             else:
                 lines.insert(0, tr("gates.preview.noop"))
-        blocked_approval = any(isinstance(d, dict) and d.get("code") == "gates.approval-required" for d in diagnostics) or any(
-            "gates.approval-required" in str(item) for item in errors
-        )
-        self.approve_button.setVisible(bool(high_risk and blocked_approval))
         self.preview_label.setText("\n".join(lines) if lines else tr("gates.preview.noop"))
         self.preview_label.setVisible(True)
         if status == "preview":
             self._set_status(tr("gates.preview.ready"), error=False)
-        elif blocked_approval:
-            self._set_status(tr("gates.preview.approval_required"), error=True)
         else:
             self._set_status(tr("gates.preview.blocked"), error=True)
         self.apply_button.setEnabled(bool(self._plan_id) and not self._busy)
@@ -730,7 +716,6 @@ class GatesConfigPanel(QWidget):
         self._set_busy(False)
         self._plan_id = ""
         self.apply_button.setEnabled(False)
-        self.approve_button.setVisible(False)
         ok = str(payload.get("status") or "") == "ok"
         self._set_status(
             tr("gates.applied") if ok else tr("gates.apply_failed", error="; ".join(str(e) for e in (payload.get("errors") or []))),

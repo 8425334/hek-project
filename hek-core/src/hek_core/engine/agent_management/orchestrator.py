@@ -29,9 +29,7 @@ ORCHESTRATOR_REQUESTER = "mcp-orchestrator"
 FORCE_REDETECT_TOOLS = frozenset(
     {
         "hek_project_check",
-        "hek_onboarding_check",
         "hek_repair_diagnose",
-        "hek_upgrade_apply",
         "hek_repair_apply",
         "hek_agent_status",
     }

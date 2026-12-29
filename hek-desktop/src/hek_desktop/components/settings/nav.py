@@ -6,7 +6,6 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QListWidget, QListWidgetItem, QVBoxLayout, QWidget
 
 from ...i18n import tr
-from ...theme import M3
 from ...ui.style import make_icon_button, make_label
 
 SECTION_KEYS = ("settings.section_global", "settings.section_workspace", "settings.section_gates")

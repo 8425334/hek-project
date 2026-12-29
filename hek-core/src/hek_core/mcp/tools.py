@@ -11,7 +11,6 @@ Trust boundaries are preserved:
   but ``onboarding.plan``/``onboarding.apply`` are not exposed.
 * Upgrade/reinstall plans are bound via a stored ``plan_id``; ``upgrade.apply``
   requires an explicit ``confirm: true`` flag after the plan was reviewed.
-* Approvals remain Desktop GUI only and are exposed as read/preview tools.
 """
 
 from __future__ import annotations
@@ -24,7 +23,6 @@ from .. import KIT_VERSION
 from ..api.envelope import error as envelope_error
 from ..api.envelope import ok as envelope_ok
 from ..api.server import HANDLERS, RpcError, ServerContext
-from ..kernel.versioning import read_version
 
 ToolHandler = Callable[[dict[str, Any]], dict[str, Any]]
 
@@ -34,10 +32,6 @@ _HANDLERS: dict[str, ToolHandler] = {}
 _PATH = {
     "type": "string",
     "description": "Absolute path to the project/repository root.",
-}
-_WORKSPACE_ID = {
-    "type": "string",
-    "description": "HEK workspace id.",
 }
 _MESSAGE = {
     "type": "string",
@@ -104,55 +98,6 @@ def _call_operation(operation: str, params: dict[str, Any]) -> dict[str, Any]:
 
 
 # ── custom handlers ─────────────────────────────────────────────────────────
-def _onboarding_plan_preview(arguments: dict[str, Any]) -> dict[str, Any]:
-    """Pure, side-effect-free preview of an install/upgrade/reinstall plan."""
-    raw_path = arguments.get("path") or arguments.get("project_root")
-    if not isinstance(raw_path, str) or not raw_path:
-        return envelope_error("onboarding.plan-preview", "path is required")
-    mode = str(arguments.get("mode") or "onboarding")
-    if mode not in ("onboarding", "upgrade", "reinstall"):
-        return envelope_error(
-            "onboarding.plan-preview",
-            f"invalid mode: {mode} (expected onboarding, upgrade or reinstall)",
-        )
-    from ..engine.onboarding import service as onboarding
-
-    root = Path(raw_path).resolve()
-    params = {
-        key: value
-        for key, value in arguments.items()
-        if key not in ("path", "project_root", "root", "mode")
-    }
-    try:
-        plan, diagnostics = onboarding.build_plan(root, params, mode=mode)
-    except Exception as exc:  # noqa: BLE001
-        return envelope_error("onboarding.plan-preview", str(exc) or "plan preview failed")
-    version_file = root / ".hek" / "VERSION"
-    installed_version = read_version(version_file) if version_file.is_file() else None
-    blocked = bool(plan.blocked)
-    data = {
-        "status": "blocked" if blocked else "preview",
-        "blocked": blocked,
-        "mode": mode,
-        "plan": plan.to_dict(),
-        "diagnostics": [item.to_dict() for item in diagnostics],
-        "errors": list(plan.errors),
-        "installed_version": installed_version,
-        "kit_version": KIT_VERSION,
-        "writes": False,
-        "note": (
-            "Preview only: no files or plans were written. HEK onboarding/initialization "
-            "apply is Desktop GUI only; upgrade/reinstall use hek_upgrade_plan followed by "
-            "hek_upgrade_apply with confirm=true."
-        ),
-    }
-    return envelope_ok(
-        "onboarding.plan-preview",
-        data,
-        status="blocked" if blocked else "preview",
-        exit_code=2 if blocked else 0,
-    )
-
 
 def _repair_apply(arguments: dict[str, Any]) -> dict[str, Any]:
     raw_path = arguments.get("path") or arguments.get("project_root")
@@ -208,42 +153,6 @@ def _request_install(arguments: dict[str, Any]) -> dict[str, Any]:
             "next": (
                 "HEK onboarding apply is Desktop GUI only. Ask the user to review and confirm "
                 "this request in HEK Desktop, then poll hek_desktop_request_status."
-            ),
-        },
-    )
-
-
-def _request_approval(arguments: dict[str, Any]) -> dict[str, Any]:
-    from ..engine import desktop_requests
-
-    raw_path = arguments.get("path") or arguments.get("project_root")
-    if not isinstance(raw_path, str) or not raw_path:
-        return envelope_error("desktop.request.approval", "path is required")
-    params = {
-        key: value
-        for key, value in arguments.items()
-        if key in ("scope", "change_id", "subject_id", "requester", "reason")
-    }
-    if "requester" not in params and isinstance(arguments.get("agent"), str):
-        params["requester"] = arguments["agent"]
-    try:
-        record = desktop_requests.create_request(
-            Path(raw_path),
-            "approval.apply",
-            params,
-            requester=str(arguments.get("requester") or arguments.get("agent") or "mcp-agent"),
-        )
-    except desktop_requests.RequestError as exc:
-        return _desktop_request_error("desktop.request.approval", exc)
-    except Exception as exc:  # noqa: BLE001
-        return _desktop_request_error("desktop.request.approval", exc)
-    return envelope_ok(
-        "desktop.request.approval",
-        {
-            **record,
-            "next": (
-                "Approvals are decided in Desktop GUI only. Ask the user to confirm this approval "
-                "in HEK Desktop, then poll hek_desktop_request_status."
             ),
         },
     )
@@ -421,36 +330,6 @@ def _request_status(arguments: dict[str, Any]) -> dict[str, Any]:
     return envelope_ok("desktop.request.status", record)
 
 
-def _request_list(arguments: dict[str, Any]) -> dict[str, Any]:
-    from ..engine import desktop_requests
-
-    raw_path = arguments.get("path") or arguments.get("project_root")
-    if not isinstance(raw_path, str) or not raw_path:
-        return envelope_error("desktop.request.list", "path is required")
-    status = arguments.get("status")
-    if status is not None and not isinstance(status, str):
-        return envelope_error("desktop.request.list", "status must be a string")
-    try:
-        items = desktop_requests.list_requests(Path(raw_path), status=status)
-    except desktop_requests.RequestError as exc:
-        return _desktop_request_error("desktop.request.list", exc)
-    return envelope_ok("desktop.request.list", {"requests": items, "count": len(items)})
-
-
-def _request_cancel(arguments: dict[str, Any]) -> dict[str, Any]:
-    from ..engine import desktop_requests
-
-    raw_path = arguments.get("path") or arguments.get("project_root")
-    request_id = arguments.get("request_id")
-    if not isinstance(raw_path, str) or not raw_path:
-        return envelope_error("desktop.request.cancel", "path is required")
-    if not isinstance(request_id, str) or not request_id:
-        return envelope_error("desktop.request.cancel", "request_id is required")
-    try:
-        record = desktop_requests.cancel_request(Path(raw_path), request_id)
-    except desktop_requests.RequestError as exc:
-        return _desktop_request_error("desktop.request.cancel", exc)
-    return envelope_ok("desktop.request.cancel", record)
 
 
 def _agent_status(arguments: dict[str, Any]) -> dict[str, Any]:
@@ -574,35 +453,13 @@ _register(
     handler=_request_install,
 )
 _register(
-    "hek_desktop_request_approval",
-    (
-        "Request a HEK approval decision (design/coordinator/gate_config/fitness_change/production). "
-        "Approvals are decided in Desktop GUI only: this queues a pending request for the user to "
-        "confirm in HEK Desktop. Poll hek_desktop_request_status for the result."
-    ),
-    {
-        "path": _PATH,
-        "scope": {
-            "type": "string",
-            "enum": ["design", "coordinator", "gate_config", "fitness_change", "production"],
-        },
-        "change_id": {"type": "string", "description": "OpenSpec change id (required for design/coordinator)."},
-        "subject_id": {"type": "string", "description": "Approval subject id (defaults to change_id)."},
-        "requester": {"type": "string", "description": "Requester id/label."},
-        "reason": {"type": "string", "description": "Short reason shown to the approver."},
-    },
-    ["path", "scope"],
-    handler=_request_approval,
-)
-_register(
     "hek_requirement_propose",
     (
         "Propose a structured requirement draft for user confirmation in HEK Desktop before a "
         "requirement exists (no files are created and no OpenSpec change is scaffolded). Validates "
         "the draft, then queues a session-bound 'requirement.draft' request for the active Desktop "
         "session. Only available inside an active Desktop session; manual CLI sessions return "
-        "desktop.channel-unavailable. The user edits/confirms the draft in the Desktop creation page; "
-        "never create requirements or run openspec new change yourself."
+        "desktop.channel-unavailable. Never create requirements or run openspec new change yourself."
     ),
     {
         "path": _PATH,
@@ -638,7 +495,7 @@ _register(
         "Ask the user a structured question in HEK Desktop from a Desktop-launched Agent terminal "
         "session (kinds: confirm, single, multi). Only available inside an active Desktop session; "
         "manual CLI sessions return desktop.channel-unavailable and should fall back to chat/terminal. "
-        "Poll hek_desktop_request_status for the answer. Never use this to replace approvals or "
+        "Poll hek_desktop_request_status for the answer. Never use this to replace "
         "onboarding apply."
     ),
     {
@@ -707,37 +564,6 @@ _register(
     ["path", "request_id"],
     handler=_request_status,
 )
-_register(
-    "hek_desktop_request_list",
-    "List Desktop confirmation requests for a project, optionally filtered by status.",
-    {
-        "path": _PATH,
-        "status": {
-            "type": "string",
-            "enum": [
-                "pending",
-                "approved",
-                "rejected",
-                "answered",
-                "failed",
-                "cancelled",
-                "expired",
-            ],
-        },
-    },
-    ["path"],
-    handler=_request_list,
-)
-_register(
-    "hek_desktop_request_cancel",
-    "Cancel a still-pending Desktop confirmation request.",
-    {
-        "path": _PATH,
-        "request_id": {"type": "string"},
-    },
-    ["path", "request_id"],
-    handler=_request_cancel,
-)
 
 # ── environment / project ───────────────────────────────────────────────────
 _register(
@@ -760,18 +586,6 @@ _register(
     handler=_agent_status,
 )
 _register(
-    "hek_environment_probe",
-    "Probe the local HEK runtime environment (Python, Git, Node, OpenSpec, agent CLIs).",
-    {},
-    operation="environment.probe",
-)
-_register(
-    "hek_environment_agents",
-    "List supported agent CLIs and whether HEK workspace MCP is enabled.",
-    {},
-    operation="environment.agents",
-)
-_register(
     "hek_skill_read",
     (
         "Read the HEK engineering Skill hosted by HEK Core (default SKILL.md; optional path picks "
@@ -787,70 +601,14 @@ _register(
     handler=_skill_read,
 )
 _register(
-    "hek_project_inspect",
-    "Inspect a project repository: HEK installation state, stacks, prerequisites, placeholders and diagnostics (read-only).",
-    {"path": _PATH},
-    ["path"],
-    operation="project.inspect",
-)
-_register(
     "hek_project_check",
     "Run the deterministic HEK project check: kit identity, project facts, placeholders, hooks, agent onboarding state (read-only).",
     {"path": _PATH},
     ["path"],
     operation="project.check",
 )
-_register(
-    "hek_project_list",
-    "Inspect registered/bound HEK projects, optionally for explicit paths.",
-    {"paths": {"type": "array", "items": {"type": "string"}}},
-    operation="project.list",
-)
 
 # ── onboarding / installation collaboration ─────────────────────────────────
-_register(
-    "hek_onboarding_detect",
-    "Detect onboarding state and recommended actions for a project (read-only).",
-    {"path": _PATH},
-    ["path"],
-    operation="onboarding.detect",
-)
-_register(
-    "hek_onboarding_check",
-    "Check HEK installation in a project (kit identity, placeholders, hooks, skills, agent state).",
-    {"path": _PATH},
-    ["path"],
-    operation="onboarding.check",
-)
-_register(
-    "hek_onboarding_handoff",
-    "Get the guided onboarding handoff prompt and instructions for the current project.",
-    {"path": _PATH, "plan_id": {"type": "string", "description": "Optional onboarding plan id."}},
-    ["path"],
-    operation="onboarding.handoff",
-)
-_register(
-    "hek_onboarding_plan_preview",
-    (
-        "Preview an HEK install/upgrade/reinstall plan without writing any files or creating an "
-        "applicable plan (pure preview). Onboarding/initialization apply is Desktop GUI only."
-    ),
-    {
-        "path": _PATH,
-        "mode": {
-            "type": "string",
-            "enum": ["onboarding", "upgrade", "reinstall"],
-            "description": "Plan mode (default: onboarding).",
-        },
-        "agent": {"type": "string", "description": "Agent id (claude, codex, opencode, cursor, gemini)."},
-        "tier": {"type": "integer", "minimum": 1, "maximum": 2, "description": "Onboarding tier (1 or 2)."},
-        "unit_id": {"type": "string", "description": "Workspace unit id."},
-        "workspace_id": {"type": "string", "description": "HEK workspace id."},
-        "primary": {"type": "boolean", "description": "Whether this unit is the workspace primary unit."},
-    },
-    ["path"],
-    handler=_onboarding_plan_preview,
-)
 _register(
     "hek_onboarding_state_show",
     "Show the agent onboarding state machine record (.hek/state/agent-onboarding.json).",
@@ -888,39 +646,7 @@ _register(
     operation="onboarding.state.set",
 )
 
-# ── upgrade / reinstall ─────────────────────────────────────────────────────
-_register(
-    "hek_upgrade_plan",
-    (
-        "Create a bound HEK upgrade or reinstall plan for review. Returns a plan_id and "
-        "planned actions; writes only plan metadata under .hek/state/plans (no project files changed)."
-    ),
-    {
-        "path": _PATH,
-        "mode": {
-            "type": "string",
-            "enum": ["upgrade", "reinstall"],
-            "description": "upgrade (default) or reinstall.",
-        },
-    },
-    ["path"],
-    operation="upgrade.plan",
-)
-_register(
-    "hek_upgrade_apply",
-    (
-        "Apply a previously generated HEK upgrade/reinstall plan transactionally (backup, receipt, rollback). "
-        "Requires confirm=true after the user has reviewed the plan."
-    ),
-    {
-        "path": _PATH,
-        "plan_id": {"type": "string", "description": "plan_id returned by hek_upgrade_plan."},
-        "mode": {"type": "string", "enum": ["upgrade", "reinstall"]},
-        "confirm": {"type": "boolean", "description": "Must be true to apply the plan."},
-    },
-    ["path", "plan_id", "confirm"],
-    operation="upgrade.apply",
-)
+# ── repair ──────────────────────────────────────────────────────────────────
 _register(
     "hek_repair_diagnose",
     "Diagnose HEK-managed asset drift and list repair actions (read-only).",
@@ -941,33 +667,6 @@ _register(
 )
 
 # ── gates ───────────────────────────────────────────────────────────────────
-_register(
-    "hek_gates_catalog",
-    "List the HEK gates catalog, optionally filtered by group, stack or category.",
-    {
-        "group": {"type": "string", "enum": ["common", "backend", "frontend"]},
-        "stack": {"type": "string"},
-        "category": {"type": "string"},
-    },
-    operation="gates.catalog",
-)
-_register(
-    "hek_gates_status",
-    "Show the effective gates configuration and enablement for a project (read-only).",
-    {
-        "path": _PATH,
-        "workspace_id": {"type": "string", "description": "Optional HEK workspace id; applies that workspace's default gates layer."},
-    },
-    ["path"],
-    operation="gates.status",
-)
-_register(
-    "hek_gates_explain",
-    "Explain a single gate by id (purpose, detection, params, severity).",
-    {"gate_id": {"type": "string", "description": "Gate id, e.g. common.sdd-quality."}},
-    ["gate_id"],
-    operation="gates.explain",
-)
 _register(
     "hek_gates_run",
     (
@@ -991,73 +690,15 @@ _register(
 
 # ── requirement lifecycle / workspace board ─────────────────────────────────
 _register(
-    "hek_lifecycle_status",
-    "Show lifecycle and project check status for a repository.",
-    {"path": _PATH},
-    ["path"],
-    operation="lifecycle.status",
-)
-_register(
-    "hek_lifecycle_changes",
-    "List active OpenSpec changes with artifact presence and governance.json sidecar.",
-    {"path": _PATH},
-    ["path"],
-    operation="lifecycle.changes",
-)
-_register(
-    "hek_lifecycle_change",
-    "Validate one active change's governance.json (v2 coordinator/implementation rules).",
-    {"path": _PATH, "change_id": {"type": "string", "description": "OpenSpec change id."}},
-    ["path", "change_id"],
-    operation="lifecycle.change",
-)
-_register(
-    "hek_lifecycle_evidence",
-    "Read a JSON evidence file under openspec/changes/<change_id>/evidence/.",
-    {
-        "path": _PATH,
-        "change_id": {"type": "string"},
-        "file": {
-            "type": "string",
-            "description": "Safe relative evidence file name, e.g. gates-review.json.",
-        },
-    },
-    ["path", "change_id"],
-    operation="lifecycle.evidence",
-)
-_register(
-    "hek_lifecycle_check_phase",
-    "Check lifecycle phase gate evidence (EXPLORE..ARCHIVE) for a change.",
-    {
-        "path": _PATH,
-        "change_id": {"type": "string"},
-        "phase": _STAGE,
-        "tier": _TIER,
-    },
-    ["path", "change_id", "phase"],
-    operation="lifecycle.check-phase",
-)
-_register(
     "hek_requirement_overview",
     (
         "List requirements for a project: multi-repo requirements (coordinator change in the "
         "primary repository plus linked implementation changes) and single-project local changes, "
-        "with project participation, tasks, next phase, governance/approval status and phase checks."
+        "with project participation, tasks, next phase, governance status and phase checks."
     ),
     {"path": _PATH, "workspace_id": {"type": "string"}},
     ["path"],
     operation="lifecycle.requirement.overview",
-)
-_register(
-    "hek_requirement_validate",
-    "Run OpenSpec strict validation for every active change in a multi-repo requirement.",
-    {
-        "path": _PATH,
-        "requirement_id": {"type": "string"},
-        "workspace_id": {"type": "string"},
-    },
-    ["path", "requirement_id"],
-    operation="lifecycle.requirement.validate",
 )
 _register(
     "hek_requirement_check_phase",
@@ -1073,39 +714,11 @@ _register(
     operation="lifecycle.requirement.check-phase",
 )
 _register(
-    "hek_requirement_run_gates",
-    "Run review/sync gates for every active change of a multi-repo requirement.",
-    {
-        "path": _PATH,
-        "requirement_id": {"type": "string"},
-        "stage": {"type": "string", "enum": ["review", "sync"]},
-        "tier": _TIER,
-        "workspace_id": {"type": "string"},
-    },
-    ["path", "requirement_id"],
-    operation="lifecycle.requirement.run-gates",
-)
-_register(
-    "hek_requirement_archive",
-    (
-        "Archive a multi-repo requirement: archives active member implementation changes first, "
-        "then the primary coordinator change. Requires confirm=true."
-    ),
-    {
-        "path": _PATH,
-        "requirement_id": {"type": "string"},
-        "confirm": {"type": "boolean", "description": "Must be true to archive."},
-        "workspace_id": {"type": "string"},
-    },
-    ["path", "requirement_id", "confirm"],
-    operation="lifecycle.requirement.archive",
-)
-_register(
     "hek_workflow_profile",
     (
         "Read the effective workflow profile (simple/standard/strict or legacy) for a change, "
-        "including active phases, gate minimum tier, required reflection stages, approval "
-        "requirement and reflection artifact paths. With no change_id, lists the available profiles. "
+        "including active phases, gate minimum tier, required reflection stages and reflection "
+        "artifact paths. With no change_id, lists the available profiles. "
         "Read-only: workflow selection and upgrades are Desktop-GUI only."
     ),
     {
@@ -1115,35 +728,6 @@ _register(
     },
     ["path"],
     operation="lifecycle.workflow-profile",
-)
-_register(
-    "hek_workspace_status",
-    "Show HEK workspace membership and status.",
-    {"workspace_id": _WORKSPACE_ID},
-    ["workspace_id"],
-    operation="workspace.status",
-)
-_register(
-    "hek_workspace_board",
-    "Show the workspace requirement/change board (unit changes, task progress, gates) for the HEK UI.",
-    {
-        "workspace_id": _WORKSPACE_ID,
-        "page": {"type": "integer", "minimum": 1},
-        "page_size": {"type": "integer", "minimum": 1, "maximum": 200},
-        "force_refresh": {"type": "boolean"},
-    },
-    ["workspace_id"],
-    operation="workspace.board",
-)
-_register(
-    "hek_workspace_brief",
-    "Show the workspace brief for agents (scope, members, changes and coordination rules).",
-    {
-        "workspace_id": _WORKSPACE_ID,
-        "path": {"type": "string", "description": "Optional local repository path."},
-    },
-    ["workspace_id"],
-    operation="workspace.brief",
 )
 _register(
     "hek_workspace_guard",
@@ -1156,57 +740,6 @@ _register(
     ["path"],
     operation="workspace.guard",
 )
-
-# ── approvals / receipts / diagnostics ──────────────────────────────────────
-_register(
-    "hek_approval_list",
-    "List pending HEK approvals for a project (read-only; approvals are decided in Desktop GUI).",
-    {"path": _PATH},
-    ["path"],
-    operation="approval.list",
-)
-_register(
-    "hek_approval_preview",
-    "Preview an approval subject digest and policy for a scope/change (read-only).",
-    {
-        "path": _PATH,
-        "scope": {"type": "string", "description": "Approval scope, e.g. design."},
-        "subject_id": {"type": "string"},
-        "change_id": {"type": "string"},
-        "requester": {"type": "string"},
-    },
-    ["path", "scope"],
-    operation="approval.preview",
-)
-_register(
-    "hek_receipts_list",
-    "List apply receipts recorded for a project.",
-    {"path": _PATH, "limit": {"type": "integer", "minimum": 1}},
-    ["path"],
-    operation="receipts.list",
-)
-_register(
-    "hek_receipts_read",
-    "Read one apply receipt JSON by file name.",
-    {"path": _PATH, "file": {"type": "string", "description": "Receipt file name."}},
-    ["path", "file"],
-    operation="receipts.read",
-)
-_register(
-    "hek_operations_list",
-    "List recent HEK operations recorded in the project operation log.",
-    {"path": _PATH, "limit": {"type": "integer", "minimum": 1}},
-    ["path"],
-    operation="operations.list",
-)
-_register(
-    "hek_git_status",
-    "Show git status for a repository path.",
-    {"repo": {"type": "string", "description": "Absolute repository path."}},
-    ["repo"],
-    operation="git.status",
-)
-
 
 # ── public API ──────────────────────────────────────────────────────────────
 class UnknownTool(LookupError):

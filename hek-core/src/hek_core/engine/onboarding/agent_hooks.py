@@ -5,10 +5,8 @@ still write source files. These hooks add a deterministic gate in front of the
 agent runtime:
 
 * ``PreToolUse`` (``Write``/``Edit``/``MultiEdit``/``NotebookEdit``) denies
-  edits to governed source paths unless a complete active OpenSpec change and
-  its current design approval cover them; a missing or invalid
-  ``approval.yaml`` fails closed, and direct agent edits to HEK approval/control
-  files are always blocked.
+  edits to governed source paths unless a complete active OpenSpec change
+  covers them, and direct agent edits to HEK control files are always blocked.
 * ``Stop`` re-checks the working tree so source changes made outside those
   tools (Bash, sub-agents) are reported before the turn ends.
 

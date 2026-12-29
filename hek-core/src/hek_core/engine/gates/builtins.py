@@ -196,15 +196,6 @@ def common_agent_policy(ctx: dict[str, Any]) -> dict[str, Any]:
     return _result("passed", "agent policy valid")
 
 
-def common_fitness_protection(ctx: dict[str, Any]) -> dict[str, Any]:
-    from ..approval.protection import check_fitness_protection
-
-    outcome = check_fitness_protection(Path(ctx["root"]))
-    if outcome["blocked"]:
-        return _result("failed", outcome["message"], exit_code=1, diagnostics=outcome["diagnostics"])
-    return _result("passed", outcome["message"], diagnostics=outcome["diagnostics"])
-
-
 def common_context_budget(ctx: dict[str, Any]) -> dict[str, Any]:
     root = Path(ctx["root"])
     limit = int((ctx.get("params") or {}).get("max_input_bytes", 262144))
@@ -250,7 +241,7 @@ def common_contract_pin(ctx: dict[str, Any]) -> dict[str, Any]:
 def common_requirement_governance(ctx: dict[str, Any]) -> dict[str, Any]:
     from ..governance import evaluate_requirement_governance
 
-    outcome = evaluate_requirement_governance(Path(ctx["root"]), require_approval=True)
+    outcome = evaluate_requirement_governance(Path(ctx["root"]))
     status = outcome["status"]
     if status == "failed":
         return _result("failed", outcome["message"], diagnostics=outcome["diagnostics"], exit_code=1)
@@ -1154,7 +1145,6 @@ BUILTIN_CHECKERS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "common.sdd_quality": common_sdd_quality,
     "common.context_docs": common_context_docs,
     "common.agent_policy": common_agent_policy,
-    "common.fitness_protection": common_fitness_protection,
     "common.context_budget": common_context_budget,
     "common.contract_pin": common_contract_pin,
     "common.requirement_governance": common_requirement_governance,

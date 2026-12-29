@@ -434,7 +434,7 @@ class AgentMcpSurfaceTests(unittest.TestCase):
                     "jsonrpc": "2.0",
                     "id": 9,
                     "method": "tools/call",
-                    "params": {"name": "hek_gates_catalog", "arguments": {}},
+                    "params": {"name": "hek_skill_read", "arguments": {}},
                 }
             )
             self.assertEqual(

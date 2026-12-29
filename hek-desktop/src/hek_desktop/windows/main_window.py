@@ -28,30 +28,25 @@ from ..i18n import (
     tr,
 )
 from ..navigation import Navigator, PageKey
-from ..pages.project_detail_page import ProjectDetailPage
-from ..pages.requirement_create_page import RequirementCreatePage
-from ..pages.requirement_detail_page import RequirementDetailPage
-from ..pages.settings_page import SettingsPage
-from ..pages.workspace_overview_page import WorkspaceOverviewPage
+from ..pages.project_hub_controller import ProjectHubController
+from ..pages.settings_dialog_controller import SettingsDialogController
 from ..pages.workspace_list_page import WorkspaceListPage
 from ..services.agent_language import (
     DEFAULT_AGENT_LANGUAGE,
     KEY_AGENT_LANGUAGE,
     set_agent_language,
 )
+from ..services.conversation_store import ConversationStore
 from ..services.desktop_request_service import DesktopRequestService
-from ..services.approval_config_service import ApprovalConfigService
 from ..services.board_service import BoardService
 from ..services.gates_service import GatesService
 from ..services.git_service import GitService
-from ..services.lifecycle_service import LifecycleService
 from ..services.maintenance_service import MaintenanceService
 from ..services.migration_service import MigrationService
 from ..services.membership_service import MembershipService
 from ..services.scope_service import WorkspaceScopeService
 from ..services.workspace_binding_service import WorkspaceBindingService
 from ..services.onboarding_service import OnboardingService
-from ..services.requirement_draft_store import RequirementDraftStore
 from ..services.uninstall_service import UninstallService
 from ..services.upgrade_service import UpgradeService
 from ..services.workspace_service import WorkspaceService
@@ -102,17 +97,15 @@ class MainWindow(QMainWindow):
         uninstall_service: UninstallService | None = None,
         terminal_session_factory: object | None = None,
         upgrade_service: UpgradeService | None = None,
-        lifecycle_service: LifecycleService | None = None,
         desktop_request_service: DesktopRequestService | None = None,
         workspace_binding_service: WorkspaceBindingService | None = None,
         membership_service: MembershipService | None = None,
         maintenance_service: MaintenanceService | None = None,
         git_service: GitService | None = None,
         board_service: BoardService | None = None,
-        approval_config_service: ApprovalConfigService | None = None,
         migration_service: MigrationService | None = None,
         gates_service: GatesService | None = None,
-        requirement_draft_store: RequirementDraftStore | None = None,
+        conversation_store: ConversationStore | None = None,
     ) -> None:
         super().__init__()
         register_fonts()
@@ -120,7 +113,6 @@ class MainWindow(QMainWindow):
         self._onboarding_service = onboarding_service
         self._uninstall_service = uninstall_service
         self._upgrade_service = upgrade_service
-        self._lifecycle_service = lifecycle_service
         self._desktop_request_service = desktop_request_service
         self._workspace_binding_service = (
             workspace_binding_service or WorkspaceBindingService()
@@ -129,10 +121,9 @@ class MainWindow(QMainWindow):
         self._maintenance_service = maintenance_service
         self._git_service = git_service
         self._board_service = board_service
-        self._approval_config_service = approval_config_service
         self._migration_service = migration_service
         self._gates_service = gates_service
-        self._requirement_draft_store = requirement_draft_store
+        self._conversation_store = conversation_store
         self._terminal_session_factory = terminal_session_factory
         self._settings = settings or QSettings(ORGANIZATION, APPLICATION)
         stored_language = self._settings.value(KEY_LANGUAGE, DEFAULT_LANGUAGE)
@@ -144,7 +135,6 @@ class MainWindow(QMainWindow):
         )
         set_agent_language(str(stored_agent_language or DEFAULT_AGENT_LANGUAGE))
         self._last_workspace_id = str(self._settings.value(KEY_LAST_WORKSPACE, "") or "").strip()
-        self._return_location: tuple[PageKey, dict[str, Any]] = (PageKey.WORKSPACE_LIST, {})
 
         self.setWindowTitle("HEK Desktop")
         self.setWindowIcon(app_icon())
@@ -273,78 +263,36 @@ class MainWindow(QMainWindow):
             self._service,
             workspace_binding_service=self._workspace_binding_service,
         )
-        workspace_overview = WorkspaceOverviewPage(
-            self.navigator,
-            self._service,
+        self.workspace_list_page = workspace_list
+        self.navigator.register(PageKey.WORKSPACE_LIST, workspace_list)
+
+        self.project_hub_controller = ProjectHubController(
+            self,
+            workspace_service=self._service,
+            workspace_binding_service=self._workspace_binding_service,
             scope_service=scope_service,
-            lifecycle_service=self._lifecycle_service,
-            desktop_request_service=self._desktop_request_service,
-            onboarding_service=self._onboarding_service,
-            terminal_session_factory=self._terminal_session_factory,
-            membership_service=self._membership_service,
-            git_service=self._git_service,
-            board_service=self._board_service,
-            gates_service=self._gates_service,
-            upgrade_service=self._upgrade_service,
-            approval_config_service=self._approval_config_service,
-        )
-        project_detail = ProjectDetailPage(
-            self.navigator,
-            self._service,
             onboarding_service=self._onboarding_service,
             uninstall_service=self._uninstall_service,
-            terminal_session_factory=self._terminal_session_factory,
             upgrade_service=self._upgrade_service,
-            scope_service=scope_service,
             maintenance_service=self._maintenance_service,
             git_service=self._git_service,
-            approval_config_service=self._approval_config_service,
             migration_service=self._migration_service,
             gates_service=self._gates_service,
             desktop_request_service=self._desktop_request_service,
-        )
-
-        requirement_detail = RequirementDetailPage(
-            self.navigator,
-            self._service,
-            lifecycle_service=self._lifecycle_service,
-            desktop_request_service=self._desktop_request_service,
-            scope_service=scope_service,
+            board_service=self._board_service,
+            membership_service=self._membership_service,
             terminal_session_factory=self._terminal_session_factory,
-            approval_config_service=self._approval_config_service,
+            conversation_store=self._conversation_store,
         )
-        requirement_create = RequirementCreatePage(
-            self.navigator,
-            self._service,
-            lifecycle_service=self._lifecycle_service,
-            desktop_request_service=self._desktop_request_service,
-            scope_service=scope_service,
-            terminal_session_factory=self._terminal_session_factory,
-            draft_store=self._requirement_draft_store,
+        self.project_hub_controller.status_message.connect(self._show_status)
+        self.project_hub_controller.settings_requested.connect(self._open_settings)
+        self.project_hub_controller.workspace_changed.connect(workspace_list.refresh)
+        workspace_list.project_requested.connect(self._open_project_hub)
+        self.settings_dialog_controller = SettingsDialogController(
+            self,
+            self._settings,
+            self._gates_service or GatesService(),
         )
-
-        settings_page = SettingsPage(
-            self.navigator,
-            settings=self._settings,
-            gates_service=self._gates_service,
-        )
-        pages = {
-            PageKey.WORKSPACE_LIST: workspace_list,
-            PageKey.WORKSPACE_OVERVIEW: workspace_overview,
-            PageKey.PROJECT_DETAIL: project_detail,
-            PageKey.SETTINGS: settings_page,
-            PageKey.REQUIREMENT_DETAIL: requirement_detail,
-            PageKey.REQUIREMENT_CREATE: requirement_create,
-        }
-        for key in PageKey:
-            self.navigator.register(key, pages[key])
-
-        self.workspace_list_page = workspace_list
-        self.workspace_overview_page = workspace_overview
-        self.project_detail_page = project_detail
-        self.requirement_detail_page = requirement_detail
-        self.requirement_create_page = requirement_create
-        self.settings_page = settings_page
 
     def _restore_geometry(self) -> None:
         geometry = self._settings.value(KEY_GEOMETRY)
@@ -377,43 +325,28 @@ class MainWindow(QMainWindow):
 
     # ── navigator hooks ───────────────────────────────────────────────────
     def _on_navigated(self, key: PageKey, params: dict[str, Any]) -> None:
-        if key != PageKey.SETTINGS:
-            self._return_location = (key, dict(params))
-        # The home page keeps a chrome-minimal title bar without the app name.
-        home = key == PageKey.WORKSPACE_LIST
-        if key == PageKey.SETTINGS:
-            title = tr("settings.title")
-        else:
-            title = "" if home else "HEK Desktop"
-        self.setWindowTitle(title)
-        self._title_bar.set_title(title)
+        del params
+        self.setWindowTitle("")
+        self._title_bar.set_title("")
         page = self.navigator.page(key)
         actions_getter = getattr(page, "title_bar_actions", None)
         page_actions = list(actions_getter()) if callable(actions_getter) else []
         self._title_bar.set_actions(page_actions)
-        if key == PageKey.SETTINGS:
-            return
-        if key != PageKey.WORKSPACE_OVERVIEW:
-            return
-        if params.get("startup_restore"):
-            return
-        workspace_id = str(params.get("workspace_id") or "").strip()
-        if workspace_id:
-            # Persist immediately when a workspace is entered from the list page.
-            self._last_workspace_id = workspace_id
-            self._settings.setValue(KEY_LAST_WORKSPACE, workspace_id)
-            self._settings.sync()
 
     def _show_status(self, message: str, timeout_ms: int) -> None:
         self.statusBar().showMessage(message, timeout_ms)
 
-    def _open_settings(self) -> None:
-        if self.navigator.current == PageKey.SETTINGS:
+    def _open_project_hub(self, workspace_id: str) -> None:
+        key = str(workspace_id or "").strip()
+        if not key:
             return
-        key, params = self._return_location
-        if key == PageKey.SETTINGS:
-            key, params = PageKey.WORKSPACE_LIST, {}
-        self.navigator.go(PageKey.SETTINGS, return_to=key, return_params=dict(params))
+        self._last_workspace_id = key
+        self._settings.setValue(KEY_LAST_WORKSPACE, key)
+        self._settings.sync()
+        self.project_hub_controller.open(key)
+
+    def _open_settings(self) -> None:
+        self.settings_dialog_controller.open()
 
     # ── external activation (second instance) ─────────────────────────────
     def handle_external_args(self, args: list[str]) -> None:
@@ -427,7 +360,7 @@ class MainWindow(QMainWindow):
         if "--workspace" in args:
             index = args.index("--workspace")
             if index + 1 < len(args) and args[index + 1]:
-                self.navigator.go(PageKey.WORKSPACE_OVERVIEW, workspace_id=args[index + 1])
+                self._open_project_hub(args[index + 1])
 
     # ── persistence ───────────────────────────────────────────────────────
     def _persist_window_state(self) -> None:
@@ -442,5 +375,7 @@ class MainWindow(QMainWindow):
         self._settings.sync()
 
     def closeEvent(self, event: object) -> None:  # noqa: N802 - Qt API
+        self.project_hub_controller.close()
+        self.settings_dialog_controller.close()
         self._persist_window_state()
         super().closeEvent(event)  # type: ignore[arg-type]

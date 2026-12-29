@@ -14,7 +14,6 @@ from tests.support import (
 )
 
 from hek_core.engine import hooks
-from hek_core.engine.approval import center as approval_center
 from hek_core.engine.onboarding.agent_hooks import (
     CLAUDE_PRE_TOOL_COMMAND,
     CLAUDE_SETTINGS_REL,
@@ -39,22 +38,6 @@ def _hook_project(directory: Path) -> Path:
     (src / "core.py").write_text("print('ok')\n", encoding="utf-8")
     commit_all(root, "fixture")
     return root
-
-
-def _approve_design(root: Path, change_id: str) -> None:
-    preview = approval_center.preview_approval(
-        root, scope="design", subject_id=change_id, requester="agent", change_id=change_id
-    )
-    approval_center.approve_subject(
-        root,
-        scope="design",
-        subject_id=change_id,
-        approver_id="alice",
-        requester="agent",
-        channel="desktop-gui",
-        change_id=change_id,
-        expected_digest=preview["digest"],
-    )
 
 
 def _pre_tool_payload(root: Path, file_path: str, tool: str = "Write") -> str:
@@ -165,7 +148,7 @@ class ClaudeHookRuntimeTests(unittest.TestCase):
             read_payload = json.dumps({"cwd": str(root), "tool_name": "Read", "tool_input": {"file_path": str(source)}})
             self.assertEqual(hooks.run_claude_pre_tool(read_payload)[0], 0)
 
-    def test_pre_tool_requires_complete_change_and_approval(self) -> None:
+    def test_pre_tool_requires_complete_change(self) -> None:
         with tempfile.TemporaryDirectory() as directory, isolated_env():
             root = _hook_project(Path(directory))
             source = root / "src" / "app" / "core.py"
@@ -175,58 +158,20 @@ class ClaudeHookRuntimeTests(unittest.TestCase):
             self.assertIn("gates.governance-change-required", incomplete[2])
 
             create_change(root, "add-feature")
-            pending = hooks.run_claude_pre_tool(_pre_tool_payload(root, str(source)))
-            self.assertEqual(pending[0], 2)
-            self.assertIn("approval.required", pending[2])
-
-            _approve_design(root, "add-feature")
             allowed = hooks.run_claude_pre_tool(_pre_tool_payload(root, str(source)))
             self.assertEqual(allowed[0], 0, allowed[2])
-
-            # Editing approved artifacts invalidates the approval digest.
-            design = root / "openspec" / "changes" / "add-feature" / "design.md"
-            design.write_text(design.read_text(encoding="utf-8") + "\n# changed after approval\n", encoding="utf-8")
-            stale = hooks.run_claude_pre_tool(_pre_tool_payload(root, str(source)))
-            self.assertEqual(stale[0], 2)
-            self.assertIn("approval.required", stale[2])
-
-    def test_pre_tool_fails_closed_when_approval_config_is_missing_or_invalid(self) -> None:
-        with tempfile.TemporaryDirectory() as directory, isolated_env():
-            root = _hook_project(Path(directory))
-            source = root / "src" / "app" / "core.py"
-            create_change(root, "add-feature")
-            approval_yaml = root / ".hek" / "project" / "approval.yaml"
-            approval_yaml.unlink()
-            missing = hooks.run_claude_pre_tool(_pre_tool_payload(root, str(source)))
-            self.assertEqual(missing[0], 2)
-            self.assertIn("approval.config-missing", missing[2])
-            # Stop hook also fails closed instead of silently skipping approval.
-            source.write_text(source.read_text(encoding="utf-8") + "# direct edit\n", encoding="utf-8")
-            stop = hooks.run_claude_stop(json.dumps({"cwd": str(root)}))
-            self.assertEqual(stop[0], 2)
-            self.assertIn("approval.config-missing", stop[2])
-            source.write_text("print('ok')\n", encoding="utf-8")
-
-            approval_yaml.write_text("schema_version: 1\napprovers: []\n", encoding="utf-8")
-            invalid = hooks.run_claude_pre_tool(_pre_tool_payload(root, str(source)))
-            self.assertEqual(invalid[0], 2)
-            self.assertIn("approval.config-invalid", invalid[2])
 
     def test_pre_tool_blocks_agent_edits_to_hek_control_files(self) -> None:
         with tempfile.TemporaryDirectory() as directory, isolated_env():
             root = _hook_project(Path(directory))
             create_change(root, "add-feature")
-            _approve_design(root, "add-feature")
             for relative in (
-                ".hek/project/approval.yaml",
-                ".hek/state/approvals/audit.jsonl",
-                ".hek/state/approvals/design-deadbeef.json",
                 ".hek/state/kit-identity.json",
                 ".hek/state/onboarding.json",
                 ".hek/state/agent-onboarding.json",
                 ".hek/project/gates.yaml",
                 ".hek/fitness/rules/custom.md",
-                "openspec/changes/add-feature/approval.json",
+                "openspec/changes/add-feature/governance.json",
             ):
                 code, _out, err = hooks.run_claude_pre_tool(_pre_tool_payload(root, str(root / relative)))
                 self.assertEqual(code, 2, relative)
@@ -243,7 +188,6 @@ class ClaudeHookRuntimeTests(unittest.TestCase):
             self.assertEqual(code, 2)
             self.assertIn("gates.governance-change-required", err)
             create_change(root, "fix-issue")
-            _approve_design(root, "fix-issue")
             self.assertEqual(hooks.run_claude_stop(payload)[0], 0)
 
     def test_hooks_are_noop_outside_hek_projects(self) -> None:

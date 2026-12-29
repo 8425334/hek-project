@@ -19,7 +19,6 @@ from tests.support import (
 
 from hek_core.contracts import validate
 from hek_core.engine import gitops
-from hek_core.engine.approval import center as approval_center
 from hek_core.engine.federation import service as fed
 from hek_core.engine.federation.binding import get_binding, make_binding, save_binding, update_binding_name, validate_binding
 from hek_core.engine.federation.board import board, board_run_gates
@@ -248,9 +247,7 @@ class CoordinatorTests(unittest.TestCase):
             shutil.move(str(impl), str(archive_dir / "2026-01-01-api-export"))
             archive_after = check_coordinator_archive(root, "workspace-plan")
             self.assertTrue(archive_after["ok"], archive_after["diagnostics"])
-            # check_phase ARCHIVE requires coordinator approval + completeness.
-            preview = approval_center.preview_approval(root, scope="coordinator", subject_id="workspace-plan", requester="agent", change_id="workspace-plan")
-            approval_center.approve_subject(root, scope="coordinator", subject_id="workspace-plan", approver_id="alice", requester="agent", channel="desktop-gui", change_id="workspace-plan", expected_digest=preview["digest"])
+            # check_phase ARCHIVE requires coordinator completeness.
             phase = check_phase(root, "workspace-plan", "ARCHIVE")
             self.assertTrue(phase["ok"], phase["diagnostics"])
 

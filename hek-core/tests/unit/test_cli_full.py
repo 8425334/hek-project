@@ -101,17 +101,8 @@ class CliFullTests(unittest.TestCase):
             risky_file = Path(directory) / "risky.yaml"
             risky_file.write_text(dump_yaml({"schema_version": 1, "preset": "standard", "auto_detect": True, "gates": {"common.sdd-quality": {"enabled": False}}}), encoding="utf-8")
             code, out, _ = self._run(["gates", "plan", "--path", str(root), "--config", str(risky_file), "--json"])
-            self.assertEqual(code, 2)
-            self.assertEqual(json.loads(out)["status"], "blocked")
-            # Approval config read-only + CLI approval rejection
-            code, out, _ = self._run(["approval", "list", "--path", str(root), "--json"])
-            self.assertEqual(code, 0)
-            create_change(root, "cli-change")
-            code, out, _ = self._run(["approval", "preview", "--path", str(root), "--scope", "design", "--change-id", "cli-change", "--requester", "agent", "--json"])
             self.assertEqual(code, 0, out)
-            code, out, _ = self._run(["approval", "apply", "--path", str(root), "--scope", "design", "--json"])
-            self.assertEqual(code, 2)
-            self.assertEqual(json.loads(out)["error_code"], "approval.channel-forbidden")
+            self.assertEqual(json.loads(out)["status"], "preview")
             # Repair flow via CLI
             (root / ".hek/state/kit-identity.json").unlink()
             code, out, _ = self._run(["repair", "diagnose", "--path", str(root), "--json"])

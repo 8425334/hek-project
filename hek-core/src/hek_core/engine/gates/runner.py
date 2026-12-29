@@ -106,7 +106,7 @@ def _execute_gate(gate: dict[str, Any], root: Path, stage: str, cancel_check: Ca
             "level": "warning",
             "area": "gates",
             "message": f"{gate['id']} skipped: missing tool(s) {', '.join(missing)}",
-            "remedy": f"Install {', '.join(missing)} or disable the gate through gates.yaml with approval if it is a hard gate",
+            "remedy": f"Install {', '.join(missing)} or disable the gate through gates.yaml if it is a hard gate",
         }
         return {
             "id": gate["id"],
@@ -250,13 +250,12 @@ def run_gates(
     persist: bool = True,
     on_progress: Callable[[dict[str, Any]], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
-    require_approval: bool = True,
     workspace_id: str | None = None,
 ) -> dict[str, Any]:
     """Resolve effective config, run selected gates and build a gate-report v1."""
     root = Path(root)
     resolved = resolve_effective(
-        root, config=config, require_approval=require_approval, workspace_id=workspace_id
+        root, config=config, workspace_id=workspace_id
     )
     if resolved["blocked"]:
         return {

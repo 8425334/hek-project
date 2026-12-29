@@ -1,7 +1,7 @@
 """Durable pending-request queue bridging HEK MCP agents to the Desktop GUI.
 
-Operations that are Desktop-GUI-only (HEK onboarding apply, approval
-decisions) cannot be executed directly from MCP. Instead the agent creates a
+Operations that are Desktop-GUI-only (HEK onboarding apply, requirement
+drafts) cannot be executed directly from MCP. Instead the agent creates a
 sanitized, permission-scoped request here; the Desktop GUI polls pending
 requests for the current project, shows a confirmation dialog, executes the
 operation with the desktop channel and writes the result back. The agent can
@@ -26,7 +26,6 @@ from typing import Any
 from ..adapters.agents import find_agent
 from ..config import global_dir
 from ..kernel.versioning import utc_now
-from .approval.config import SCOPES as APPROVAL_SCOPES
 
 REQUEST_SCHEMA_VERSION = 1
 SESSION_SCHEMA_VERSION = 1
@@ -51,7 +50,6 @@ MAX_AGENT_REPLY_TEXT = 20000
 
 OPERATIONS = (
     "onboarding.install",
-    "approval.apply",
     "user.prompt",
     "requirement.draft",
     "agent.normalize",
@@ -202,49 +200,6 @@ def _validate_onboarding_install(root: Path, params: dict[str, Any]) -> dict[str
         "workspace_id": workspace_id,
         "primary": primary,
         "project_facts": facts,
-    }
-
-
-def _validate_approval_apply(root: Path, params: dict[str, Any]) -> dict[str, Any]:
-    allowed = {"scope", "change_id", "subject_id", "requester", "reason"}
-    unknown = sorted(set(params) - allowed)
-    if unknown:
-        raise RequestError("request.params-invalid", f"unknown parameter(s): {', '.join(unknown)}")
-    scope = params.get("scope")
-    if not isinstance(scope, str) or scope not in APPROVAL_SCOPES:
-        raise RequestError(
-            "request.params-invalid",
-            f"scope must be one of: {', '.join(APPROVAL_SCOPES)}",
-        )
-    change_id = params.get("change_id")
-    if change_id is not None:
-        if not isinstance(change_id, str) or not _CHANGE_ID_RE.match(change_id) or ".." in change_id:
-            raise RequestError("request.params-invalid", "invalid change_id")
-    subject_id = params.get("subject_id")
-    if subject_id is not None:
-        if not isinstance(subject_id, str) or not subject_id.strip() or len(subject_id) > 200:
-            raise RequestError("request.params-invalid", "invalid subject_id")
-        subject_id = subject_id.strip()
-    if not change_id and not subject_id:
-        raise RequestError("request.params-invalid", "change_id or subject_id is required")
-    if scope in ("design", "coordinator") and not change_id:
-        raise RequestError("request.params-invalid", f"change_id is required for scope {scope}")
-    requester = params.get("requester")
-    if requester is None:
-        requester = "mcp-agent"
-    if not isinstance(requester, str) or not requester.strip() or len(requester) > 120:
-        raise RequestError("request.params-invalid", "invalid requester")
-    reason = params.get("reason")
-    if reason is not None:
-        if not isinstance(reason, str) or len(reason) > MAX_REASON:
-            raise RequestError("request.params-invalid", "reason must be a short string")
-        reason = reason.strip() or None
-    return {
-        "scope": scope,
-        "change_id": change_id,
-        "subject_id": subject_id or change_id,
-        "requester": requester.strip(),
-        "reason": reason,
     }
 
 
@@ -547,7 +502,7 @@ def _validate_agent_normalize(root: Path, params: dict[str, Any]) -> dict[str, A
 
 def _validate_agent_normalize_result(result: Any) -> None:
     if not isinstance(result, dict):
-        raise RequestError("request.params-invalid", "agent.normalize approval result must be an object")
+        raise RequestError("request.params-invalid", "agent.normalize result must be an object")
     up_to_date = result.get("up_to_date") is True
     plan_id = result.get("plan_id")
     if not up_to_date and (not isinstance(plan_id, str) or not plan_id.strip()):
@@ -574,8 +529,6 @@ def _validate_params(root: Path, operation: str, params: Any) -> dict[str, Any]:
         raise RequestError("request.params-invalid", "params must be an object")
     if operation == "onboarding.install":
         return _validate_onboarding_install(root, params)
-    if operation == "approval.apply":
-        return _validate_approval_apply(root, params)
     if operation == "user.prompt":
         return _validate_user_prompt(root, params)
     if operation == "requirement.draft":

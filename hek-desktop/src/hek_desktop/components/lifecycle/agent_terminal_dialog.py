@@ -1,4 +1,4 @@
-"""Non-modal dialog hosting the raw terminal output of a requirement agent session."""
+"""Non-modal dialog hosting the raw terminal output of the workspace agent session."""
 
 from __future__ import annotations
 

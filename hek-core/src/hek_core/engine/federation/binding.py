@@ -14,10 +14,8 @@ from ...contracts.legacy import LegacyReadError
 from ...kernel.git import GitError, is_git_repo
 from ..federation.identity import (
     IDENTITY_REL,
-    is_primary_for,
     load_identity,
     membership_for,
-    memberships,
     project_workspace,
 )
 

@@ -1,9 +1,9 @@
-"""Requirement lifecycle management shared by Desktop GUI, API and MCP.
+"""Requirement lifecycle management shared by the Core API, CLI and MCP.
 
 OpenSpec owns the change lifecycle artifacts; HEK adds governance sidecar
 validation, phase checks, gate evidence runs and transactional archive guards.
-Desktop GUI and MCP tools call the same service so the UI and agents never
-maintain separate lifecycle state or write conflicting artifacts.
+API/CLI/MCP callers use the same service so agents never maintain separate
+lifecycle state or write conflicting artifacts.
 """
 
 from __future__ import annotations
@@ -20,21 +20,19 @@ from ...kernel.backup import restore_backup
 from ...kernel.operation import Action, Plan
 from ...kernel.plan_store import apply_stored_plan, delete_plan, load_plan_record, save_plan
 from ...kernel.versioning import utc_now
-from ..approval.center import verify_approval
 from ..events import emit_event
 from ..gates import service as gate_service
-from ..gates.runner import TIER_RANK, VALID_STAGES, VALID_TIERS
+from ..gates.runner import VALID_STAGES, VALID_TIERS
 from ..governance import change_skip_specs
 from ..workflow.profiles import (
     PROFILE_IDS,
-    profile_rank,
     profile_rules,
     normalize_profile,
     next_action_for_profile,
     resolve_workflow,
     workflow_view,
 )
-from ..workflow.reflection import reflection_digest, validate_reflection
+from ..workflow.reflection import validate_reflection
 from .checks import PHASES, check_phase
 from .workspace import resolve_workspace_context, sync_workspace_binding
 
@@ -140,36 +138,6 @@ def _workspace_role(change: Path) -> str | None:
     return str(role) if isinstance(role, str) and role else None
 
 
-def _approval_summary(root: Path, change_id: str, role: str | None) -> dict[str, Any] | None:
-    scope = "coordinator" if role == "coordinator" else "design"
-    try:
-        verification = verify_approval(root, scope=scope, change_id=change_id)
-    except Exception as exc:  # noqa: BLE001 - overview must stay read-only and non-raising
-        verification = {
-            "ok": False,
-            "record": None,
-            "path": None,
-            "diagnostics": [
-                _diag(
-                    "approval.invalid",
-                    f"cannot verify approval: {exc}",
-                    area="approval",
-                    remedy="Create the change artifacts and approve the design in the Desktop approval center",
-                )
-            ],
-        }
-    record = verification.get("record") if isinstance(verification.get("record"), dict) else None
-    return {
-        "scope": scope,
-        "ok": bool(verification.get("ok")),
-        "path": verification.get("path"),
-        "approval_id": record.get("approval_id") if isinstance(record, dict) else None,
-        "approver_id": record.get("approver_id") if isinstance(record, dict) else None,
-        "approved_at": record.get("approved_at") if isinstance(record, dict) else None,
-        "diagnostics": list(verification.get("diagnostics") or []),
-    }
-
-
 def _reflection_summary(
     root: Path, change_id: str, stage: str, *, required: bool
 ) -> dict[str, Any]:
@@ -233,7 +201,6 @@ def describe_change(root: Path | str, change_id: str, *, include_phases: bool = 
             "artifacts": {},
             "tasks": {"total": 0, "completed": 0, "pending": 0},
             "governance": None,
-            "approval": None,
             "phases": [],
             "next_phase": None,
             "ok": False,
@@ -275,7 +242,6 @@ def describe_change(root: Path | str, change_id: str, *, include_phases: bool = 
         "artifacts": artifacts,
         "tasks": _task_progress(change),
         "governance": _governance_summary(root, change_id, change),
-        "approval": _approval_summary(root, change_id, role),
         "workflow": workflow,
         "reflections": reflections,
         "phases": phases,
@@ -286,7 +252,7 @@ def describe_change(root: Path | str, change_id: str, *, include_phases: bool = 
 
 
 def overview(root: Path | str) -> dict[str, Any]:
-    """List active changes with artifacts, tasks, governance, approval and phases."""
+    """List active changes with artifacts, tasks, governance and phases."""
     root = Path(root)
     changes_dir = root / "openspec" / "changes"
     changes: list[dict[str, Any]] = []
@@ -760,7 +726,6 @@ def _describe_requirement(context: dict[str, Any], requirement_id: str) -> dict[
     project_summaries: list[dict[str, Any]] = []
     total_tasks = {"total": 0, "completed": 0, "pending": 0}
     governance_ok = True
-    approval_ok = True
     for entry, desc in described:
         summary: dict[str, Any] = {
             "unit_id": entry["unit_id"],
@@ -775,18 +740,13 @@ def _describe_requirement(context: dict[str, Any], requirement_id: str) -> dict[
             tasks = desc.get("tasks") if isinstance(desc.get("tasks"), dict) else {}
             summary["tasks"] = tasks
             summary["next_phase"] = desc.get("next_phase")
-            approval = desc.get("approval") if isinstance(desc.get("approval"), dict) else None
-            summary["approval"] = approval
             summary["governance"] = desc.get("governance")
             for key in ("total", "completed", "pending"):
                 total_tasks[key] += int(tasks.get(key, 0) or 0)
             if not (isinstance(desc.get("governance"), dict) and desc["governance"].get("ok")):
                 governance_ok = False
-            if not (isinstance(approval, dict) and approval.get("ok")):
-                approval_ok = False
         elif entry["status"] in ("missing", "missing-project"):
             governance_ok = False
-            approval_ok = False
         project_summaries.append(summary)
     coordinator = next((item for item in project_summaries if item["is_primary"]), None)
     members = [item for item in project_summaries if not item["is_primary"]]
@@ -826,7 +786,6 @@ def _describe_requirement(context: dict[str, Any], requirement_id: str) -> dict[
         "next_phase": next_phase,
         "next_action": next_action_for_profile(profile, next_phase),
         "governance_ok": governance_ok,
-        "approval_ok": approval_ok,
         "ok": next_phase is None,
     }
 
@@ -841,7 +800,6 @@ def _local_requirement_summary(
     if not change_id:
         return None
     tasks = change.get("tasks") if isinstance(change.get("tasks"), dict) else {}
-    approval = change.get("approval") if isinstance(change.get("approval"), dict) else None
     governance = change.get("governance") if isinstance(change.get("governance"), dict) else None
     phases: list[dict[str, Any]] = []
     for phase in change.get("phases") if isinstance(change.get("phases"), list) else []:
@@ -875,7 +833,6 @@ def _local_requirement_summary(
         "is_primary": True,
         "tasks": tasks,
         "next_phase": change.get("next_phase"),
-        "approval": approval,
         "governance": governance,
         "workflow": workflow,
         "reflections": reflections,
@@ -894,7 +851,6 @@ def _local_requirement_summary(
         "next_phase": change.get("next_phase"),
         "next_action": next_action_for_profile(str(workflow.get("profile") or "legacy"), change.get("next_phase")),
         "governance_ok": True if governance is None else bool(governance.get("ok")),
-        "approval_ok": True if approval is None else bool(approval.get("ok")),
         "ok": change.get("next_phase") is None,
         "local": True,
         "artifacts": change.get("artifacts") if isinstance(change.get("artifacts"), dict) else {},
@@ -1572,7 +1528,6 @@ def check_requirement_phase(
         "active_phases": [],
         "min_gate_tier": None,
         "reflection_stages": [],
-        "approval_required": False,
         "legacy": False,
         "valid": True,
         "diagnostics": [],
@@ -1896,7 +1851,7 @@ _UPGRADE_TRANSITIONS: dict[tuple[str, str], list[str]] = {
         "gates.review-sync",
         "reflection.design-review",
     ],
-    ("standard", "strict"): ["approval.design"],
+    ("standard", "strict"): [],
 }
 
 
@@ -2217,7 +2172,6 @@ def workflow_profile_info(
                     "schema": rules["schema"],
                     "active_phases": list(rules["active_phases"]),
                     "requires_design_specs": rules["requires_design_specs"],
-                    "approval_required": rules["approval_required"],
                     "gate_stages": list(rules["gate_stages"]),
                     "gate_min_tier": rules["gate_min_tier"],
                     "reflection_stages": list(rules["reflection_stages"]),
@@ -2276,7 +2230,7 @@ def workflow_profile_info(
         "diagnostics": list(resolved.get("diagnostics") or []),
         "next_action": next_action_for_profile(str(workflow.get("profile") or "legacy"), None)
         if not ok
-        else "Query hek_lifecycle_check_phase / hek_requirement_check_phase for phase-specific exit criteria",
+        else "Query hek_requirement_check_phase for phase-specific exit criteria",
     }
 
 

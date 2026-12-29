@@ -148,9 +148,6 @@ def export_support_bundle(root: Path | str, output_path: Path | str | None = Non
             contents["gates-latest-review.json"] = json.dumps(redact_value(read_json(latest_report)), ensure_ascii=False, indent=2)
         except (OSError, ValueError):
             pass
-    approval_audit = root / ".hek" / "state" / "approvals" / "audit.jsonl"
-    if approval_audit.is_file():
-        contents["approval-audit.jsonl"] = _redact_paths(approval_audit.read_text(encoding="utf-8"), root)
     with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for name, text in contents.items():
             archive.writestr(name, _redact_paths(text, root))

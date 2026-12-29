@@ -28,7 +28,7 @@ The GUI SHALL support importing and exporting declarative initialization presets
 - **THEN** import is blocked with a validation error
 
 ### Requirement: One-Time Forced Migration
-The target major release SHALL perform a one-time mandatory migration of active identity, governance, approval, legacy Fitness, assets, version and fingerprints, with pre-migration backup and full rollback on failure; legacy formats SHALL be read only by the migration path.
+The target major release SHALL perform a one-time mandatory migration of active identity, governance, legacy Fitness, assets, version and fingerprints, with pre-migration backup and full rollback on failure; legacy formats SHALL be read only by the migration path.
 
 #### Scenario: Successful migration
 - **WHEN** a legacy project passes preflight and the user confirms the migration plan

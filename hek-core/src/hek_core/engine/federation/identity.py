@@ -8,9 +8,9 @@ from pathlib import Path
 from typing import Any
 
 from ...contracts import validate
-from ...contracts.legacy import LegacyReadError, read_identity
-from ...kernel.diagnostics import BLOCKED, WARNING, Diagnostic
-from ...kernel.yaml import YamlError, dump_yaml, parse_yaml
+from ...contracts.legacy import read_identity
+from ...kernel.diagnostics import BLOCKED
+from ...kernel.yaml import dump_yaml
 
 IDENTITY_REL = ".hek/project/identity.yaml"
 UNIT_KINDS = ("backend", "frontend", "mobile", "library", "docs", "infra")

@@ -98,14 +98,13 @@ class LifecycleServiceTests(unittest.TestCase):
             self.assertEqual(change["artifacts"]["specs"], ["specs/capability-a/spec.md"])
             self.assertEqual(change["tasks"], {"total": 2, "completed": 1, "pending": 1})
             self.assertIsNone(change["governance"])
-            self.assertFalse(change["approval"]["ok"])
-            self.assertEqual(change["approval"]["scope"], "design")
+            self.assertNotIn("approval", change)
             phase_names = [item["phase"] for item in change["phases"]]
             self.assertEqual(
                 phase_names,
                 ["EXPLORE", "PROPOSE", "DESIGN", "EXECUTE", "REVIEW", "SYNC", "ARCHIVE"],
             )
-            self.assertEqual(change["next_phase"], "EXECUTE")
+            self.assertEqual(change["next_phase"], "REVIEW")
 
             # Unified requirement overview exposes single-project changes as requirements.
             envelope = call_tool("hek_requirement_overview", {"path": str(root)})
@@ -138,10 +137,7 @@ class LifecycleServiceTests(unittest.TestCase):
             design = lifecycle_service.check_phase_for_change(root, "feature-a", "DESIGN")
             self.assertTrue(design["ok"], design)
             execute = lifecycle_service.check_phase_for_change(root, "feature-a", "EXECUTE")
-            self.assertFalse(execute["ok"])
-            self.assertIn(
-                "approval.required", [item["code"] for item in execute["diagnostics"]]
-            )
+            self.assertTrue(execute["ok"], execute["diagnostics"])
 
             adapter = _FakeAdapter(behavior="invalid")
             with patch.object(
@@ -276,9 +272,25 @@ class LifecycleServiceTests(unittest.TestCase):
             unconfirmed = lifecycle_service.archive_change(root, "feature-a")
             self.assertEqual(unconfirmed["status"], "blocked")
             self.assertEqual(unconfirmed["error_code"], "confirmation.required")
-            phase_blocked = lifecycle_service.archive_change(
-                root, "feature-a", confirm=True
-            )
+            with patch.object(
+                lifecycle_service,
+                "check_phase",
+                return_value={
+                    "ok": False,
+                    "phase": "ARCHIVE",
+                    "diagnostics": [
+                        {
+                            "code": "spec.missing",
+                            "level": "blocked",
+                            "area": "lifecycle",
+                            "message": "archive prerequisites not met",
+                        }
+                    ],
+                },
+            ):
+                phase_blocked = lifecycle_service.archive_change(
+                    root, "feature-a", confirm=True
+                )
             self.assertEqual(phase_blocked["status"], "blocked")
             self.assertEqual(phase_blocked["error_code"], "lifecycle.phase-blocked")
             self.assertTrue(phase_blocked["diagnostics"])

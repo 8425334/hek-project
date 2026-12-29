@@ -14,7 +14,6 @@ from pathlib import Path
 from typing import Any
 
 from ... import KIT_VERSION
-from ...adapters.agents.registry import find_agent
 from ...adapters.openspec import OpenSpecAdapter
 from ...adapters.storage.jsonio import read_json
 from ...config import assets_root
@@ -47,8 +46,8 @@ from ..version_snapshot import (
     snapshot_json,
     upgrade_snapshot_json,
 )
-from .agent_hooks import desired_claude_hook_settings, inspect_claude_hooks
-from .agent_mcp import desired_agent_mcp_settings, inspect_agent_mcp
+from .agent_hooks import inspect_claude_hooks
+from .agent_mcp import inspect_agent_mcp
 from .agent_state import AGENT_STATE_REL, STATES, TRANSITIONS, inspect_state
 from .engineering_skill import ENGINEERING_SKILL_URI, inspect_engineering_skill
 from .guide import ensure_guide
@@ -60,8 +59,6 @@ from .platform_skills import (
     inspect_platform_skills,
     legacy_engineering_skill_dirs,
     managed_skill_manifest,
-    openspec_schema_files,
-    platform_skill_files,
 )
 
 PLACEHOLDER_RE = re.compile(r"\{\{[a-zA-Z0-9_]+\}\}")
@@ -71,7 +68,6 @@ PROJECT_FACT_FILES = (
     ".hek/project/profile.yaml",
     ".hek/project/identity.yaml",
     ".hek/project/gates.yaml",
-    ".hek/project/approval.yaml",
     ".hek/context/ai.json",
     "openspec/config.yaml",
 )
@@ -197,7 +193,7 @@ def _legacy_active_files(root: Path) -> list[str]:
         for change in sorted(changes.iterdir()):
             if not change.is_dir() or change.name == "archive":
                 continue
-            for name in ("governance.json", "approval.json"):
+            for name in ("governance.json",):
                 path = change / name
                 if not path.is_file():
                     continue
@@ -529,12 +525,6 @@ def build_plan(
     file_contents[POLICY_REL] = render_template("project/agent-policy.yaml.tmpl", values)
     file_contents[".hek/project/profile.yaml"] = render_template("project/profile.yaml.tmpl", values)
     file_contents[".hek/project/gates.yaml"] = dump_yaml(gate_config)
-    if params.get("approval_config"):
-        file_contents[".hek/project/approval.yaml"] = dump_yaml(params["approval_config"])
-    elif params.get("approvers"):
-        file_contents[".hek/project/approval.yaml"] = render_template(
-            "project/approval.yaml.tmpl", {"approvers": json.dumps(params["approvers"], ensure_ascii=False)}
-        )
     file_contents[".hek/context/ai.json"] = json.dumps(
         {
             "schema_version": 1,
@@ -1177,27 +1167,6 @@ def check_installation(root: Path | str) -> dict[str, Any]:
         )
     else:
         add("legacy-references", "passed", "no stale HEK v1 path references")
-    approval_path = root / ".hek" / "project" / "approval.yaml"
-    if not approval_path.is_file():
-        add(
-            "approval",
-            "warning",
-            "approval.yaml is missing; source edits are blocked until approvers are configured in Desktop",
-            code="approval.config-missing",
-            remedy="Configure approvers in the Desktop approval center",
-        )
-    else:
-        try:
-            from ..approval.config import load_approval_config, validate_approval_config
-
-            approval_config = load_approval_config(root)
-            errors = validate_approval_config(approval_config) if isinstance(approval_config, dict) else ["approval.yaml must be a mapping"]
-            if errors:
-                add("approval", "failed", "approval.yaml invalid: " + "; ".join(errors), code="approval.config-invalid", remedy="Fix the approval configuration in the Desktop approval center")
-            else:
-                add("approval", "passed", f"approval.yaml valid ({len(approval_config.get('approvers', []))} approver(s))")
-        except ValueError as exc:
-            add("approval", "failed", f"approval.yaml invalid: {exc}", code="approval.config-invalid", remedy="Fix the approval configuration in the Desktop approval center")
     if not (root / "openspec" / "config.yaml").is_file():
         add("openspec", "warning", "openspec/config.yaml missing", code="openspec.missing", remedy="Run OpenSpec initialization through Desktop")
     else:
@@ -1481,7 +1450,6 @@ def handoff(
             "tools": [
                 "hek_skill_read",
                 "hek_project_check",
-                "hek_onboarding_check",
                 "hek_onboarding_state_show",
                 "hek_onboarding_state_begin",
                 "hek_onboarding_state_set",

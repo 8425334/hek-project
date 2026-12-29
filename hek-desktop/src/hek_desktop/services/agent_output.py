@@ -41,7 +41,7 @@ _TOOL_LINE_RE = re.compile(
 )
 _TOOL_PREFIX_RE = re.compile(r"^[●▸▹▶•]")
 _TOOL_OUTPUT_RE = re.compile(r"^[⎿└├]")
-_PROMPT_ECHO_RE = re.compile(r"^(?:\[HEK requirement\b|User request:)")
+_PROMPT_ECHO_RE = re.compile(r"^(?:\[HEK workspace\b|User request:)")
 _ASSISTANT_BULLET_RE = re.compile(r"^●\s+")
 
 

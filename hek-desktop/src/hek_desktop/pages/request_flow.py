@@ -26,7 +26,6 @@ from ..ui.project_events import ProjectEventHub, ProjectEventWatcher
 
 class PendingRequestFlow(QObject):
     onboarding_requested = Signal(object)
-    configure_approvers_requested = Signal(str)
 
     def __init__(
         self,
@@ -144,7 +143,10 @@ class PendingRequestFlow(QObject):
                     continue
                 if str(item.get("request_id") or "") == self._external_request_id:
                     continue
-                if str(item.get("operation") or "") == "user.prompt":
+                if str(item.get("operation") or "") not in (
+                    "onboarding.install",
+                    "agent.normalize",
+                ):
                     continue
                 entry = dict(item)
                 entry.setdefault("project_root", root)
@@ -158,25 +160,7 @@ class PendingRequestFlow(QObject):
     def _open(self, request: dict[str, Any], root: str) -> None:
         dialog = RequestDialog(self._parent_widget)
         dialog.set_request(request)
-        if str(request.get("operation") or "") == "approval.apply":
-            preview = self._service.preview_approval(root, request)
-            if isinstance(preview, dict) and preview.get("status") == "ok" and isinstance(preview.get("preview"), dict):
-                dialog.set_preview(preview["preview"])
-            else:
-                message = tr("common.unknown_error")
-                error_code = ""
-                if isinstance(preview, dict):
-                    error_code = str(preview.get("error_code") or "")
-                    errors = preview.get("errors")
-                    if isinstance(errors, list) and errors:
-                        message = "; ".join(str(item) for item in errors if item)
-                    elif error_code:
-                        message = error_code
-                dialog.set_preview_error(message, error_code=error_code)
         dialog.confirm_requested.connect(self._confirm)
-        dialog.configure_approvers_requested.connect(
-            self._configure_approvers
-        )
         dialog.rejected.connect(self._on_rejected)
         dialog.finished.connect(self._on_dialog_finished)
         self._dialog = dialog
@@ -186,15 +170,6 @@ class PendingRequestFlow(QObject):
         dialog.open()
 
     # ── actions ───────────────────────────────────────────────────────────
-    def _configure_approvers(self) -> None:
-        root = self._root
-        if self._dialog is None or not root:
-            return
-        # Keep the pending request undecided; pause polling until the approval
-        # configuration dialog closes so the request reopens with a fresh preview.
-        self.pause()
-        self.configure_approvers_requested.emit(root)
-
     def _confirm(self) -> None:
         dialog = self._dialog
         request = self._request
@@ -206,10 +181,6 @@ class PendingRequestFlow(QObject):
             self._close_dialog()
             self.onboarding_requested.emit(deferred)
             return
-        approver_id = dialog.selected_approver_id() or None
-        if str(request.get("operation") or "") == "approval.apply" and not approver_id:
-            dialog.set_error(tr("desktop_request.no_approvers"))
-            return
         self._busy = True
         dialog.set_busy(True)
         self._seq += 1
@@ -218,7 +189,7 @@ class PendingRequestFlow(QObject):
         payload = dict(request)
         submit(
             seq,
-            lambda: self._service.execute(root, payload, approver_id=approver_id),
+            lambda: self._service.execute(root, payload),
             self._signals,
         )
 
