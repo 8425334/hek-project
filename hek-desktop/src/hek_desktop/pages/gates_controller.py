@@ -5,7 +5,7 @@ from __future__ import annotations
 import threading
 from typing import Any
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject
 
 from ..async_task import AsyncTaskSignals, submit, submit_progress
 from ..components.confirm_dialog import ConfirmDialog

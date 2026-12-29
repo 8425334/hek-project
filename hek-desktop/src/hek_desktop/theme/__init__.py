@@ -23,7 +23,7 @@ from .font_manager import (
     set_font_mode,
     set_font_scale_mode,
 )
-from .fonts import FONT_FAMILIES, apply_type, icon_font, make_font, register_fonts
+from .fonts import icon_font, make_font, register_fonts
 from .icons import app_icon, app_icon_path
 from .manager import (
     DEFAULT_THEME,
@@ -56,7 +56,6 @@ __all__ = [
     "DEFAULT_FONT_SCALE_MODE",
     "DEFAULT_THEME",
     "ELEVATION",
-    "FONT_FAMILIES",
     "FONT_OPTIONS",
     "FONT_OPTION_ORDER",
     "FONT_SCALE_MODES",
@@ -78,7 +77,6 @@ __all__ = [
     "TYPOGRAPHY",
     "app_icon",
     "app_icon_path",
-    "apply_type",
     "available_font_codes",
     "classify_screen",
     "current_families",

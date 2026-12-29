@@ -25,8 +25,18 @@ from PySide6.QtWidgets import (
 )
 
 from ..i18n import language_manager, tr
-from ..services.tool_call_filter import should_hide_tool_call, visible_tool_labels
-from ..theme import M3, icon_font, make_font
+from ..markdown_render import render_chat_markdown
+from ..services.tool_call_filter import visible_tool_labels
+from ..theme import (
+    M3,
+    current_families,
+    current_scale,
+    current_theme,
+    font_manager,
+    icon_font,
+    make_font,
+)
+from .markdown_message import MarkdownMessageView
 from ..ui.style import (
     make_button,
     make_icon_button,
@@ -74,6 +84,26 @@ def _one_line(text: str, limit: int = 72) -> str:
         return ""
     value = " ".join(lines[-1].split())
     return value if len(value) <= limit else value[: limit - 1].rstrip() + "…"
+
+
+def _preview_line(text: str, limit: int = 72) -> str:
+    """Plain one-line preview of Markdown text for collapsed stream cards."""
+    lines = [line.strip() for line in str(text or "").splitlines() if line.strip()]
+    for raw in reversed(lines):
+        if raw.startswith("```") or raw.startswith("~~~"):
+            continue
+        value = raw
+        value = re.sub(r"^#{1,6}\s*", "", value)
+        value = re.sub(r"^>\s*", "", value)
+        value = re.sub(r"^[-*+]\s+(?:\[[ xX]\]\s*)?", "", value)
+        value = re.sub(r"^\d+[.)]\s+", "", value)
+        value = re.sub(r"!\[([^\]]*)\]\([^)]+\)", r"\1", value)
+        value = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", value)
+        value = re.sub(r"[`*_~]", "", value)
+        value = " ".join(value.split())
+        if value:
+            return value if len(value) <= limit else value[: limit - 1].rstrip() + "…"
+    return ""
 
 
 def _clear_layout(layout: Any) -> None:
@@ -212,6 +242,8 @@ class SessionWorkspacePanel(QFrame):
         layout.addWidget(self.scroll, 1)
 
         language_manager.language_changed.connect(self.retranslate)
+        font_manager.font_changed.connect(self.retranslate)
+        font_manager.font_scale_changed.connect(self.retranslate)
         self.retranslate()
 
     # ── layout containment ────────────────────────────────────────────────
@@ -604,8 +636,28 @@ class SessionWorkspacePanel(QFrame):
         expanded = key in self._expanded_keys
         text = str(ref.get("text") or "")
         label = ref["label"]
-        label.setWordWrap(expanded)
-        label.setText(text if expanded else (_one_line(text) or "…"))
+        rich = ref.get("rich")
+        if expanded and rich is not None:
+            label.setWordWrap(False)
+            label.setVisible(False)
+            rich.setVisible(True)
+            if ref.get("rendered_text") != text:
+                rich.set_markdown_html(
+                    render_chat_markdown(
+                        text,
+                        palette=M3,
+                        theme=current_theme(),
+                        families=list(current_families()),
+                        scale=current_scale(),
+                    )
+                )
+                ref["rendered_text"] = text
+        else:
+            if rich is not None:
+                rich.setVisible(False)
+            label.setVisible(True)
+            label.setWordWrap(False)
+            label.setText(_preview_line(text) or "…")
         toggle = ref["toggle"]
         toggle.setText("expand_less" if expanded else "expand_more")
 
@@ -889,11 +941,17 @@ class SessionWorkspacePanel(QFrame):
             selectable=True,
         )
         layout.addWidget(text)
+        rich = MarkdownMessageView(card)
+        rich.setObjectName("sessionWorkspaceStreamRich")
+        rich.setVisible(False)
+        layout.addWidget(rich)
         ref: dict[str, Any] = {
             "key": key,
             "label": text,
+            "rich": rich,
             "text": _clean_stream_text(str(event.get("text") or "")),
             "toggle": toggle,
+            "rendered_text": "",
         }
 
         def apply_state() -> None:

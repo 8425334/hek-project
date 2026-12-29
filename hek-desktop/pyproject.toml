@@ -4,12 +4,18 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hek-desktop"
-version = "2.0.163"
+version = "2.0.167"
 description = "HEK v2 Desktop (PySide6/Qt) for Windows and macOS"
 requires-python = ">=3.11"
 dependencies = [
   "PySide6-Essentials>=6.7",
+  "PySide6-Addons>=6.7",
+  "PySide6-WebEngine>=6.12",
   "markdown>=3.5",
+  "markdown-it-py>=3.0",
+  "mdit-py-plugins>=0.4",
+  "linkify-it-py>=2.0",
+  "pygments>=2.17",
   "hek-core>=2.0.105",
 ]
 
@@ -23,9 +29,15 @@ where = ["src"]
 hek_desktop = [
   "assets/fonts/*.ttf",
   "assets/icons/*.svg",
-  "assets/icons/tools/*.svg",
-  "assets/icons/tools/*.txt",
   "assets/icons/app/*.png",
   "assets/icons/app/*.ico",
   "assets/icons/app/*.icns",
+  "assets/markdown/*.css",
+  "assets/markdown/*.js",
+  "assets/markdown/*.txt",
+  "assets/markdown/vendor/*.js",
+  "assets/markdown/vendor/*.css",
+  "assets/markdown/vendor/fonts/*.woff2",
+  "assets/markdown/vendor/fonts/*.woff",
+  "assets/markdown/vendor/fonts/*.ttf",
 ]

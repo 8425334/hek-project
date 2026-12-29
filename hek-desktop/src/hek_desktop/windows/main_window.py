@@ -38,17 +38,10 @@ from ..services.agent_language import (
 )
 from ..services.conversation_store import ConversationStore
 from ..services.desktop_request_service import DesktopRequestService
-from ..services.board_service import BoardService
 from ..services.gates_service import GatesService
-from ..services.git_service import GitService
-from ..services.maintenance_service import MaintenanceService
-from ..services.migration_service import MigrationService
-from ..services.membership_service import MembershipService
 from ..services.scope_service import WorkspaceScopeService
 from ..services.workspace_binding_service import WorkspaceBindingService
 from ..services.onboarding_service import OnboardingService
-from ..services.uninstall_service import UninstallService
-from ..services.upgrade_service import UpgradeService
 from ..services.workspace_service import WorkspaceService
 from ..components.window_title_bar import WindowTitleBar
 from ..theme import (
@@ -109,15 +102,8 @@ class MainWindow(QMainWindow):
         workspace_service: WorkspaceService | None = None,
         settings: QSettings | None = None,
         onboarding_service: OnboardingService | None = None,
-        uninstall_service: UninstallService | None = None,
-        upgrade_service: UpgradeService | None = None,
         desktop_request_service: DesktopRequestService | None = None,
         workspace_binding_service: WorkspaceBindingService | None = None,
-        membership_service: MembershipService | None = None,
-        maintenance_service: MaintenanceService | None = None,
-        git_service: GitService | None = None,
-        board_service: BoardService | None = None,
-        migration_service: MigrationService | None = None,
         gates_service: GatesService | None = None,
         conversation_store: ConversationStore | None = None,
         preflight_service: object | None = None,
@@ -126,17 +112,10 @@ class MainWindow(QMainWindow):
         register_fonts()
         self._service = workspace_service or WorkspaceService()
         self._onboarding_service = onboarding_service
-        self._uninstall_service = uninstall_service
-        self._upgrade_service = upgrade_service
         self._desktop_request_service = desktop_request_service
         self._workspace_binding_service = (
             workspace_binding_service or WorkspaceBindingService()
         )
-        self._membership_service = membership_service
-        self._maintenance_service = maintenance_service
-        self._git_service = git_service
-        self._board_service = board_service
-        self._migration_service = migration_service
         self._gates_service = gates_service
         self._conversation_store = conversation_store
         self._preflight_service = preflight_service

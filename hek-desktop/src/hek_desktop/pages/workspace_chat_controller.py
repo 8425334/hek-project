@@ -14,7 +14,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QFileDialog, QWidget
 
 from ..async_task import AsyncTaskSignals, submit
@@ -1126,7 +1127,16 @@ class WorkspaceChatController(QObject):
         self._dialog.set_markdown_loading(True)
 
         def work() -> dict[str, Any]:
-            return read_markdown_file(root, relative)
+            payload = read_markdown_file(root, relative)
+            if isinstance(payload, dict):
+                payload = dict(payload)
+                payload.setdefault("root", str(Path(root).expanduser().resolve()))
+                path = str(payload.get("path") or "")
+                if path and not payload.get("base_dir"):
+                    payload["base_dir"] = str(
+                        (Path(root).expanduser().resolve() / path).parent
+                    )
+            return payload
 
         submit(seq, work, self._markdown_doc_signals)
 
@@ -1148,8 +1158,12 @@ class WorkspaceChatController(QObject):
     def open_markdown_link(self, href: str) -> None:
         if not self._bound:
             return
+        raw = str(href or "").strip()
+        if raw.lower().startswith(("http://", "https://", "mailto:")):
+            QDesktopServices.openUrl(QUrl(raw))
+            return
         current = self._dialog.current_markdown_path()
-        resolved = resolve_markdown_link(self._root, current, href)
+        resolved = resolve_markdown_link(self._root, current, raw)
         if not resolved:
             return
         if not self._dialog.is_markdown_panel_open():

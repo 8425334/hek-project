@@ -15,10 +15,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
+    QSplitter,
     QVBoxLayout,
     QWidget,
 )
@@ -236,7 +237,6 @@ class WorkspaceChatPage(Page):
         )
         self.dock = self.chat_dock
         self.chat_dock.link_activated.connect(self.markdown_link_requested.emit)
-        content_layout.addWidget(self.chat_dock, 1)
 
         self.workspace_panel = SessionWorkspacePanel(content_host)
         self.workspace_panel.option_selected.connect(
@@ -246,7 +246,6 @@ class WorkspaceChatPage(Page):
             self.workspace_refresh_requested.emit
         )
         self.workspace_panel.close_requested.connect(self.hide_workspace_panel)
-        content_layout.addWidget(self.workspace_panel, 0)
 
         self.markdown_panel = MarkdownReaderPanel(content_host)
         self.markdown_panel.hide()
@@ -260,7 +259,16 @@ class WorkspaceChatPage(Page):
         self.markdown_panel.link_requested.connect(
             self.markdown_link_requested.emit
         )
-        content_layout.addWidget(self.markdown_panel, 0)
+        self.content_splitter = QSplitter(Qt.Orientation.Horizontal, content_host)
+        self.content_splitter.setObjectName("workspaceContentSplitter")
+        self.content_splitter.setChildrenCollapsible(False)
+        self.content_splitter.setHandleWidth(6)
+        self.content_splitter.addWidget(self.chat_dock)
+        self.content_splitter.addWidget(self.markdown_panel)
+        self.content_splitter.setStretchFactor(0, 1)
+        self.content_splitter.setStretchFactor(1, 0)
+        content_layout.addWidget(self.content_splitter, 1)
+        content_layout.addWidget(self.workspace_panel, 0)
 
         # ── composer tools: project selector, browse folder, agent selector
         self.project_combo = MaterialComboBox(self.chat_dock, size="small")
@@ -648,12 +656,24 @@ class WorkspaceChatPage(Page):
         return bool(self._markdown_open)
 
     def show_markdown_panel(self) -> None:
+        was_open = self._markdown_open
         self._markdown_open = True
         if self.workspace_panel.isVisible():
             self.workspace_panel.hide()
             self._set_workspace_active(False)
         self.markdown_panel.show()
         self._set_docs_active(True)
+        if not was_open:
+            self._fit_markdown_splitter()
+            QTimer.singleShot(0, self._fit_markdown_splitter)
+
+    def _fit_markdown_splitter(self) -> None:
+        total = self.content_splitter.width()
+        if total <= 0:
+            return
+        target = min(700, max(480, int(total * 0.6)))
+        target = min(target, max(430, total - 340))
+        self.content_splitter.setSizes([max(0, total - target), target])
 
     def hide_markdown_panel(self) -> None:
         self._markdown_open = False

@@ -28,9 +28,19 @@ from PySide6.QtWidgets import (
 )
 
 from ...i18n import language_manager, tr
-from ...markdown_render import render_markdown
+from ...markdown_render import render_chat_markdown
 from ...services.tool_call_filter import should_hide_tool_call, visible_tool_labels
-from ...theme import M3, icon_font, make_font
+from ...theme import (
+    M3,
+    current_families,
+    current_scale,
+    current_theme,
+    font_manager,
+    icon_font,
+    make_font,
+    theme_manager,
+)
+from ..markdown_message import MarkdownMessageView
 from ...ui.spinner import RingSpinner
 from ...ui.style import (
     make_button,
@@ -222,6 +232,9 @@ class AgentDock(QFrame):
         self._aux_filter_installed = False
         self._build_ui()
         language_manager.language_changed.connect(self.retranslate)
+        theme_manager.theme_changed.connect(self.retranslate)
+        font_manager.font_changed.connect(self.retranslate)
+        font_manager.font_scale_changed.connect(self.retranslate)
         self.retranslate()
 
     # ── layout ────────────────────────────────────────────────────────────
@@ -1315,16 +1328,17 @@ class AgentDock(QFrame):
         meta.addWidget(time_label)
         meta.addStretch(1)
         column.addLayout(meta)
-        body = make_label("", "body_small", parent=card, wrap=True)
-        body.setObjectName("agentReplyText")
-        body.setTextFormat(Qt.TextFormat.RichText)
-        body.setText(render_markdown(str(event.get("text") or "")))
-        body.setOpenExternalLinks(False)
-        body.setTextInteractionFlags(
-            Qt.TextInteractionFlag.TextSelectableByMouse
-            | Qt.TextInteractionFlag.LinksAccessibleByMouse
+        body = MarkdownMessageView(card)
+        body.set_markdown_html(
+            render_chat_markdown(
+                str(event.get("text") or ""),
+                palette=M3,
+                theme=current_theme(),
+                families=list(current_families()),
+                scale=current_scale(),
+            )
         )
-        body.linkActivated.connect(self.link_activated.emit)
+        body.anchorClicked.connect(lambda url: self.link_activated.emit(url.toString()))
         column.addWidget(body)
         actions = event.get("actions")
         if isinstance(actions, list) and actions:

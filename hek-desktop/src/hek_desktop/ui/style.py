@@ -1108,7 +1108,11 @@ def _workspace_chat_qss() -> str:
         background: transparent;
         border: none;
     }}
-    #workspaceChatPage QTextBrowser#markdownView {{
+    #workspaceChatPage QWidget#markdownView {{
+        background: transparent;
+        border: none;
+    }}
+    #workspaceChatPage QTextBrowser#markdownTextFallback {{
         background: transparent;
         border: none;
         color: {M3['workspace_ink']};
@@ -1119,16 +1123,29 @@ def _workspace_chat_qss() -> str:
         color: {M3['workspace_muted']};
         font-size: 12px;
     }}
+    #workspaceChatPage QPushButton#markdownFilesButton,
     #workspaceChatPage QPushButton#markdownRefreshButton,
     #workspaceChatPage QPushButton#markdownCloseButton {{
         background: transparent;
         color: {M3['workspace_muted']};
         border-radius: 6px;
     }}
+    #workspaceChatPage QPushButton#markdownFilesButton:hover,
     #workspaceChatPage QPushButton#markdownRefreshButton:hover,
     #workspaceChatPage QPushButton#markdownCloseButton:hover {{
         background: {M3['workspace_subtle']};
         color: {M3['workspace_ink']};
+    }}
+    #workspaceChatPage QPushButton#markdownFilesButton[active="true"] {{
+        background: {M3['workspace_accent_soft']};
+        color: {M3['workspace_accent_ink']};
+    }}
+    #workspaceChatPage QSplitter#workspaceContentSplitter::handle {{
+        background: transparent;
+    }}
+    #workspaceChatPage QSplitter#workspaceContentSplitter::handle:hover {{
+        background: {M3['workspace_border']};
+        border-radius: 3px;
     }}
     #workspaceChatPage QFrame#workspaceChatDock {{
         background: {M3['workspace_panel']};
@@ -1156,7 +1173,8 @@ def _workspace_chat_qss() -> str:
         color: {M3['primary']};
         border-radius: 0px;
     }}
-    #workspaceChatPage QLabel#agentReplyText {{
+    #workspaceChatPage QLabel#agentReplyText,
+    #workspaceChatPage QTextBrowser#agentReplyText {{
         font-size: 13px;
         color: {M3['workspace_ink']};
     }}

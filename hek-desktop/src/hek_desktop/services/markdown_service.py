@@ -196,6 +196,8 @@ def read_markdown_file(
         "truncated": truncated,
         "size": stat.st_size,
         "modified": modified,
+        "base_dir": str(target.parent),
+        "root": str(root_path),
     }
 
 

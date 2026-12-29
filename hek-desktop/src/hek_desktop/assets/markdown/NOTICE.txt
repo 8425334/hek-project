@@ -1,0 +1,13 @@
+Bundled third-party assets for the HEK Desktop Markdown viewer
+===============================================================
+
+- Mermaid (https://github.com/mermaid-js/mermaid)
+  File: vendor/mermaid.min.js
+  License: MIT
+
+- KaTeX (https://github.com/KaTeX/KaTeX)
+  Files: vendor/katex.min.js, vendor/katex.min.css, vendor/fonts/*
+  License: MIT
+
+Both libraries are distributed under the MIT License; their copyright and
+permission notices are available from their respective upstream repositories.
