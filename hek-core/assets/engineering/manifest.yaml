@@ -1,5 +1,5 @@
 name: engineering
-version: 2.2.1
+version: 2.3.0
 entry: SKILL.md
 hosting: mcp
 resource: hek://skill/engineering
@@ -8,6 +8,6 @@ platforms: [claude, codex, opencode, cursor, gemini, trae]
 routes: [backend, frontend, fullstack, api, database, ui, cross-module]
 modes: [backend, frontend, fullstack]
 required_sections: [V2 Boundaries, Self-Repair, Requirement Reflection, Route, Design Confirmation, Lifecycle, Apply Orchestration, Evidence]
-capabilities: [onboarding, state-machine, self-repair, context-index, requirement-reflection, requirement-draft, agent-normalization, openspec-native-orchestration, implementation-ready-design, developer-confirmation, execution-evidence, review-evidence, gates-verification]
+capabilities: [onboarding, state-machine, self-repair, context-index, requirement-reflection, requirement-draft, agent-normalization, openspec-native-orchestration, implementation-ready-design, developer-confirmation, execution-evidence, review-evidence, gates-verification, backend-ramer, frontend-radir, abstraction-first, ddd-modeling, design-review, frontend-architecture, debug-log-discipline, methodology-governance, self-refine, lesson-memory, knowledge-base, context-resolution, task-evidence, production-control, compaction]
 implicit_invocation: required
 fallback: stop-when-openspec-unavailable

@@ -143,6 +143,16 @@ def common_sdd_quality(ctx: dict[str, Any]) -> dict[str, Any]:
     return _result("passed", "openspec structure valid")
 
 
+def common_design_review(ctx: dict[str, Any]) -> dict[str, Any]:
+    from ..lifecycle.design_review import validate_design_review
+
+    outcome = validate_design_review(Path(ctx["root"]))
+    status = str(outcome.get("status") or "skipped")
+    if status == "failed":
+        return _result("failed", str(outcome.get("message") or "design review failed"), diagnostics=list(outcome.get("diagnostics") or []), exit_code=1)
+    return _result(status, str(outcome.get("message") or "design reviews valid"))
+
+
 def common_context_docs(ctx: dict[str, Any]) -> dict[str, Any]:
     root = Path(ctx["root"])
     base = root / ".hek" / "context"
@@ -155,10 +165,26 @@ def common_context_docs(ctx: dict[str, Any]) -> dict[str, Any]:
             data = json.loads(ai_json.read_text(encoding="utf-8"))
             if not isinstance(data, dict):
                 problems.append(_diag("gates.hard-gate-failed", "blocked", "ai.json must be an object", file=".hek/context/ai.json"))
+            elif "entries" in data:
+                from ..context import load_context_index
+
+                loaded = load_context_index(root)
+                problems.extend(loaded.get("diagnostics") or [])
         except (OSError, json.JSONDecodeError) as exc:
             problems.append(_diag("gates.hard-gate-failed", "blocked", f"invalid ai.json: {exc}", file=".hek/context/ai.json"))
     if not (base / "AI.md").is_file() and not (root / "AI.md").is_file():
         problems.append(_diag("gates.hard-gate-failed", "blocked", "AI.md is missing", file=".hek/context/AI.md"))
+    changes_dir = root / "openspec" / "changes"
+    if changes_dir.is_dir():
+        from ..context import validate_context_impact
+
+        for change in sorted(changes_dir.iterdir()):
+            if not change.is_dir() or change.name == "archive":
+                continue
+            if not (change / "context-impact.json").is_file():
+                continue
+            impact = validate_context_impact(root, change.name)
+            problems.extend(impact.get("diagnostics") or [])
     if problems:
         return _result("failed", "context docs invalid", diagnostics=problems, exit_code=1)
     return _result("passed", "context docs valid")
@@ -1143,6 +1169,7 @@ def custom_command(ctx: dict[str, Any]) -> dict[str, Any]:
 # ── registry ────────────────────────────────────────────────────────────────
 BUILTIN_CHECKERS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "common.sdd_quality": common_sdd_quality,
+    "common.design_review": common_design_review,
     "common.context_docs": common_context_docs,
     "common.agent_policy": common_agent_policy,
     "common.context_budget": common_context_budget,

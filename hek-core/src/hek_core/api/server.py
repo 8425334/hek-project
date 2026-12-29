@@ -1288,6 +1288,266 @@ def _lifecycle_requirement_archive(params: dict[str, Any], ctx: ServerContext) -
     return _envelope("lifecycle.requirement.archive", result)
 
 
+# skill audit / observability
+@method("skill.verify")
+def _skill_verify(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
+    from ..engine import skill_audit
+
+    return _envelope("skill.verify", skill_audit.verify_engineering_skill())
+
+
+@method("skill.record-event")
+def _skill_record_event(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
+    from ..engine import skill_audit
+
+    root = _root_from(params)
+    result = skill_audit.record_skill_event(
+        root,
+        _require_str(params, "event"),
+        skill=str(params.get("skill") or "engineering"),
+        version=str(params.get("version") or ""),
+        change_id=str(params.get("change_id") or ""),
+        actor=str(params.get("actor") or ""),
+        detail=params.get("detail"),
+    )
+    return _envelope("skill.record-event", result)
+
+
+@method("skill.metrics")
+def _skill_metrics(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
+    from ..engine import skill_audit
+
+    root = _root_from(params)
+    return _envelope("skill.metrics", skill_audit.skill_metrics(root, skill=str(params.get("skill") or "")))
+
+
+@method("lifecycle.sync-evidence.capture")
+def _lifecycle_sync_evidence_capture(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
+    from ..engine.lifecycle import sync_evidence
+
+    root = _root_from(params)
+    return _envelope("lifecycle.sync-evidence.capture", sync_evidence.capture_pre_sync_snapshot(root, _require_str(params, "change_id")))
+
+
+@method("lifecycle.sync-evidence.validate")
+def _lifecycle_sync_evidence_validate(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
+    from ..engine.lifecycle import sync_evidence
+
+    root = _root_from(params)
+    return _envelope("lifecycle.sync-evidence.validate", sync_evidence.validate_sync_evidence(root, _require_str(params, "change_id")))
+
+
+# production change records
+@method("lifecycle.production.validate")
+def _lifecycle_production_validate(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
+    from ..engine.lifecycle import production
+
+    root = _root_from(params)
+    result = production.validate_production_record(root, _require_str(params, "change_id"))
+    return _envelope("lifecycle.production.validate", result)
+
+
+@method("lifecycle.production.transition")
+def _lifecycle_production_transition(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
+    from ..engine.lifecycle import production
+
+    root = _root_from(params)
+    evidence = params.get("evidence")
+    result = production.transition_production_record(
+        root,
+        _require_str(params, "change_id"),
+        _require_str(params, "state"),
+        actor=_require_str(params, "actor"),
+        rollout_stage=str(params.get("rollout_stage")) if params.get("rollout_stage") is not None else None,
+        evidence=evidence if isinstance(evidence, (str, list)) else None,
+    )
+    return _envelope("lifecycle.production.transition", result)
+
+
+# lessons (project lesson memory)
+@method("lesson.record-failure")
+def _lesson_record_failure(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
+    from ..engine import lessons
+
+    root = _root_from(params)
+    result = lessons.record_failure(
+        root,
+        _require_str(params, "change_id"),
+        rule=_require_str(params, "rule"),
+        category=_require_str(params, "category"),
+        message=_require_str(params, "message"),
+        paths=params.get("paths") if isinstance(params.get("paths"), list) else [],
+        evidence=params.get("evidence"),
+    )
+    return _envelope("lesson.record-failure", result)
+
+
+@method("lesson.propose")
+def _lesson_propose(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
+    from ..engine import lessons
+
+    root = _root_from(params)
+    result = lessons.create_lesson_candidate(
+        root,
+        _require_str(params, "change_id"),
+        pattern=_require_str(params, "pattern"),
+        root_cause=_require_str(params, "root_cause"),
+        prevention=_require_str(params, "prevention"),
+        verification=_require_str(params, "verification"),
+        paths=params.get("paths") if isinstance(params.get("paths"), list) else [],
+        source_failure_ids=params.get("source_failure_ids")
+        if isinstance(params.get("source_failure_ids"), list)
+        else [],
+    )
+    return _envelope("lesson.propose", result)
+
+
+@method("lesson.approve")
+def _lesson_approve(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
+    from ..engine import lessons
+
+    root = _root_from(params)
+    result = lessons.approve_lesson_candidate(
+        root,
+        _require_str(params, "change_id"),
+        approver=_require_str(params, "approver"),
+        reference=str(params.get("reference") or ""),
+    )
+    return _envelope("lesson.approve", result)
+
+
+@method("lesson.preflight")
+def _lesson_preflight(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
+    from ..engine import lessons
+
+    root = _root_from(params)
+    result = lessons.preflight_lessons(
+        root,
+        _require_str(params, "change_id"),
+        keywords=params.get("keywords") if isinstance(params.get("keywords"), list) else [],
+        paths=params.get("paths") if isinstance(params.get("paths"), list) else [],
+        scope=str(params.get("scope") or ""),
+    )
+    return _envelope("lesson.preflight", result)
+
+
+@method("lesson.decide")
+def _lesson_decide(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
+    from ..engine import lessons
+
+    root = _root_from(params)
+    result = lessons.record_lesson_decision(
+        root,
+        _require_str(params, "change_id"),
+        decision=_require_str(params, "decision"),
+        reason=_require_str(params, "reason"),
+        actor=_require_str(params, "actor"),
+        source_failure_ids=params.get("source_failure_ids")
+        if isinstance(params.get("source_failure_ids"), list)
+        else [],
+    )
+    return _envelope("lesson.decide", result)
+
+
+# knowledge base (advisory, user-owned)
+def _knowledge_list_param(params: dict[str, Any], name: str) -> list[Any]:
+    value = params.get(name)
+    return value if isinstance(value, list) else []
+
+
+def _knowledge_include_global(params: dict[str, Any]) -> bool:
+    value = params.get("include_global")
+    return True if value is None else bool(value)
+
+
+@method("knowledge.search")
+def _knowledge_search(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
+    from ..engine import knowledge
+
+    root = _root_from(params)
+    limit = params.get("limit")
+    result = knowledge.search_knowledge(
+        root,
+        keywords=_knowledge_list_param(params, "keywords"),
+        paths=_knowledge_list_param(params, "paths"),
+        kinds=_knowledge_list_param(params, "kinds"),
+        scope=str(params.get("scope") or ""),
+        limit=limit if isinstance(limit, int) and not isinstance(limit, bool) else knowledge.DEFAULT_LIMIT,
+        include_global=_knowledge_include_global(params),
+    )
+    return _envelope("knowledge.search", result)
+
+
+@method("knowledge.read")
+def _knowledge_read(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
+    from ..engine import knowledge
+
+    root = _root_from(params)
+    scope = _require_str(params, "scope", optional=True)
+    result = knowledge.get_knowledge(
+        root,
+        _require_str(params, "id"),
+        scope=scope,
+        include_global=_knowledge_include_global(params),
+    )
+    return _envelope("knowledge.read", result)
+
+
+@method("knowledge.add")
+def _knowledge_add(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
+    from ..engine import knowledge
+
+    root = _root_from(params)
+    result = knowledge.add_knowledge(
+        root,
+        id=_require_str(params, "id"),
+        title=_require_str(params, "title"),
+        kind=_require_str(params, "kind"),
+        content=_require_str(params, "content"),
+        tags=_knowledge_list_param(params, "tags"),
+        paths=_knowledge_list_param(params, "paths"),
+        source=str(params.get("source") or ""),
+        overwrite=bool(params.get("overwrite", False)),
+        confirm=bool(params.get("confirm", False)),
+    )
+    return _envelope("knowledge.add", result)
+
+
+@method("knowledge.set-status")
+def _knowledge_set_status(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
+    from ..engine import knowledge
+
+    root = _root_from(params)
+    result = knowledge.set_knowledge_status(
+        root,
+        _require_str(params, "id"),
+        _require_str(params, "status"),
+        actor=_require_str(params, "actor"),
+        approver=str(params.get("approver") or ""),
+        reference=str(params.get("reference") or ""),
+        confirm=bool(params.get("confirm", False)),
+    )
+    return _envelope("knowledge.set-status", result)
+
+
+@method("knowledge.preflight")
+def _knowledge_preflight(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
+    from ..engine import knowledge
+
+    root = _root_from(params)
+    limit = params.get("limit")
+    result = knowledge.preflight_knowledge(
+        root,
+        _require_str(params, "change_id"),
+        keywords=_knowledge_list_param(params, "keywords"),
+        paths=_knowledge_list_param(params, "paths"),
+        kinds=_knowledge_list_param(params, "kinds"),
+        scope=str(params.get("scope") or ""),
+        limit=limit if isinstance(limit, int) and not isinstance(limit, bool) else knowledge.DEFAULT_LIMIT,
+    )
+    return _envelope("knowledge.preflight", result)
+
+
 # receipts / diagnostics / support
 @method("receipts.list")
 def _receipts_list(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:

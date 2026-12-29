@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "strategy": "parallel",
+  "fallback_reason": null,
+  "coordinator": "{{COORDINATOR}}",
+  "capability": {
+    "agent_parallelism": true,
+    "isolation": "worktree",
+    "max_concurrency": 2
+  },
+  "started_at": "{{YYYY-MM-DDTHH:MM:SSZ}}",
+  "completed_at": "{{YYYY-MM-DDTHH:MM:SSZ}}",
+  "task_runs": [
+    {
+      "task_id": "1.1",
+      "status": "completed",
+      "actor": "{{ACTOR}}",
+      "workspace": "{{ISOLATION_NAME}}",
+      "isolation": "worktree",
+      "result_ref": "{{COMMIT_OR_RESULT_REF}}",
+      "started_at": "{{YYYY-MM-DDTHH:MM:SSZ}}",
+      "completed_at": "{{YYYY-MM-DDTHH:MM:SSZ}}",
+      "changed_files": ["{{PROJECT_RELATIVE_CHANGED_FILE}}"],
+      "commands": [
+        {
+          "command": "{{EXACT_VERIFICATION_COMMAND}}",
+          "exit_code": 0,
+          "evidence": "{{EVIDENCE_PATH_OR_NOTE}}"
+        }
+      ]
+    }
+  ],
+  "integration": {
+    "actor": "{{COORDINATOR}}",
+    "status": "passed",
+    "order": ["1.1"],
+    "conflicts": [],
+    "changed_files": ["{{PROJECT_RELATIVE_CHANGED_FILE}}"],
+    "commands": [
+      {
+        "command": "{{EXACT_INTEGRATION_COMMAND}}",
+        "exit_code": 0,
+        "evidence": "{{EVIDENCE_PATH_OR_NOTE}}"
+      }
+    ]
+  }
+}

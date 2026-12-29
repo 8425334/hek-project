@@ -21,6 +21,7 @@ from hek_core.engine.gates.catalog import CatalogError, catalog, catalog_digest,
 from hek_core.engine.gates.config import config_digest, load_gates_config, load_preset, load_workspace_gates_config, plan_gates_config, resolve_effective, validate_config, workspace_gates_config_path, workspace_gates_root
 from hek_core.engine.gates.runner import GatesRunCancelled, _execute_gate, run_gates, summarize, topological_order
 from hek_core.engine.lifecycle.checks import check_gate_evidence, check_phase
+from hek_core.engine.lifecycle.design_review import validate_design_review
 
 
 def _python_project(directory: Path) -> Path:
@@ -41,12 +42,12 @@ def _python_project(directory: Path) -> Path:
 class GateCatalogTests(unittest.TestCase):
     def test_packages_and_full_gate_list(self) -> None:
         items = manifests()
-        self.assertEqual(len(items), 75)
-        self.assertEqual(len({item["id"] for item in items}), 75)
+        self.assertEqual(len(items), 76)
+        self.assertEqual(len({item["id"] for item in items}), 76)
         by_group = {}
         for item in items:
             by_group.setdefault(item["domain"], []).append(item)
-        self.assertEqual(len(by_group["common"]), 7)
+        self.assertEqual(len(by_group["common"]), 8)
         self.assertEqual(len(by_group["backend"]), 34)
         self.assertEqual(len(by_group["frontend"]), 34)
         java = [item for item in items if item["domain"] == "backend" and "java" in item["stacks"]]
@@ -66,7 +67,7 @@ class GateCatalogTests(unittest.TestCase):
         self.assertEqual(payload["total_gates"], 20)
         self.assertTrue(all("java" in gate["id"] for gate in payload["groups"][0]["gates"]))
         common = catalog(group="common")
-        self.assertEqual(common["total_gates"], 7)
+        self.assertEqual(common["total_gates"], 8)
         vue = catalog(group="frontend", stack="vue")
         self.assertTrue(all(gate["id"].startswith("frontend.vue.") for gate in vue["groups"][0]["gates"]))
         with self.assertRaises(CatalogError):
@@ -337,6 +338,56 @@ class GateRunnerTests(unittest.TestCase):
             self.assertEqual(react_outcome["summary"]["hard_failures"], 0, react_outcome["report"]["gates"])
 
 
+class DesignReviewGateTests(unittest.TestCase):
+    def test_design_review_gate_validates_structure(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, isolated_env():
+            root = _python_project(Path(directory))
+            # No active changes requiring design review -> skipped.
+            empty = validate_design_review(root)
+            self.assertEqual(empty["status"], "skipped", empty)
+            change = create_change(root, "add-feature")
+            valid = validate_design_review(root)
+            self.assertEqual(valid["status"], "passed", valid)
+            design = change / "design.md"
+            original = design.read_text(encoding="utf-8")
+            # Missing section / placeholder / no diagram are blocked.
+            design.write_text(
+                original.replace("## Developer Confirmation", "## Notes").replace(
+                    "flowchart LR", "flowchart LR\n    %% {{PLACEHOLDER}}"
+                ),
+                encoding="utf-8",
+            )
+            broken = validate_design_review(root)
+            self.assertEqual(broken["status"], "failed")
+            messages = " ".join(item["message"] for item in broken["diagnostics"])
+            self.assertIn("missing required sections", messages)
+            self.assertIn("unresolved template placeholders", messages)
+            outcome = run_gates(root, stage="review", tier="normal")
+            gate = next(item for item in outcome["report"]["gates"] if item["id"] == "common.design-review")
+            self.assertEqual(gate["status"], "failed")
+            self.assertIn("design.review-incomplete", [d["code"] for d in gate["diagnostics"]])
+            # Restoring a valid packet passes.
+            design.write_text(original, encoding="utf-8")
+            outcome = run_gates(root, stage="review", tier="normal")
+            gate = next(item for item in outcome["report"]["gates"] if item["id"] == "common.design-review")
+            self.assertEqual(gate["status"], "passed", gate["diagnostics"])
+            # Simple profile changes do not require design review.
+            simple = create_change(root, "quick-change")
+            (simple / "governance.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 2,
+                        "change_id": "quick-change",
+                        "workflow": {"profile": "simple", "selected_at": "2026-01-01T00:00:00Z", "selected_by": "desktop-gui"},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (simple / "design.md").write_text("# minimal\n", encoding="utf-8")
+            checked = validate_design_review(root, change_id="quick-change")
+            self.assertEqual(checked["status"], "skipped", checked)
+
+
 class RequirementGovernanceGateTests(unittest.TestCase):
     def _gate(self, outcome: dict, gate_id: str = "common.requirement-governance") -> dict:
         return next(item for item in outcome["report"]["gates"] if item["id"] == gate_id)
@@ -459,6 +510,41 @@ class GateEvidenceTests(unittest.TestCase):
             self.assertFalse(misreported["ok"])
             codes = [item["code"] for item in misreported["diagnostics"]]
             self.assertIn("gates.report-invalid", codes)
+
+    def test_report_inputs_digest_detects_artifact_and_source_changes(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, isolated_env():
+            root = self._project_with_change(Path(directory))
+            outcome = run_gates(root, stage="review", tier="fast", change_id="add-export")
+            self.assertNotEqual(outcome["status"], "blocked", outcome["report"]["gates"])
+            digest = outcome["report"].get("inputs_digest")
+            self.assertIsInstance(digest, str)
+            self.assertTrue(digest.startswith("sha256:"))
+            self.assertTrue(check_gate_evidence(root, "add-export", "review")["ok"])
+            # Editing a design artifact invalidates the report.
+            design = root / "openspec" / "changes" / "add-export" / "design.md"
+            design.write_text(
+                design.read_text(encoding="utf-8") + "\n<!-- revised design -->\n",
+                encoding="utf-8",
+            )
+            stale = check_gate_evidence(root, "add-export", "review")
+            self.assertFalse(stale["ok"])
+            codes = [item["code"] for item in stale["diagnostics"]]
+            self.assertIn("gates.report-stale", codes)
+            # Rerunning gates refreshes the digest.
+            rerun = run_gates(root, stage="review", tier="fast", change_id="add-export")
+            self.assertNotEqual(rerun["status"], "blocked", rerun["report"]["gates"])
+            self.assertNotEqual(rerun["report"]["inputs_digest"], digest)
+            self.assertTrue(check_gate_evidence(root, "add-export", "review")["ok"])
+            # Editing governed source also invalidates the report.
+            source = root / "src" / "py_service" / "core.py"
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_text("def run():\n    return 1\n", encoding="utf-8")
+            stale_source = check_gate_evidence(root, "add-export", "review")
+            self.assertFalse(stale_source["ok"])
+            self.assertIn(
+                "gates.report-stale",
+                [item["code"] for item in stale_source["diagnostics"]],
+            )
 
     def test_legacy_report_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as directory, isolated_env():

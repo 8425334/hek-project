@@ -10,6 +10,8 @@ Before planning or applying work, call HEK MCP:
 - `hek_requirement_overview` for `workflow`, `reflections`, `next_phase` and `next_action`.
 - `hek_requirement_check_phase` for deterministic phase exit criteria and diagnostics.
 
+For `standard` and `strict` changes, REVIEW/SYNC/ARCHIVE additionally require a valid `openspec/changes/<id>/execution-evidence.json` (`execution.invalid` when missing/invalid; see `references/task-evidence.md`), and REVIEW validates `self-refine-evidence.json` according to the project `self_refine` policy. `simple` changes skip these requirements; legacy changes validate execution evidence only when the file exists. ARCHIVE also requires lesson closure when `evidence/failure-events.jsonl` recorded failures (a valid `lesson-candidate.json` or closed `lesson-decision.json`). When project `profile.yaml` sets `production.required: true` (or the change has `production-record.json`), ARCHIVE also requires a valid CLOSED production record (see `references/production-control.md`).
+
 Do not select or change the workflow profile by editing `governance.json`, `.openspec.yaml` or MCP creation arguments. Profile selection and upgrades are Desktop-GUI only; agents cannot choose a relaxed profile.
 
 ## Profiles
@@ -21,7 +23,7 @@ Do not select or change the workflow profile by editing `governance.json`, `.ope
 | `strict` | `harness-engineering` | all 7 phases | `review` and `sync` reports, minimum tier `normal` | design and review |
 | legacy | `harness-engineering` | all 7 phases | existing behavior | none |
 
-Protected control paths (`.hek/project/gates.yaml`, `.hek/fitness/**`, governance.json, `.openspec.yaml`) remain protected in every profile.
+Protected control paths (`.hek/project/gates.yaml`, `.hek/state/**`, `governance.json`, `.openspec.yaml`; legacy `.hek/fitness/**` remains protected if still present) remain protected in every profile.
 
 ## Reflection artifacts (`reflection.v1`)
 

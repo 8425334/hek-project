@@ -382,6 +382,63 @@ class ApiTests(unittest.TestCase):
             phase = self._request("lifecycle.check-phase", {"path": str(root), "change_id": "feature-a", "phase": "DESIGN"})["result"]
             self.assertEqual(phase["status"], "ok")
 
+    def test_knowledge_api_methods(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, isolated_env():
+            root = Path(directory)
+            added = self._request(
+                "knowledge.add",
+                {
+                    "path": str(root),
+                    "id": "rate-limit",
+                    "title": "Rate limit",
+                    "kind": "pattern",
+                    "content": "Use a token bucket.",
+                    "tags": ["api"],
+                },
+            )["result"]
+            self.assertEqual(added["status"], "ok", added.get("errors"))
+            self.assertEqual(added["data"]["entry"]["status"], "draft")
+            sealed = self._request(
+                "knowledge.set-status",
+                {"path": str(root), "id": "rate-limit", "status": "active", "actor": "tester"},
+            )["result"]
+            self.assertEqual(sealed["status"], "blocked")
+            self.assertEqual(sealed["error_code"], "knowledge.confirm-required")
+            activated = self._request(
+                "knowledge.set-status",
+                {
+                    "path": str(root),
+                    "id": "rate-limit",
+                    "status": "active",
+                    "actor": "tester",
+                    "approver": "alice",
+                    "confirm": True,
+                },
+            )["result"]
+            self.assertEqual(activated["status"], "ok", activated.get("errors"))
+            searched = self._request("knowledge.search", {"path": str(root), "keywords": ["token"]})["result"]
+            self.assertEqual(searched["status"], "ok")
+            self.assertEqual([item["id"] for item in searched["data"]["entries"]], ["rate-limit"])
+            read = self._request("knowledge.read", {"path": str(root), "id": "rate-limit"})["result"]
+            self.assertEqual(read["status"], "ok")
+            self.assertIn("token bucket", read["data"]["content"])
+            (root / "openspec" / "changes" / "add-x").mkdir(parents=True)
+            preflight = self._request(
+                "knowledge.preflight", {"path": str(root), "change_id": "add-x", "keywords": ["token"]}
+            )["result"]
+            self.assertEqual(preflight["status"], "ok")
+            self.assertEqual(preflight["data"]["count"], 1)
+            missing = self._request("knowledge.read", {"path": str(root)})
+            self.assertEqual(missing["error"]["code"], -32602)
+            for name in (
+                "knowledge.search",
+                "knowledge.read",
+                "knowledge.add",
+                "knowledge.set-status",
+                "knowledge.preflight",
+            ):
+                self.assertIn(name, methods())
+
 
 if __name__ == "__main__":
     unittest.main()

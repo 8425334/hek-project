@@ -171,6 +171,7 @@ class ClaudeHookRuntimeTests(unittest.TestCase):
                 ".hek/state/agent-onboarding.json",
                 ".hek/project/gates.yaml",
                 ".hek/fitness/rules/custom.md",
+                ".hek/knowledge/example.md",
                 "openspec/changes/add-feature/governance.json",
             ):
                 code, _out, err = hooks.run_claude_pre_tool(_pre_tool_payload(root, str(root / relative)))
@@ -189,6 +190,18 @@ class ClaudeHookRuntimeTests(unittest.TestCase):
             self.assertIn("gates.governance-change-required", err)
             create_change(root, "fix-issue")
             self.assertEqual(hooks.run_claude_stop(payload)[0], 0)
+
+    def test_pre_tool_blocks_nested_repository_writes(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, isolated_env():
+            root = _hook_project(Path(directory))
+            nested = root / "vendor" / "child-repo"
+            nested.mkdir(parents=True)
+            git_repo(nested)
+            code, _out, err = hooks.run_claude_pre_tool(
+                _pre_tool_payload(root, str(nested / "README.md"))
+            )
+            self.assertEqual(code, 2)
+            self.assertIn("unit.nested", err)
 
     def test_hooks_are_noop_outside_hek_projects(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

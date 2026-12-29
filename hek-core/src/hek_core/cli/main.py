@@ -723,6 +723,65 @@ def cmd_hook(args: argparse.Namespace) -> int:
     return code
 
 
+def cmd_knowledge_list(args: argparse.Namespace) -> int:
+    from ..engine import knowledge
+
+    result = knowledge.list_knowledge(
+        _path(args),
+        status=None if getattr(args, "all", False) else "active",
+        scope="global" if getattr(args, "global_only", False) else "",
+    )
+    payload = _envelope("knowledge.list", result)
+    _emit(payload, True)
+    return _exit_code(payload)
+
+
+def cmd_knowledge_search(args: argparse.Namespace) -> int:
+    from ..engine import knowledge
+
+    result = knowledge.search_knowledge(
+        _path(args),
+        keywords=list(getattr(args, "keywords", []) or []),
+        paths=list(getattr(args, "paths", []) or []),
+        kinds=list(getattr(args, "kinds", []) or []),
+        scope=str(getattr(args, "scope", "") or ""),
+        limit=getattr(args, "limit", knowledge.DEFAULT_LIMIT) or knowledge.DEFAULT_LIMIT,
+    )
+    payload = _envelope("knowledge.search", result)
+    _emit(payload, True)
+    return _exit_code(payload)
+
+
+def cmd_knowledge_read(args: argparse.Namespace) -> int:
+    from ..engine import knowledge
+
+    result = knowledge.get_knowledge(
+        _path(args),
+        args.id,
+        scope="global" if getattr(args, "global_only", False) else None,
+    )
+    payload = _envelope("knowledge.read", result)
+    _emit(payload, True)
+    return _exit_code(payload)
+
+
+def cmd_knowledge_preflight(args: argparse.Namespace) -> int:
+    from ..engine import knowledge
+
+    result = knowledge.preflight_knowledge(
+        _path(args),
+        args.change_id,
+        keywords=list(getattr(args, "keywords", []) or []),
+        paths=list(getattr(args, "paths", []) or []),
+        kinds=list(getattr(args, "kinds", []) or []),
+        scope=str(getattr(args, "scope", "") or ""),
+        limit=getattr(args, "limit", knowledge.DEFAULT_LIMIT) or knowledge.DEFAULT_LIMIT,
+    )
+    payload = _envelope("knowledge.preflight", result)
+    _emit(payload, True)
+    return _exit_code(payload)
+
+
 # ── parser ──────────────────────────────────────────────────────────────────
 def _add_common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--path", "--project-root", dest="path", default=None)
@@ -993,6 +1052,41 @@ def build_parser() -> argparse.ArgumentParser:
     p = hook_sub.add_parser("claude-stop", help="Claude Code Stop governance hook (stdin JSON)")
     p.set_defaults(handler=cmd_hook)
     hook.set_defaults(handler=lambda args: _missing_subcommand(args, "hook"))
+
+    knowledge = sub.add_parser("knowledge", help="advisory knowledge base (read-only commands)")
+    knowledge_sub = knowledge.add_subparsers(dest="knowledge_command")
+    k_list = knowledge_sub.add_parser("list", help="list knowledge entries (active by default)")
+    k_list.add_argument("--project-root", "--root", dest="project_root", default=None)
+    k_list.add_argument("--all", action="store_true", help="include draft and archived entries")
+    k_list.add_argument("--global", dest="global_only", action="store_true", help="list global entries only")
+    k_list.add_argument("--json", action="store_true")
+    k_list.set_defaults(handler=cmd_knowledge_list)
+    k_search = knowledge_sub.add_parser("search", help="search active knowledge entries by keywords and path prefixes")
+    k_search.add_argument("keywords", nargs="*")
+    k_search.add_argument("--project-root", "--root", dest="project_root", default=None)
+    k_search.add_argument("--path", dest="paths", action="append", default=[], help="project-relative path prefix to match")
+    k_search.add_argument("--kind", dest="kinds", action="append", default=[], help="knowledge kind filter (repeatable)")
+    k_search.add_argument("--scope", choices=["project", "global"], default="")
+    k_search.add_argument("--limit", type=int, default=20)
+    k_search.add_argument("--json", action="store_true")
+    k_search.set_defaults(handler=cmd_knowledge_search)
+    k_read = knowledge_sub.add_parser("read", help="read one knowledge entry with full content")
+    k_read.add_argument("id")
+    k_read.add_argument("--project-root", "--root", dest="project_root", default=None)
+    k_read.add_argument("--global", dest="global_only", action="store_true", help="read the global entry only")
+    k_read.add_argument("--json", action="store_true")
+    k_read.set_defaults(handler=cmd_knowledge_read)
+    k_preflight = knowledge_sub.add_parser("preflight", help="retrieve advisory knowledge for a change and record knowledge-preflight.json")
+    k_preflight.add_argument("change_id")
+    k_preflight.add_argument("--project-root", "--root", dest="project_root", default=None)
+    k_preflight.add_argument("--keyword", dest="keywords", action="append", default=[])
+    k_preflight.add_argument("--path", dest="paths", action="append", default=[])
+    k_preflight.add_argument("--kind", dest="kinds", action="append", default=[])
+    k_preflight.add_argument("--scope", choices=["project", "global"], default="")
+    k_preflight.add_argument("--limit", type=int, default=20)
+    k_preflight.add_argument("--json", action="store_true")
+    k_preflight.set_defaults(handler=cmd_knowledge_preflight)
+    knowledge.set_defaults(handler=lambda args: _missing_subcommand(args, "knowledge"))
 
     api_parser = sub.add_parser("api", help="internal JSON-RPC API (Desktop)")
     api_parser.add_argument("--stdio", action="store_true", help="serve JSON-RPC over stdio")

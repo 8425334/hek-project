@@ -177,6 +177,12 @@ class WorkspaceChatController(QObject):
         self._insight_signals = AsyncTaskSignals(self)
         self._insight_signals.finished.connect(self._on_insight_finished)
         self._insight_signals.failed.connect(self._on_insight_failed)
+        self._auto_gates_seq = 0
+        self._auto_gates_signals = AsyncTaskSignals(self)
+        self._auto_gates_signals.finished.connect(self._on_auto_gates_finished)
+        self._auto_gates_signals.failed.connect(self._on_auto_gates_failed)
+        self._auto_gates_meta: dict[int, tuple[str, str]] = {}
+        self._auto_gates_roots: set[str] = set()
 
     # ── accessors ─────────────────────────────────────────────────────────
     @property
@@ -292,6 +298,128 @@ class WorkspaceChatController(QObject):
             self._refresh_workspace_panel()
 
     def _on_session_turn_finished(self, conversation_id: str) -> None:
+        self._on_session_changed(conversation_id)
+        if conversation_id == self.active_id:
+            self.refresh_session_insight()
+        self._schedule_auto_gates(conversation_id)
+
+    # ── SDD conversation gates ────────────────────────────────────────────
+    def _schedule_auto_gates(self, conversation_id: str) -> None:
+        """Run workflow-required gates after a completed SDD conversation turn."""
+        if not self._bound:
+            return
+        session = self._sessions.get(conversation_id)
+        if session is None:
+            return
+        try:
+            if str(session["dock"].status or "") != "done":
+                return
+        except Exception:  # noqa: BLE001 - detached dock is best-effort
+            return
+        conversation = self._conversation_by_id(conversation_id) or {}
+        root = str(conversation.get("project_path") or "")
+        if not root:
+            return
+        root_key = _path_key(root)
+        if not root_key or root_key in self._auto_gates_roots:
+            return
+        self._auto_gates_roots.add(root_key)
+        self._auto_gates_seq += 1
+        seq = self._auto_gates_seq
+        self._auto_gates_meta[seq] = (conversation_id, root_key)
+        workspace_id = str(conversation.get("workspace_id") or self._workspace_id or "")
+        service = self._insight_service
+        submit(
+            seq,
+            lambda: service.run_pending_gates(root, workspace_id),
+            self._auto_gates_signals,
+        )
+
+    def _on_auto_gates_finished(self, seq: int, payload: object) -> None:
+        meta = self._auto_gates_meta.pop(seq, None)
+        if meta is None:
+            return
+        conversation_id, root_key = meta
+        self._auto_gates_roots.discard(root_key)
+        if not self._bound:
+            return
+        session = self._sessions.get(conversation_id)
+        if session is None or not isinstance(payload, dict):
+            return
+        dock = session["dock"]
+        runs = [
+            item for item in payload.get("runs") or [] if isinstance(item, dict)
+        ]
+        appended = False
+        for run in runs:
+            summary = run.get("summary") if isinstance(run.get("summary"), dict) else {}
+            text_parts = [
+                tr(
+                    "session_workspace.gate_event_summary",
+                    status=str(run.get("status") or ""),
+                    hard=int(summary.get("hard_failures") or 0),
+                    soft=int(summary.get("soft_failures") or 0),
+                    skipped=int(summary.get("skipped") or 0),
+                )
+            ]
+            errors = [str(item) for item in run.get("errors") or [] if str(item)]
+            if errors:
+                text_parts.append("; ".join(errors[:3]))
+            dock.append_event(
+                {
+                    "type": "gate",
+                    "ok": bool(run.get("ok")),
+                    "status": str(run.get("status") or ""),
+                    "title": tr(
+                        "session_workspace.gate_event_title",
+                        change=str(run.get("change_id") or ""),
+                        stage=str(run.get("stage") or ""),
+                    ),
+                    "text": "\n".join(text_parts),
+                    "detail": str(run.get("report_path") or ""),
+                }
+            )
+            appended = True
+        if not runs and str(payload.get("status") or "") == "error":
+            errors = [str(item) for item in payload.get("errors") or [] if str(item)]
+            dock.append_event(
+                {
+                    "type": "gate",
+                    "ok": False,
+                    "status": "error",
+                    "title": tr("session_workspace.gate_event_error"),
+                    "text": "; ".join(errors[:3]),
+                    "detail": "",
+                }
+            )
+            appended = True
+        if not appended:
+            return
+        self._on_session_changed(conversation_id)
+        if conversation_id == self.active_id:
+            self.refresh_session_insight()
+
+    def _on_auto_gates_failed(self, seq: int, error: object) -> None:
+        meta = self._auto_gates_meta.pop(seq, None)
+        if meta is None:
+            return
+        conversation_id, root_key = meta
+        self._auto_gates_roots.discard(root_key)
+        if not self._bound:
+            return
+        session = self._sessions.get(conversation_id)
+        if session is None:
+            return
+        session["dock"].append_event(
+            {
+                "type": "gate",
+                "ok": False,
+                "status": "error",
+                "title": tr("session_workspace.gate_event_error"),
+                "text": str(error) or tr("common.unknown_error"),
+                "detail": "",
+            }
+        )
         self._on_session_changed(conversation_id)
         if conversation_id == self.active_id:
             self.refresh_session_insight()
@@ -621,6 +749,9 @@ class WorkspaceChatController(QObject):
         self._ui_session_id = ""
         self._agent = None
         self._insight_seq += 1
+        self._auto_gates_seq += 1
+        self._auto_gates_meta.clear()
+        self._auto_gates_roots.clear()
         self._bound = False
 
     # ── conversations ─────────────────────────────────────────────────────
@@ -1207,6 +1338,13 @@ class WorkspaceChatController(QObject):
                 text = str(event.get("text") or "").strip()
                 if text:
                     lines.append(f"Assistant: {text}")
+            elif kind == "gate":
+                title = str(event.get("title") or "").strip()
+                status = str(event.get("status") or "").strip()
+                text = str(event.get("text") or "").strip()
+                summary = " ".join(part for part in (title, status, text) if part)
+                if summary:
+                    lines.append(f"HEK gates: {summary}")
         current = f"User: {current_text.strip()}"
         if lines and lines[-1] == current:
             lines.pop()
@@ -1261,7 +1399,9 @@ class WorkspaceChatController(QObject):
                 "You are the engineering agent inside HEK Desktop for the selected "
                 "working project. Reply to the user's message and help with the "
                 "project's code, requirements, gates and HEK operations. Follow the "
-                "HEK engineering Skill via the HEK MCP server when useful; ask "
+                "HEK engineering Skill via the HEK MCP server when useful; follow the "
+                "pinned workflow profile and call hek_gates_run for the review/sync gate "
+                "stages it requires (HEK also records pending gates after each turn); ask "
                 "before destructive changes and never bypass HEK governance or gates."
             ),
         ]

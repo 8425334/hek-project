@@ -1,4 +1,5 @@
 mode: backend
+method: RAMER
 reference: references/backend.md
 design_stage: MODEL
 execution_stage: EXECUTE

@@ -73,6 +73,27 @@ def _register(
     _HANDLERS[name] = handler
 
 
+def _result_envelope(operation: str, result: dict[str, Any]) -> dict[str, Any]:
+    """Wrap an engine result that already carries status/exit_code/errors."""
+
+    status = str(result.get("status") or "ok")
+    if status in ("ok", "passed", "skipped"):
+        return envelope_ok(operation, result)
+    diagnostics = result.get("diagnostics") if isinstance(result.get("diagnostics"), list) else []
+    first_code = None
+    if diagnostics and isinstance(diagnostics[0], dict):
+        first_code = diagnostics[0].get("code")
+    messages = result.get("errors") or [result.get("message") or "operation blocked"]
+    return envelope_error(
+        operation,
+        [str(item) for item in messages],
+        error_code=str(result.get("error_code") or first_code or "operation.blocked"),
+        status="blocked",
+        exit_code=int(result.get("exit_code") or 2),
+        data=result,
+    )
+
+
 def _call_operation(operation: str, params: dict[str, Any]) -> dict[str, Any]:
     handler = HANDLERS.get(operation)
     if handler is None:
@@ -278,6 +299,73 @@ def _propose_requirement(arguments: dict[str, Any]) -> dict[str, Any]:
             ),
         },
     )
+
+
+def _production_record(arguments: dict[str, Any]) -> dict[str, Any]:
+    from ..engine.lifecycle import production
+
+    raw_path = arguments.get("path") or arguments.get("project_root")
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        return envelope_error("production.record", "path is required")
+    change_id = str(arguments.get("change_id") or "").strip()
+    if not change_id:
+        return envelope_error("production.record", "change_id is required")
+    action = str(arguments.get("action") or "validate").strip().lower()
+    root = Path(raw_path)
+    if action == "validate":
+        return envelope_ok("production.record", production.validate_production_record(root, change_id))
+    if action == "transition":
+        state = str(arguments.get("state") or "").strip()
+        actor = str(arguments.get("actor") or "").strip()
+        if not state or not actor:
+            return envelope_error("production.record", "state and actor are required for transition")
+        evidence = arguments.get("evidence")
+        result = production.transition_production_record(
+            root,
+            change_id,
+            state,
+            actor=actor,
+            rollout_stage=str(arguments.get("rollout_stage")) if arguments.get("rollout_stage") is not None else None,
+            evidence=evidence if isinstance(evidence, (str, list)) else None,
+        )
+        return _result_envelope("production.record", result)
+    return envelope_error("production.record", "action must be validate or transition")
+
+
+def _lesson_approve(arguments: dict[str, Any]) -> dict[str, Any]:
+    if arguments.get("confirm") is not True:
+        return envelope_error(
+            "lesson.approve",
+            "Approving a lesson candidate requires confirm=true after the user approves it.",
+            error_code="confirmation.required",
+            status="blocked",
+            exit_code=2,
+        )
+    return _call_operation("lesson.approve", arguments)
+
+
+def _knowledge_add(arguments: dict[str, Any]) -> dict[str, Any]:
+    if arguments.get("overwrite") and arguments.get("confirm") is not True:
+        return envelope_error(
+            "knowledge.add",
+            "Overwriting an existing knowledge entry requires confirm=true after the user approves it.",
+            error_code="knowledge.confirm-required",
+            status="blocked",
+            exit_code=2,
+        )
+    return _call_operation("knowledge.add", arguments)
+
+
+def _knowledge_set_status(arguments: dict[str, Any]) -> dict[str, Any]:
+    if arguments.get("status") == "active" and arguments.get("confirm") is not True:
+        return envelope_error(
+            "knowledge.set-status",
+            "Activating a knowledge entry requires confirm=true after the user approves it.",
+            error_code="knowledge.confirm-required",
+            status="blocked",
+            exit_code=2,
+        )
+    return _call_operation("knowledge.set-status", arguments)
 
 
 def _request_status(arguments: dict[str, Any]) -> dict[str, Any]:
@@ -645,6 +733,207 @@ _register(
     },
     ["path"],
     operation="workspace.guard",
+)
+
+# ── project lesson memory ───────────────────────────────────────────────────
+_LESSON_PATHS = {
+    "type": "array",
+    "items": {"type": "string"},
+    "description": "Optional project-relative paths related to the failure/lesson.",
+}
+_register(
+    "hek_lesson_record_failure",
+    "Append an immutable failure observation to openspec/changes/<change_id>/evidence/failure-events.jsonl.",
+    {
+        "path": _PATH,
+        "change_id": {"type": "string", "description": "OpenSpec change id."},
+        "rule": {"type": "string", "description": "Rule, gate or check that failed."},
+        "category": {"type": "string", "description": "Failure category (gate/test/reflection/diff/manual/etc.)."},
+        "message": _MESSAGE,
+        "paths": _LESSON_PATHS,
+        "evidence": {"type": "object", "description": "Optional structured evidence (bounded JSON)."},
+    },
+    ["path", "change_id", "rule", "category", "message"],
+    operation="lesson.record-failure",
+)
+_register(
+    "hek_lesson_propose",
+    "Write a pending lesson candidate (pattern, root cause, prevention, verification) under openspec/changes/<change_id>/lesson-candidate.json; approval is a separate confirmed step.",
+    {
+        "path": _PATH,
+        "change_id": {"type": "string", "description": "OpenSpec change id."},
+        "pattern": {"type": "string", "description": "Reusable failure pattern."},
+        "root_cause": {"type": "string", "description": "Root cause."},
+        "prevention": {"type": "string", "description": "Preventive guidance."},
+        "verification": {"type": "string", "description": "How to verify the prevention."},
+        "paths": _LESSON_PATHS,
+        "source_failure_ids": {"type": "array", "items": {"type": "string"}},
+    },
+    ["path", "change_id", "pattern", "root_cause", "prevention", "verification"],
+    operation="lesson.propose",
+)
+_register(
+    "hek_lesson_approve",
+    "Promote a reviewed lesson candidate into active project lesson memory. Requires confirm=true after the user approves it.",
+    {
+        "path": _PATH,
+        "change_id": {"type": "string", "description": "OpenSpec change id whose candidate is approved."},
+        "approver": {"type": "string", "description": "Approving user or reviewer identifier."},
+        "reference": {"type": "string", "description": "Optional approval reference (ticket/conversation)."},
+        "confirm": {"type": "boolean", "description": "Must be true after user approval."},
+    },
+    ["path", "change_id", "approver", "confirm"],
+    handler=_lesson_approve,
+)
+_register(
+    "hek_lesson_preflight",
+    "Retrieve active project lessons matching keywords/paths and record lesson-preflight.json for a change before Explore closes.",
+    {
+        "path": _PATH,
+        "change_id": {"type": "string", "description": "OpenSpec change id."},
+        "keywords": {"type": "array", "items": {"type": "string"}},
+        "paths": _LESSON_PATHS,
+        "scope": {"type": "string", "description": "Optional scope label."},
+    },
+    ["path", "change_id"],
+    operation="lesson.preflight",
+)
+_register(
+    "hek_lesson_decide",
+    "Close recorded failure events that should not become reusable lessons (lesson-decision.json) so archive can proceed.",
+    {
+        "path": _PATH,
+        "change_id": {"type": "string", "description": "OpenSpec change id."},
+        "decision": {
+            "type": "string",
+            "enum": ["not-generalizable", "deferred"],
+            "description": "Why the failure is not promoted to a project lesson.",
+        },
+        "reason": {"type": "string", "description": "Evidence-based reason for the decision."},
+        "actor": {"type": "string", "description": "Deciding actor."},
+        "source_failure_ids": {"type": "array", "items": {"type": "string"}},
+    },
+    ["path", "change_id", "decision", "reason", "actor"],
+    operation="lesson.decide",
+)
+
+# ── advisory knowledge base (project + global, user-owned) ──────────────────
+_KNOWLEDGE_LIST = {
+    "type": "array",
+    "items": {"type": "string"},
+    "description": "Optional list of strings.",
+}
+_register(
+    "hek_knowledge_search",
+    "Search active advisory knowledge entries in .hek/knowledge and the global knowledge store by keywords, path prefixes and kinds. Results are advisory only and never override methodology, gates or workflow profiles.",
+    {
+        "path": _PATH,
+        "keywords": _KNOWLEDGE_LIST,
+        "paths": _KNOWLEDGE_LIST,
+        "kinds": {
+            "type": "array",
+            "items": {"type": "string", "enum": ["reference", "decision", "pattern", "gotcha"]},
+        },
+        "scope": {"type": "string", "enum": ["project", "global"]},
+        "include_global": {"type": "boolean", "description": "Include global knowledge entries (default true)."},
+        "limit": {"type": "integer", "description": "Maximum entries to return (default 20, max 100)."},
+    },
+    ["path"],
+    operation="knowledge.search",
+)
+_register(
+    "hek_knowledge_read",
+    "Read one advisory knowledge entry (project entry shadows a global entry with the same id) with its full Markdown content.",
+    {
+        "path": _PATH,
+        "id": {"type": "string", "description": "Knowledge entry id (file name stem)."},
+        "scope": {"type": "string", "enum": ["project", "global"]},
+    },
+    ["path", "id"],
+    operation="knowledge.read",
+)
+_register(
+    "hek_knowledge_add",
+    "Create a project knowledge entry in .hek/knowledge/<id>.md as a draft. Overwriting an existing entry requires overwrite=true and confirm=true after explicit user approval.",
+    {
+        "path": _PATH,
+        "id": {"type": "string", "description": "Slug id (a-z, 0-9, '-'), used as file name."},
+        "title": {"type": "string", "description": "Entry title."},
+        "kind": {
+            "type": "string",
+            "enum": ["reference", "decision", "pattern", "gotcha"],
+            "description": "Knowledge kind.",
+        },
+        "content": {"type": "string", "description": "Markdown body (max 64 KiB)."},
+        "tags": _KNOWLEDGE_LIST,
+        "paths": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Optional project-relative path prefixes used for retrieval matching.",
+        },
+        "source": {"type": "string", "description": "Optional source label (default user)."},
+        "overwrite": {"type": "boolean", "description": "Overwrite an existing entry (requires confirm=true)."},
+        "confirm": {"type": "boolean", "description": "Must be true after the user approves overwriting."},
+    },
+    ["path", "id", "title", "kind", "content"],
+    handler=_knowledge_add,
+)
+_register(
+    "hek_knowledge_set_status",
+    "Transition a project knowledge entry status. draft/archived -> active requires confirm=true and approver after explicit user approval; -> archived is allowed without confirmation. Global entries are read-only through HEK tools.",
+    {
+        "path": _PATH,
+        "id": {"type": "string", "description": "Knowledge entry id."},
+        "status": {"type": "string", "enum": ["draft", "active", "archived"]},
+        "actor": {"type": "string", "description": "Actor performing the transition."},
+        "approver": {"type": "string", "description": "Approving user or reviewer (required for active)."},
+        "reference": {"type": "string", "description": "Optional approval reference (ticket/conversation)."},
+        "confirm": {"type": "boolean", "description": "Must be true after the user approves activation."},
+    },
+    ["path", "id", "status", "actor"],
+    handler=_knowledge_set_status,
+)
+_register(
+    "hek_knowledge_preflight",
+    "Retrieve active advisory knowledge matching keywords/paths for a change and record openspec/changes/<change_id>/knowledge-preflight.json. Advisory only; never blocks gates or archive.",
+    {
+        "path": _PATH,
+        "change_id": {"type": "string", "description": "OpenSpec change id."},
+        "keywords": _KNOWLEDGE_LIST,
+        "paths": _KNOWLEDGE_LIST,
+        "kinds": {
+            "type": "array",
+            "items": {"type": "string", "enum": ["reference", "decision", "pattern", "gotcha"]},
+        },
+        "scope": {"type": "string", "enum": ["project", "global"]},
+        "limit": {"type": "integer", "description": "Maximum entries to return (default 20, max 100)."},
+    },
+    ["path", "change_id"],
+    operation="knowledge.preflight",
+)
+
+# ── production change records ───────────────────────────────────────────────
+_register(
+    "hek_production_record",
+    "Validate a production change record or transition its lifecycle state (opt-in via profile.yaml production.required=true) so ARCHIVE can proceed when production control is enabled.",
+    {
+        "path": _PATH,
+        "change_id": {"type": "string", "description": "OpenSpec change id."},
+        "action": {
+            "type": "string",
+            "enum": ["validate", "transition"],
+            "description": "Validate the production-record.json or transition its state.",
+        },
+        "state": {
+            "type": "string",
+            "description": "Next production state for action=transition (e.g. CLASSIFIED, DEPLOYED, OBSERVING, CLOSED).",
+        },
+        "actor": {"type": "string", "description": "Actor performing the transition."},
+        "rollout_stage": {"type": "string", "description": "Rollout stage for DEPLOYED transitions."},
+        "evidence": {"type": "string", "description": "Evidence path/note (required for release/rollout/observation/rollback/closure states)."},
+    },
+    ["path", "change_id"],
+    handler=_production_record,
 )
 
 # ── public API ──────────────────────────────────────────────────────────────

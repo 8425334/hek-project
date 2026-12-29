@@ -33,7 +33,7 @@ from ..workflow.profiles import (
     workflow_view,
 )
 from ..workflow.reflection import validate_reflection
-from .checks import PHASES, check_phase
+from .checks import PHASES, check_gate_evidence, check_phase
 from .workspace import resolve_workspace_context, sync_workspace_binding
 
 _CHANGE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
@@ -1712,6 +1712,198 @@ def run_requirement_gates(
     }
 
 
+_STAGE_PHASES = {"review": "REVIEW", "sync": "SYNC"}
+
+
+def _due_gate_stages(rules: dict[str, Any], next_phase: str | None) -> list[str]:
+    """Return gate stages that must run before ``next_phase`` can pass."""
+    if not next_phase or next_phase not in PHASES:
+        return []
+    gate_stages = [
+        str(stage)
+        for stage in (rules.get("gate_stages") or ())
+        if str(stage) in _STAGE_PHASES
+    ]
+    if not gate_stages:
+        return []
+    next_index = PHASES.index(next_phase)
+    return [
+        stage
+        for stage in gate_stages
+        if PHASES.index(_STAGE_PHASES[stage]) <= next_index
+    ]
+
+
+def run_pending_gates(
+    project_root: Path | str,
+    *,
+    workspace_id: str | None = None,
+) -> dict[str, Any]:
+    """Run workflow-required gates whose evidence is missing or stale.
+
+    Scans active requirements and their participating changes, resolves the
+    pinned workflow profile and current ``next_phase`` per change, and runs
+    every review/sync stage that is due before that phase without a valid
+    ``gate-report v1`` evidence file. Stages are only run after every task in
+    ``tasks.md`` is checked, so review gates happen after implementation
+    instead of being pulled forward to the DESIGN boundary. Used by the
+    Desktop conversation runtime so SDD conversations execute gates
+    automatically at phase boundaries.
+    """
+    root = Path(project_root).resolve()
+    overview_data = requirement_overview(root, workspace_id=workspace_id)
+    ws = str(overview_data.get("workspace_id") or workspace_id or "") or None
+    runs: list[dict[str, Any]] = []
+    errors: list[str] = []
+    diagnostics: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for requirement in overview_data.get("requirements") or []:
+        if not isinstance(requirement, dict):
+            continue
+        requirement_id = str(requirement.get("requirement_id") or "")
+        for entry in requirement.get("projects") or []:
+            if not isinstance(entry, dict) or entry.get("status") != "active":
+                continue
+            change_id = str(entry.get("change_id") or "")
+            raw_path = str(entry.get("project_path") or "")
+            if not change_id or not raw_path:
+                continue
+            try:
+                change_root = Path(raw_path).resolve()
+            except OSError:
+                continue
+            change_path = change_root / "openspec" / "changes" / change_id
+            if not change_path.is_dir():
+                continue
+            resolved = resolve_workflow(change_path)
+            if not resolved.get("valid"):
+                continue
+            rules = resolved.get("rules") or {}
+            tasks = _task_progress(change_path)
+            if tasks["total"] > 0 and tasks["completed"] < tasks["total"]:
+                # EXECUTE has no artifact gate of its own; do not run review
+                # gates before the implementation tasks are all complete.
+                continue
+            described = describe_change(change_root, change_id, include_phases=True)
+            due_stages = _due_gate_stages(rules, described.get("next_phase"))
+            if not due_stages:
+                continue
+            min_tier = rules.get("gate_min_tier")
+            tier = str(min_tier) if isinstance(min_tier, str) and min_tier in VALID_TIERS else "normal"
+            for stage in due_stages:
+                dedupe_key = (str(change_root), change_id, stage)
+                if dedupe_key in seen:
+                    continue
+                seen.add(dedupe_key)
+                try:
+                    evidence = check_gate_evidence(
+                        change_root, change_id, stage, min_tier=min_tier
+                    )
+                except Exception as exc:  # noqa: BLE001 - treat as missing evidence
+                    evidence = {"ok": False, "diagnostics": [{"code": "gates.report-invalid", "level": "blocked", "area": "gates", "message": str(exc)}]}
+                if evidence.get("ok"):
+                    continue
+                base = {
+                    "requirement_id": requirement_id,
+                    "change_id": change_id,
+                    "unit_id": str(entry.get("unit_id") or ""),
+                    "project_path": str(change_root),
+                    "role": str(entry.get("role") or ""),
+                    "stage": stage,
+                    "tier": tier,
+                }
+                try:
+                    result = gate_service.gates_run(
+                        change_root,
+                        stage=stage,
+                        tier=tier,
+                        change_id=change_id,
+                        workspace_id=ws,
+                    )
+                except gate_service.GatesRunError as exc:
+                    message = str(exc.message or exc)
+                    errors.append(message)
+                    item = _diag(exc.code, message, area="gates")
+                    diagnostics.append(item)
+                    runs.append({**base, "status": "blocked", "ok": False, "report_path": None, "summary": {}, "diagnostics": [item], "errors": [message]})
+                    continue
+                except Exception as exc:  # noqa: BLE001 - gate failure must not crash
+                    message = str(exc) or type(exc).__name__
+                    errors.append(message)
+                    item = _diag("gates.run-failed", message, area="gates")
+                    diagnostics.append(item)
+                    runs.append({**base, "status": "error", "ok": False, "report_path": None, "summary": {}, "diagnostics": [item], "errors": [message]})
+                    continue
+                raw_status = str(result.get("status") or "")
+                ok = raw_status in ("passed", "passed_with_warnings", "ok")
+                report = result.get("report") if isinstance(result.get("report"), dict) else {}
+                summary = (
+                    result.get("summary")
+                    if isinstance(result.get("summary"), dict)
+                    else (report.get("summary") if isinstance(report.get("summary"), dict) else {})
+                )
+                entry_diags = [
+                    dict(item) for item in result.get("diagnostics") or [] if isinstance(item, dict)
+                ]
+                entry_errors = [str(item) for item in result.get("errors") or [] if str(item)]
+                if not ok and not entry_errors:
+                    entry_errors = [
+                        str(item.get("message"))
+                        for item in entry_diags
+                        if isinstance(item.get("message"), str) and item.get("message")
+                    ]
+                runs.append(
+                    {
+                        **base,
+                        "status": raw_status or ("passed" if ok else "blocked"),
+                        "ok": ok,
+                        "report_path": result.get("report_path"),
+                        "summary": summary,
+                        "diagnostics": entry_diags[:20],
+                        "errors": entry_errors,
+                    }
+                )
+                diagnostics.extend(entry_diags)
+                errors.extend(entry_errors)
+                try:
+                    emit_event(
+                        change_root,
+                        "lifecycle.updated",
+                        {
+                            "action": "gates",
+                            "requirement_id": requirement_id,
+                            "change_id": change_id,
+                            "stage": stage,
+                            "tier": tier,
+                            "status": "ok" if ok else "blocked",
+                        },
+                    )
+                except Exception:  # noqa: BLE001 - event emission is best-effort
+                    pass
+    if not runs:
+        return {
+            "status": "skipped",
+            "exit_code": 0,
+            "ok": True,
+            "project_root": str(root),
+            "workspace_id": ws,
+            "runs": [],
+            "diagnostics": [],
+            "errors": [],
+        }
+    all_ok = all(item["ok"] for item in runs)
+    return {
+        "status": "ok" if all_ok else "blocked",
+        "exit_code": 0 if all_ok else 2,
+        "ok": all_ok,
+        "project_root": str(root),
+        "workspace_id": ws,
+        "runs": runs,
+        "diagnostics": diagnostics,
+        "errors": errors,
+    }
+
+
 def archive_requirement(
     project_root: Path | str,
     requirement_id: str,
@@ -2250,6 +2442,7 @@ __all__ = [
     "plan_workflow_upgrade",
     "requirement_overview",
     "run_gates",
+    "run_pending_gates",
     "run_requirement_gates",
     "validate_change",
     "validate_change_id",

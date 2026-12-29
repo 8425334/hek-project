@@ -44,6 +44,62 @@ def commit_all(root: Path, message: str = "fixture") -> None:
     run_git(root, "commit", "-q", "-m", message)
 
 
+def write_execution_evidence(
+    root: Path,
+    change_id: str,
+    *,
+    tasks: list[str] | tuple[str, ...] | None = None,
+    coordinator: str = "test-coordinator",
+) -> Path:
+    """Write a valid sequential execution-evidence.json fixture."""
+    change = root / "openspec" / "changes" / change_id
+    if tasks is None:
+        tasks = ("1.1", "1.2")
+    task_ids = [str(item) for item in tasks]
+    stamp = "2026-01-01T00:00:00Z"
+    later = "2026-01-01T00:01:00Z"
+    commands = [{"command": "true", "exit_code": 0, "evidence": "test fixture"}]
+    payload = {
+        "schema_version": 1,
+        "strategy": "sequential",
+        "fallback_reason": "single test agent",
+        "coordinator": coordinator,
+        "capability": {
+            "agent_parallelism": False,
+            "isolation": "single-workspace",
+            "max_concurrency": 1,
+        },
+        "started_at": stamp,
+        "completed_at": later,
+        "task_runs": [
+            {
+                "task_id": task_id,
+                "status": "completed",
+                "actor": "test-agent",
+                "workspace": "default",
+                "isolation": "single-workspace",
+                "result_ref": f"result-{task_id}",
+                "started_at": stamp,
+                "completed_at": stamp,
+                "changed_files": [],
+                "commands": commands,
+            }
+            for task_id in task_ids
+        ],
+        "integration": {
+            "actor": coordinator,
+            "status": "passed",
+            "order": task_ids,
+            "conflicts": [],
+            "changed_files": [],
+            "commands": commands,
+        },
+    }
+    target = change / "execution-evidence.json"
+    target.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return target
+
+
 def init_project(
     root: Path,
     *,
@@ -124,9 +180,103 @@ def create_change(
     change = root / "openspec" / "changes" / change_id
     change.mkdir(parents=True, exist_ok=True)
     (change / "proposal.md").write_text(f"# {change_id} Proposal\n\n## Why\n\nTest fixture.\n", encoding="utf-8")
-    (change / "tasks.md").write_text("- [x] first task\n- [ ] second task\n", encoding="utf-8")
+    (change / "tasks.md").write_text("- [x] 1.1 First task\n- [ ] 1.2 Second task\n", encoding="utf-8")
     if include_design:
-        (change / "design.md").write_text(f"# {change_id} Design\n", encoding="utf-8")
+        (change / "design.md").write_text(
+            "\n".join(
+                [
+                    f"# {change_id} Design",
+                    "",
+                    "## Design Summary",
+                    "",
+                    "Test fixture design.",
+                    "",
+                    "## Scope and Constraints",
+                    "",
+                    "- In scope: fixture change.",
+                    "- Out of scope: none.",
+                    "- Constraints: none.",
+                    "- Assumptions: none.",
+                    "",
+                    "## Current State",
+                    "",
+                    "- Entry points: none.",
+                    "- Current owners: test fixture.",
+                    "- Evidence: test fixture only.",
+                    "",
+                    "## Architecture and Relationship Topology",
+                    "",
+                    "```mermaid",
+                    "flowchart LR",
+                    "    A[Caller] --> B[Entry]",
+                    "```",
+                    "",
+                    "## Responsibilities",
+                    "",
+                    "| Component | Responsibility | Depends on | Must not own | Change type |",
+                    "|---|---|---|---|---|",
+                    "| fixture | test behavior | none | production policy | add |",
+                    "",
+                    "## Runtime Flows",
+                    "",
+                    "```mermaid",
+                    "sequenceDiagram",
+                    "    Caller->>Entry: call",
+                    "    Entry-->>Caller: ok",
+                    "```",
+                    "",
+                    "## Interfaces and Data",
+                    "",
+                    "- Inputs and outputs: fixture only.",
+                    "- Validation and errors: none.",
+                    "- Persistence / schema: Not applicable - no persistence.",
+                    "- Compatibility: none.",
+                    "",
+                    "## Quality and Operations",
+                    "",
+                    "- Security and permissions: Not applicable - fixture.",
+                    "- Reliability: none.",
+                    "- Observability: none.",
+                    "- Performance and capacity: Not applicable - fixture.",
+                    "- UX / accessibility: Not applicable - fixture.",
+                    "",
+                    "## Delivery and Rollback",
+                    "",
+                    "- Implementation order: single fixture change.",
+                    "- Migration / rollout: Not applicable - fixture.",
+                    "- Rollback: revert fixture.",
+                    "- Stop conditions: failing tests.",
+                    "",
+                    "## Decisions and Alternatives",
+                    "",
+                    "### D1: Fixture behavior",
+                    "",
+                    "- Choice: minimal fixture.",
+                    "- Reason: tests need deterministic input.",
+                    "- Alternatives: none.",
+                    "- Consequences: none.",
+                    "- Owner: fixture.",
+                    "",
+                    "## Verification Strategy",
+                    "",
+                    "| Risk / acceptance criterion | Verification level | Exact command or evidence | Expected result |",
+                    "|---|---|---|---|",
+                    "| fixture works | unit | `true` | pass |",
+                    "",
+                    "## Risks and Open Questions",
+                    "",
+                    "| ID | Risk or question | Impact | Recommendation / mitigation | Blocks implementation? |",
+                    "|---|---|---|---|---|",
+                    "| R1 | none | none | none | no |",
+                    "",
+                    "## Developer Confirmation",
+                    "",
+                    "- [ ] C1 Confirm the fixture design.",
+                    "",
+                ]
+            ),
+            encoding="utf-8",
+        )
     for spec in specs:
         spec_file = change / "specs" / spec / "spec.md"
         spec_file.parent.mkdir(parents=True, exist_ok=True)

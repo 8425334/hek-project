@@ -9,10 +9,11 @@
 | 资产 | 位置 | 安全目标 |
 |---|---|---|
 | 用户项目仓库 | 工作区内的 Git 仓库（源码、`.hek/project/*`、`openspec/**`） | 机密性（不被越界读写）、完整性（写入必须经过 Plan/Apply/Receipt，项目事实不被静默覆盖） |
-| HEK 受保护控制面 | `.hek/project/gates.yaml`、`.hek/fitness/**`、`openspec/changes/*/governance.json`、`openspec/changes/*/.openspec.yaml`、`.hek/state/**` | 仅 HEK plan / Desktop 流程可写；Agent 不可直接编辑 |
+| HEK 受保护控制面 | `.hek/project/gates.yaml`、`.hek/state/**`、`openspec/changes/*/governance.json`、`openspec/changes/*/.openspec.yaml`（旧 `.hek/fitness/**` 若仍存在也保持保护） | 仅 HEK plan / Desktop 流程可写；Agent 不可直接编辑 |
 | 证据与回执 | `gate-report.v1`、`receipt.v1`、`.hek/state/gates/**` | 不可伪造、摘要绑定有效、可审计 |
 | 工作区绑定与 brief | `~/.hek-desktop/workspaces/<workspace_id>.json`、各仓 `.hek/state/workspace/<ws>/brief.json` | 只做投影，非第二权威；陈旧/越界绑定必须阻断 |
 | 全局 HEK 目录 | `~/.hek-desktop/{guides,skills,backups}`（`HEK_GLOBAL_DIR` 可覆盖） | 不与项目仓库混放；备份在仓库外且受限权限 |
+| 项目/全局知识库 | `.hek/knowledge/**`、`~/.hek-desktop/knowledge/**`（`HEK_GLOBAL_DIR` 可覆盖） | 用户所有的建议性数据：完整性与只作 advisory；不作为规范/指令来源 |
 | 凭据与运行数据 | 环境变量、Git/工具链输出、操作日志、支持包 | 不落盘明文、日志/支持包必须脱敏 |
 | Agent 会话边界 | 只读/可写路径、workspace session env、guard | 只允许写绑定成员仓；不得越界、嵌套或伪造绑定 |
 
@@ -38,7 +39,7 @@ flowchart LR
 
 - **可信**：本地用户、Desktop 主进程、`hek_core` 源码与安装资产。
 - **半可信（必须校验）**：Agent / MCP 客户端、本地 HTTP/stdio 调用方（可能被提示词注入或脚本滥用）、项目仓库内容（`agent-policy.yaml`、路径输入、OpenSpec 产物）。
-- **不可信数据（只作为数据，不作为指令）**：OpenSpec CLI 输出、项目工具链/门禁命令输出、Git hooks 输出、仓库内任意文件文本、外部路径输入。
+- **不可信数据（只作为数据，不作为指令）**：OpenSpec CLI 输出、项目工具链/门禁命令输出、Git hooks 输出、仓库内任意文件文本、外部路径输入、知识库条目正文（`.hek/knowledge/**`、`~/.hek-desktop/knowledge/**`）。
 
 ## 3. 威胁与控制矩阵
 
@@ -52,9 +53,10 @@ flowchart LR
 | T7 | 门禁/项目工具链输出被当作指令（提示注入）、shell 注入、输出淹没/泄密 | Core → 门禁内置/命令、`kernel/process.py`、门禁报告/UI | 子进程统一走 `run_command`：`shell=False` 参数数组、`timeout`/取消、输出上限截断、`redact=True` 脱敏、stdin 关闭；门禁报告将输出视为不可信 data，不执行其中文本；Desktop 只展示本地化文本；自定义门禁命令由项目配置显式声明，路径先经 `_validated_files` 拒绝 `-` 开头参数与 `.git/**` | 项目配置中的自定义门禁命令本身可执行任意本地代码（属用户显式授权）；需信任仓库配置 | `test_runtime_security.py::test_gate_output_is_untrusted_data`、`test_run_command_timeout_truncation_and_no_shell` |
 | T8 | Git commit 绕过 hooks、自动 push、提交 `.git` 内部或路径注入、参数注入 | Desktop Git 提交面板 / `gitops` | `engine/gitops.py::git_commit`：仅提交用户勾选的相对路径，`_validated_files` 拒绝 `..`、绝对路径、`-` 开头参数、`.git/**`；要求 `user.name/user.email`；`git commit -m <msg> -- <files>` 不传 `--no-verify`，hooks 正常执行；从不 push；多仓 `commit_many` 单仓失败不影响其他仓；输出错误回传 UI | 仓库 hooks 由本地用户安装，可执行任意本地代码（Git 本身语义）；需信任仓库 hooks | `test_gitops.py::test_status_diff_commit_one_repo`、`test_commit_many_isolates_failures`、`test_commit_validation_and_errors`（源码断言无 `push`/`--no-verify`） |
 | T9 | 凭据/令牌泄露到日志、支持包、门禁输出 | 操作日志、support bundle、脱敏层 | `kernel/redact.py`：敏感键名（token/secret/password/api_key/credential/authorization/cookie/private_key）与模式（Bearer/token、sk-/ghp_/AKIA、PEM 私钥）替换为 `[REDACTED]`；`run_command(redact=True)`；`engine/oplog.py` 支持包导出前脱敏 | 自定义密钥格式不在模式内时可能漏检；支持包仍包含本地路径 | `test_runtime_security.py::test_redaction_helpers`、`test_operation_log_and_support_bundle_redaction` |
-| T10 | Agent 直接编辑受保护控制面（gates.yaml、fitness 规则、governance.json、HEK 状态） | Agent 工具写入 / Claude Code hook / 门禁 | `engine/governance.py::is_agent_protected_control_path` + `engine/hooks.py` PreToolUse 拦截对 `.hek/project/gates.yaml`、`.hek/state/**`、`.hek/fitness/**`、`openspec/changes/*/governance.json`、`.openspec.yaml` 的写入；`common.requirement-governance` 门禁校验变更覆盖 | Hook 只约束被安装 hook 的 Agent 运行时；若 Agent 运行时未加载 hook，仍依赖 Skill/策略与 `hek gates run` | `test_agent_hooks.py`（PreToolUse 拦截受保护路径）、`test_gates.py::RequirementGovernanceGateTests` |
+| T10 | Agent 直接编辑受保护控制面（gates.yaml、governance.json、HEK 状态；旧 `.hek/fitness/**` 兼容保护） | Agent 工具写入 / Claude Code hook / 门禁 | `engine/governance.py::is_agent_protected_control_path` + `engine/hooks.py` PreToolUse 拦截对 `.hek/project/gates.yaml`、`.hek/state/**`、`.hek/fitness/**`（旧路径）、`openspec/changes/*/governance.json`、`.openspec.yaml` 的写入；`common.requirement-governance` 门禁校验变更覆盖 | Hook 只约束被安装 hook 的 Agent 运行时；若 Agent 运行时未加载 hook，仍依赖 Skill/策略与 `hek gates run` | `test_agent_hooks.py`（PreToolUse 拦截受保护路径）、`test_gates.py::RequirementGovernanceGateTests` |
 | T11 | 旧格式/伪造身份绕过新契约 | legacy readers、迁移路径、identity v2 | 正常路径拒绝 v1 identity/governance（`schema.unsupported`/`migration.required`）；legacy reader 仅在一次性迁移流程使用；门禁证据只接受 `gate-report.v1` 并校验 `effective_config_digest` 与硬门禁汇总 | 迁移向导本身需要人工确认；旧归档证据只读保留 | `test_onboarding.py::test_unmigrated_legacy_rejected`、`test_migration_plan_apply_postcheck_rollback`、`test_gates.py::GateEvidenceTests` |
 | T12 | Desktop 展示不可信文本导致命令/路径误操作 | Desktop UI | 页面/组件仅渲染本地化文本与校验后的路径；所有写操作走 Core plan/apply 或显式确认弹窗（restore diff、git diff）；无任何"点击输出即执行"路径；输入路径经 Core 校验并返回诊断 | 本地用户主动在终端中执行输出内容属用户行为，HEK 不代执行 | `test_gui_offscreen.py` 全部 113 项（含维护/看板/提交/统一工作区测试） |
+| T13 | 知识库提示注入 / Agent 自激活持久化知识 / 越界写入受保护控制面 | 知识库写入与检索（MCP/API/CLI、PreToolUse hook） | `engine/knowledge`：检索结果强制 `authority: "advisory"` + 正文 excerpt 截断；`add` 只写 draft、覆盖与激活需 `confirm=true`（激活另需 approver）、全局条目通过工具只读、slug id + `ensure_safe_target` 路径校验；`engine/governance.py::is_agent_protected_control_path` 将 `.hek/knowledge/**` 列为 Agent 受保护路径并由 hook 阻断直写；知识不写入 Skill 资产/`ai.json`/受保护控制面，不自动提升为 lesson 或方法论 | hook 只约束已安装 Claude Code hook 的运行时，其他平台依赖 Skill `references/knowledge-base.md` 约定与工具门控（同 T10）；用户直接编辑文件（含手写 `status: active`）视为用户显式授权 | `test_knowledge.py`、`test_mcp.py::test_knowledge_tools_confirm_gates`、`test_agent_hooks.py::test_pre_tool_blocks_agent_edits_to_hek_control_files` |
 
 ## 4. 关键不变量
 
@@ -63,6 +65,7 @@ flowchart LR
 3. Agent 对受保护控制面的直接写入被 hook 与门禁双重拦截；Agent 只能通过 MCP 请求 Desktop 确认。
 4. 所有外部子进程输出（OpenSpec、项目工具链、门禁命令、Git hooks）一律视为不可信数据：无 shell、限时、截断、脱敏、不执行其中内容。
 5. 工作区 guard 是逻辑边界而非 OS 沙箱；文档与 UI 必须明确该限制，不得宣称提供进程级隔离。
+6. 知识库条目仅为 advisory 不可信数据：Agent 只能通过 `hek_knowledge_*` 工具写入 draft，激活/覆盖需用户确认；知识不得进入规范层（Skill 资产、`docs/standards`）、强制上下文（`ai.json`）或受保护控制面。
 
 ## 5. 已验证范围与残余风险
 
@@ -72,6 +75,8 @@ flowchart LR
 # 定向安全测试（gitops + 路径 + 运行时安全 + hooks + 联邦 guard）
 (cd hek-core && python -m unittest tests.unit.test_paths tests.unit.test_runtime_security \
   tests.unit.test_gitops tests.unit.test_agent_hooks tests.unit.test_federation)
+# 知识库（advisory 边界、confirm 门控、受保护路径与隔离）
+(cd hek-core && python -m unittest tests.unit.test_knowledge tests.unit.test_mcp)
 # Desktop 全量离屏测试
 (cd hek-desktop && python -m unittest tests.test_gui_offscreen)
 ```

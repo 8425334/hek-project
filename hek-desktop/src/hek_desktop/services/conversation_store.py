@@ -38,6 +38,7 @@ _ALLOWED_EVENT_KEYS = {
     "actions",
     "live",
     "collapsed",
+    "status",
     "ok",
     "action_id",
     "action_label",

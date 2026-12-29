@@ -1,0 +1,29 @@
+name: workspace-compat
+
+# Consumer-side compatibility check for a HEK federated workspace.
+# Replace HEK_WORKSPACE_ID with the workspace id or configure it as a
+# repository variable (vars.HEK_WORKSPACE_ID).
+on:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  compat:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install HEK Core CLI
+        run: python -m pip install hek-core
+      - name: Verify consumed contracts against snapshots and version ranges
+        env:
+          HEK_WORKSPACE_ID: ${{ vars.HEK_WORKSPACE_ID }}
+        run: hek workspace compat "$HEK_WORKSPACE_ID" --json
+      - name: Upload compatibility evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: workspace-compat
+          path: .hek/state/compat-*.json

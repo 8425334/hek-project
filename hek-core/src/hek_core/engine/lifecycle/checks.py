@@ -139,6 +139,22 @@ def check_gate_evidence(
                 remedy="Rerun MCP tool hek_gates_run to regenerate the report",
             )
         )
+    stored_inputs = report.get("inputs_digest")
+    if isinstance(stored_inputs, str) and stored_inputs:
+        from ..gates.inputs import change_inputs_digest
+
+        try:
+            current_inputs = change_inputs_digest(root, change_id)
+        except Exception:  # noqa: BLE001 - keep evidence check deterministic
+            current_inputs = ""
+        if current_inputs and stored_inputs != current_inputs:
+            diagnostics.append(
+                _diag(
+                    "gates.report-stale",
+                    "gate report inputs_digest does not match the current change artifacts/source changes",
+                    remedy="Rerun MCP tool hek_gates_run to regenerate the report",
+                )
+            )
     report_tier = report.get("tier", "normal")
     max_rank = TIER_RANK.get(report_tier, 2)
     results = {item.get("id"): item for item in report.get("gates", []) if isinstance(item, dict)}
@@ -307,6 +323,27 @@ def check_phase(
         checked = validate_reflection(root, change_id, stage)
         if not checked["ok"]:
             diagnostics.extend(checked["diagnostics"])
+    if phase == "REVIEW":
+        from ..workflow.self_refine import validate_self_refine
+
+        refined = validate_self_refine(root, change_id)
+        if not refined["ok"]:
+            diagnostics.extend(refined["diagnostics"])
+    if phase in ("REVIEW", "SYNC", "ARCHIVE"):
+        from .execution import validate_execution_evidence
+
+        execution_path = change_dir / "execution-evidence.json"
+        execution_required = profile in ("standard", "strict")
+        if execution_required or execution_path.is_file():
+            execution = validate_execution_evidence(root, change_id)
+            if not execution["ok"]:
+                diagnostics.extend(execution["diagnostics"])
+    if phase == "SYNC":
+        from .sync_evidence import validate_sync_evidence
+
+        sync_evidence = validate_sync_evidence(root, change_id)
+        if not sync_evidence["ok"]:
+            diagnostics.extend(sync_evidence["diagnostics"])
     if phase == "ARCHIVE":
         if not rules.get("legacy"):
             for stage in rules["gate_stages"]:
@@ -320,6 +357,21 @@ def check_phase(
                 )
                 if not evidence["ok"]:
                     diagnostics.extend(evidence["diagnostics"])
+        from ..lessons import validate_lesson_closure
+
+        closure = validate_lesson_closure(root, change_id)
+        if not closure["ok"]:
+            diagnostics.extend(closure.get("diagnostics") or [])
+        from .production import RECORD_NAME, load_production_policy, validate_production_record
+
+        production_policy = load_production_policy(root)
+        if not production_policy["ok"]:
+            diagnostics.extend(production_policy["diagnostics"])
+        production_required = bool(production_policy.get("required"))
+        if production_required or (change_dir / RECORD_NAME).is_file():
+            production = validate_production_record(root, change_id)
+            if not production["ok"]:
+                diagnostics.extend(production["diagnostics"])
         from ..federation.coordinator import check_coordinator_archive
 
         member_paths: dict[str, Path] | None = None

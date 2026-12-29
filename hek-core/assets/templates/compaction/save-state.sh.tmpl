@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# PreCompact state preservation hook (Claude Code) — adjust paths as needed.
+set -euo pipefail
+
+PROJECT_DIR="${CLAUDE_PROJECT_DIR:-$(pwd)}"
+CONTRACT="${PROJECT_DIR}/.claude/round-contract.md"
+STATE_DIR="${PROJECT_DIR}/.claude/compaction-state"
+mkdir -p "${STATE_DIR}"
+
+STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+if [ -f "${CONTRACT}" ]; then
+  cp "${CONTRACT}" "${STATE_DIR}/round-contract-${STAMP}.md"
+fi
+
+PAYLOAD="$(cat || true)"
+printf '%s\n' "${PAYLOAD}" > "${STATE_DIR}/compact-${STAMP}.json"
+echo "Compaction state saved to ${STATE_DIR}"

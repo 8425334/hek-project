@@ -11,6 +11,13 @@ from typing import Any
 from ...i18n import current_language, tr
 
 _COMMON: dict[str, dict[str, str]] = {
+    "common.design-review": {
+        "zh_title": "实现就绪设计评审包",
+        "zh_desc": "校验活跃变更 design.md 的必需章节、Mermaid 图、编号决策与开发者确认项。",
+        "zh_purpose": "保证设计评审包可落地、可评审，避免空壳设计直接进入实现。",
+        "en_desc": "Validates required design.md sections, Mermaid diagrams, numbered decisions and developer confirmation items for active changes.",
+        "en_purpose": "Keeps design packets implementation-ready and reviewable so empty designs do not enter implementation.",
+    },
     "common.sdd-quality": {
         "zh_title": "OpenSpec 工作区/变更结构质量",
         "zh_desc": "校验 OpenSpec 工作区配置、变更目录与 artifacts 结构是否完整。",

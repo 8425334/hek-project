@@ -122,6 +122,17 @@ class McpToolTests(unittest.TestCase):
             "hek_agent_status",
             "hek_desktop_request_status",
             "hek_desktop_request_install",
+            "hek_lesson_record_failure",
+            "hek_lesson_propose",
+            "hek_lesson_approve",
+            "hek_lesson_preflight",
+            "hek_lesson_decide",
+            "hek_knowledge_search",
+            "hek_knowledge_read",
+            "hek_knowledge_add",
+            "hek_knowledge_set_status",
+            "hek_knowledge_preflight",
+            "hek_production_record",
         }
         self.assertEqual(names, expected)
         # Desktop-GUI-only write operations and trimmed legacy/duplicate tools are not exposed.
@@ -208,13 +219,27 @@ class McpToolTests(unittest.TestCase):
             data = entry["data"]
             self.assertEqual(data["skill"], "engineering")
             self.assertEqual(data["path"], "SKILL.md")
-            self.assertEqual(data["version"], "2.2.1")
+            self.assertEqual(data["version"], "2.3.0")
             self.assertEqual(set(data["files"]), set(engineering_skill_files()))
             self.assertIn("hek_skill_read", data["content"])
+            self.assertIn("RAMER", data["content"])
+            self.assertIn("RADIR", data["content"])
             reference = call_tool("hek_skill_read", {"path": "references/backend.md"})
             self.assertEqual(reference["status"], "ok")
             self.assertEqual(reference["data"]["path"], "references/backend.md")
             self.assertIn("Backend Profile", reference["data"]["content"])
+            self.assertIn("RAMER", reference["data"]["content"])
+            frontend_ref = call_tool("hek_skill_read", {"path": "references/frontend.md"})
+            self.assertEqual(frontend_ref["status"], "ok")
+            self.assertIn("RADIR", frontend_ref["data"]["content"])
+            design_ref = call_tool("hek_skill_read", {"path": "references/design-review.md"})
+            self.assertEqual(design_ref["status"], "ok")
+            self.assertIn("common.design-review", design_ref["data"]["content"])
+            knowledge_ref = call_tool("hek_skill_read", {"path": "references/knowledge-base.md"})
+            self.assertEqual(knowledge_ref["status"], "ok")
+            self.assertIn("advisory", knowledge_ref["data"]["content"].lower())
+            self.assertIn("hek_knowledge_preflight", knowledge_ref["data"]["content"])
+            self.assertIn("hek://skill/engineering/references/knowledge-base.md", {item["uri"] for item in list_resources()})
             by_uri = call_tool("hek_skill_read", {"path": "hek://skill/engineering/profiles/frontend.yaml"})
             self.assertEqual(by_uri["status"], "ok")
             self.assertEqual(by_uri["data"]["path"], "profiles/frontend.yaml")
@@ -225,6 +250,68 @@ class McpToolTests(unittest.TestCase):
             rejected_type = call_tool("hek_skill_read", {"path": 123})
             self.assertEqual(rejected_type["status"], "error")
             self.assertEqual(rejected_type["error_code"], "skill.path-invalid")
+
+    def test_knowledge_tools_confirm_gates(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, isolated_env():
+            root = Path(directory)
+            created = call_tool(
+                "hek_knowledge_add",
+                {
+                    "path": str(root),
+                    "id": "rate-limit",
+                    "title": "Rate limit",
+                    "kind": "pattern",
+                    "content": "Use a token bucket.",
+                    "tags": ["api"],
+                },
+            )
+            self.assertEqual(created["status"], "ok", created.get("errors"))
+            self.assertEqual(created["data"]["entry"]["status"], "draft")
+            blocked = call_tool(
+                "hek_knowledge_set_status",
+                {"path": str(root), "id": "rate-limit", "status": "active", "actor": "agent"},
+            )
+            self.assertEqual(blocked["status"], "blocked")
+            self.assertEqual(blocked["error_code"], "knowledge.confirm-required")
+            activated = call_tool(
+                "hek_knowledge_set_status",
+                {
+                    "path": str(root),
+                    "id": "rate-limit",
+                    "status": "active",
+                    "actor": "agent",
+                    "approver": "alice",
+                    "confirm": True,
+                },
+            )
+            self.assertEqual(activated["status"], "ok", activated.get("errors"))
+            searched = call_tool("hek_knowledge_search", {"path": str(root), "keywords": ["token"]})
+            self.assertEqual(searched["status"], "ok")
+            self.assertEqual([item["id"] for item in searched["data"]["entries"]], ["rate-limit"])
+            self.assertEqual(searched["data"]["entries"][0]["authority"], "advisory")
+            read = call_tool("hek_knowledge_read", {"path": str(root), "id": "rate-limit"})
+            self.assertEqual(read["status"], "ok")
+            self.assertIn("token bucket", read["data"]["content"])
+            overwrite_blocked = call_tool(
+                "hek_knowledge_add",
+                {
+                    "path": str(root),
+                    "id": "rate-limit",
+                    "title": "Rate limit",
+                    "kind": "pattern",
+                    "content": "changed",
+                    "overwrite": True,
+                },
+            )
+            self.assertEqual(overwrite_blocked["status"], "blocked")
+            self.assertEqual(overwrite_blocked["error_code"], "knowledge.confirm-required")
+            (root / "openspec" / "changes" / "add-x").mkdir(parents=True)
+            preflight = call_tool(
+                "hek_knowledge_preflight",
+                {"path": str(root), "change_id": "add-x", "keywords": ["token"]},
+            )
+            self.assertEqual(preflight["status"], "ok", preflight.get("errors"))
+            self.assertEqual(preflight["data"]["count"], 1)
 
     def test_onboarding_state_machine_tools(self) -> None:
         with tempfile.TemporaryDirectory() as directory, isolated_env():

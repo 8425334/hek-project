@@ -76,6 +76,7 @@ def detect_legacy(root: Path) -> dict[str, Any]:
                         entry[key] = None
             active_changes.append(entry)
     relayout = (root / "docs" / "methodology").is_dir() or (root / "docs" / "fitness").is_dir()
+    docs_sdd = (root / "docs" / "sdd").is_dir()
     fitness_legacy = bool(
         fitness.get("rule_files")
         or fitness.get("script_files")
@@ -98,6 +99,7 @@ def detect_legacy(root: Path) -> dict[str, Any]:
         "fitness": fitness,
         "active_changes": active_changes,
         "relayout": relayout,
+        "docs_sdd": docs_sdd,
         "needs_migration": needs,
     }
 
@@ -128,6 +130,15 @@ def preflight(root: Path) -> dict[str, Any]:
     if legacy and legacy["relayout"]:
         diagnostics.append(
             _diag("legacy.relayout", "pre-0.6 layout detected (docs/methodology or docs/fitness); will be archived", level="warning")
+        )
+    if legacy and legacy.get("docs_sdd"):
+        diagnostics.append(
+            _diag(
+                "legacy.docs-sdd",
+                "legacy docs/sdd directory detected; review and migrate custom SDD docs into OpenSpec artifacts (not deleted automatically)",
+                level="warning",
+                remedy="Move reusable content into openspec/ specs/changes or docs/standards and remove docs/sdd manually",
+            )
         )
     if legacy is not None:
         adapter = OpenSpecAdapter()

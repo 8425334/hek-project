@@ -94,6 +94,23 @@ def run_claude_pre_tool(stdin_text: str) -> tuple[int, str, str]:
                 ]
             }
         )
+    try:
+        from .federation.session import guard_path
+
+        guard = guard_path(target, session_root=root)
+    except Exception as exc:  # noqa: BLE001 - hook boundary, non-blocking error
+        return 1, "", f"HEK workspace hook error: {exc}\n"
+    if not guard.get("allowed", False):
+        diagnostics = list(guard.get("diagnostics") or [])
+        if not diagnostics:
+            diagnostics = [
+                {
+                    "code": guard.get("code") or "boundary.outside-workspace",
+                    "level": "blocked",
+                    "message": guard.get("message") or "write target violates workspace boundary",
+                }
+            ]
+        return 2, "", _block_message({"diagnostics": diagnostics})
     if not is_governed_source(relative):
         return 0, "", ""
     try:

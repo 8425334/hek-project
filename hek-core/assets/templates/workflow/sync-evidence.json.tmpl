@@ -1,0 +1,31 @@
+{
+  "schema_version": 3,
+  "actor": "{{ACTOR}}",
+  "at": "{{YYYY-MM-DDTHH:MM:SSZ}}",
+  "targets": [
+    {
+      "source": "specs/{{CAPABILITY}}/spec.md",
+      "destination": "openspec/specs/{{CAPABILITY}}/spec.md",
+      "source_sha256": "{{APPROVED_CHANGE_SPEC_SHA256}}",
+      "destination_sha256": "{{SYNCED_CANONICAL_SPEC_SHA256}}",
+      "before_snapshot": "evidence/pre-sync/{{CAPABILITY}}/spec.md",
+      "before_sha256": "{{PRE_SYNC_CANONICAL_SPEC_SHA256_OR_ABSENT}}"
+    }
+  ],
+  "checks": [
+    {
+      "id": "openspec_validate_specs",
+      "command": "openspec validate --specs",
+      "status": "passed",
+      "exit_code": 0,
+      "evidence": "openspec/changes/{{CHANGE_ID}}/evidence/openspec-validate-specs.log"
+    },
+    {
+      "id": "sync_gates",
+      "command": "hek_gates_run stage=sync change_id={{CHANGE_ID}}",
+      "status": "passed",
+      "exit_code": 0,
+      "evidence": "openspec/changes/{{CHANGE_ID}}/evidence/gates-sync.json"
+    }
+  ]
+}

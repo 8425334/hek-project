@@ -66,6 +66,43 @@ class SessionInsightService:
             result["errors"].append(str(exc))
         return result
 
+    def run_pending_gates(
+        self, project_root: str | Path, workspace_id: str = ""
+    ) -> dict[str, Any]:
+        """Run workflow-required gates (review/sync) for active requirements.
+
+        Returns the Core summary with one entry per executed stage. Failures
+        degrade to a structured ``error`` result so the conversation runtime
+        never breaks a finished turn.
+        """
+        root = Path(str(project_root or ""))
+        if not str(project_root or "").strip() or not root.is_dir():
+            return {
+                "status": "skipped",
+                "ok": True,
+                "runs": [],
+                "errors": [],
+                "diagnostics": [],
+            }
+        try:
+            from hek_core.engine.lifecycle import service as lifecycle_service  # type: ignore[import-not-found]
+
+            result = lifecycle_service.run_pending_gates(
+                root,
+                workspace_id=str(workspace_id or "").strip() or None,
+            )
+            if not isinstance(result, dict):
+                raise ValueError("invalid pending gates result")
+            return dict(result)
+        except Exception as exc:  # noqa: BLE001 - conversation gates are best-effort
+            return {
+                "status": "error",
+                "ok": False,
+                "runs": [],
+                "errors": [str(exc) or type(exc).__name__],
+                "diagnostics": [],
+            }
+
     @staticmethod
     def _compact_requirement(item: dict[str, Any]) -> dict[str, Any]:
         workflow = item.get("workflow") if isinstance(item.get("workflow"), dict) else {}

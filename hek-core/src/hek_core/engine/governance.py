@@ -90,7 +90,9 @@ def is_agent_protected_control_path(relative: str) -> bool:
 
     Agents must never create or alter protected fitness rules, governance
     sidecars, or HEK-owned state directly; those paths are written by HEK
-    plans or Desktop flows.
+    plans or Desktop flows. Project knowledge entries (``.hek/knowledge/**``)
+    are also agent-protected: agents add knowledge only through the
+    ``hek_knowledge_*`` MCP tools (draft + explicit confirmation to activate).
     """
     normalized = normalize_relative(relative)
     if not normalized:
@@ -101,6 +103,8 @@ def is_agent_protected_control_path(relative: str) -> bool:
     if normalized in PROTECTED_CONTROL_PATHS:
         return True
     if normalized == ".hek/fitness" or normalized.startswith(".hek/fitness/"):
+        return True
+    if normalized == ".hek/knowledge" or normalized.startswith(".hek/knowledge/"):
         return True
     if len(parts) >= 4 and parts[0] == "openspec" and parts[1] == "changes" and parts[-1] in (
         "governance.json",

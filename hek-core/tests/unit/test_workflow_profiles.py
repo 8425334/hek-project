@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from tests.support import create_change, init_project, isolated_env
+from tests.support import create_change, init_project, isolated_env, write_execution_evidence
 
 from hek_core.api.server import handle_message
 from hek_core.contracts import validate
@@ -277,6 +277,7 @@ class WorkflowProfileLifecycleTests(unittest.TestCase):
             self.assertNotIn("approval_required", execute["workflow"])
             # Task checkbox edits do not invalidate the design reflection.
             (change / "tasks.md").write_text("- [x] 1.1 task\n", encoding="utf-8")
+            write_execution_evidence(root, "std-change", tasks=("1.1",))
             self.assertEqual(validate_reflection(root, "std-change", "design")["status"], "ok")
             # Fast gate report is below profile minimum normal.
             _write_gate_report(root, "std-change", "review", "fast")
@@ -356,6 +357,89 @@ class WorkflowProfileLifecycleTests(unittest.TestCase):
 
             self.assertTrue(is_agent_protected_control_path("openspec/changes/x/governance.json"))
             self.assertTrue(is_agent_protected_control_path("openspec/changes/x/.openspec.yaml"))
+
+    def test_run_pending_gates_runs_due_review_gates_once(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, isolated_env():
+            root = _project(directory, "wf-pending-gates")
+            change = create_change(root, "gate-change")
+            (change / "governance.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 2,
+                        "change_id": "gate-change",
+                        "workflow": {
+                            "profile": "standard",
+                            "selected_at": "2026-01-01T00:00:00Z",
+                            "selected_by": "desktop-gui",
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            _write_reflection(root, "gate-change", "design")
+            # tasks.md still has an open task: EXECUTE is not finished, so no
+            # review gate is run prematurely at the DESIGN boundary.
+            early = lifecycle_service.run_pending_gates(root)
+            self.assertEqual(early["status"], "skipped")
+            self.assertEqual(early["runs"], [])
+            (change / "tasks.md").write_text(
+                "- [x] 1.1 First task\n- [x] 1.2 Second task\n", encoding="utf-8"
+            )
+            write_execution_evidence(root, "gate-change", tasks=("1.1", "1.2"))
+            pending = lifecycle_service.run_pending_gates(root)
+            self.assertEqual(pending["status"], "ok", pending.get("errors"))
+            self.assertEqual(len(pending["runs"]), 1, pending)
+            run = pending["runs"][0]
+            self.assertEqual(
+                (run["change_id"], run["stage"], run["tier"]),
+                ("gate-change", "review", "normal"),
+            )
+            self.assertTrue(run["ok"], run)
+            evidence = (
+                root
+                / "openspec"
+                / "changes"
+                / "gate-change"
+                / "evidence"
+                / "gates-review.json"
+            )
+            self.assertTrue(evidence.is_file())
+            # Current evidence satisfies the phase: no gate is re-run.
+            again = lifecycle_service.run_pending_gates(root)
+            self.assertEqual(again["status"], "skipped")
+            self.assertEqual(again["runs"], [])
+            # Once review passes and reflection is written, sync becomes due.
+            _write_reflection(root, "gate-change", "review")
+            self.assertTrue(
+                lifecycle_service.check_requirement_phase(root, "gate-change", "REVIEW")["ok"]
+            )
+            syncing = lifecycle_service.run_pending_gates(root)
+            self.assertEqual(syncing["status"], "ok", syncing.get("errors"))
+            self.assertEqual(len(syncing["runs"]), 1, syncing)
+            self.assertEqual(syncing["runs"][0]["stage"], "sync")
+            self.assertTrue(syncing["runs"][0]["ok"], syncing["runs"][0])
+
+        with tempfile.TemporaryDirectory() as directory, isolated_env():
+            root = _project(directory, "wf-pending-simple")
+            change = create_change(root, "simple-change")
+            (change / "governance.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 2,
+                        "change_id": "simple-change",
+                        "workflow": {
+                            "profile": "simple",
+                            "selected_at": "2026-01-01T00:00:00Z",
+                            "selected_by": "desktop-gui",
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            # simple profile requires no gate stages at all.
+            result = lifecycle_service.run_pending_gates(root)
+            self.assertEqual(result["status"], "skipped")
+            self.assertEqual(result["runs"], [])
 
     def test_upgrade_plan_apply_and_rejections(self) -> None:
         with tempfile.TemporaryDirectory() as directory, isolated_env():

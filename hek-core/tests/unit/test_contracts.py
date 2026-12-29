@@ -94,6 +94,14 @@ class ContractTests(unittest.TestCase):
             "requirement.draft-invalid",
             "requirement.draft-conflict",
             "requirement.create-forbidden",
+            "knowledge.invalid",
+            "knowledge.exists",
+            "knowledge.not-found",
+            "knowledge.confirm-required",
+            "knowledge.path-unsafe",
+            "knowledge.invalid-transition",
+            "knowledge.global-readonly",
+            "knowledge.change-missing",
         ):
             self.assertIn(code, catalog, code)
             self.assertIn(catalog[code]["level"], ("blocked", "warning", "info"))

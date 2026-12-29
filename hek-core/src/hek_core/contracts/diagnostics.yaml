@@ -22,6 +22,7 @@ migration.required: blocked | Active legacy format requires one-time migration |
 configuration.invalid: blocked | Configuration is invalid | Fix the reported fields and regenerate the plan
 migration.preflight-failed: blocked | Migration preflight failed | Resolve the reported blockers and retry
 migration.postcheck-failed: blocked | Post-migration checks failed | Restore the pre-migration backup and inspect diagnostics
+legacy.docs-sdd: warning | Legacy docs/sdd directory detected | Review and migrate reusable content into OpenSpec artifacts; HEK does not delete docs/sdd automatically
 docs.legacy-references: blocked | Project docs still reference removed HEK v1 paths | Run the Desktop upgrade/reinstall wizard to migrate legacy references
 onboarding.skills-missing: blocked | OpenSpec platform Skills are not registered | Call the hek_repair_diagnose/hek_repair_apply MCP tools or run the Desktop upgrade/reinstall wizard
 onboarding.skills-stale: blocked | OpenSpec platform Skills are stale | Call the hek_repair_diagnose/hek_repair_apply MCP tools or run the Desktop upgrade/reinstall wizard
@@ -64,6 +65,7 @@ gates.governance-change-required: blocked | Source changes have no complete acti
 gates.archived-change: info | Source changes are covered by an archived OpenSpec change | No action required
 governance.change-incomplete: warning | Active OpenSpec change is missing required artifacts | Complete proposal, specs, design and tasks before implementation
 governance.control-path-protected: blocked | Protected HEK control files cannot be edited by agents | Use HEK CLI/Desktop flows
+design.review-incomplete: blocked | Design packet is incomplete | Complete design.md sections, Mermaid diagrams, D<n> decisions and C<n> confirmation items
 
 # workflow profiles / reflection
 workflow.profile-invalid: blocked | Workflow profile pin is invalid or tampered | Fix governance.json through the Desktop create/upgrade flow
@@ -76,6 +78,11 @@ workflow.upgrade-invalid: blocked | Workflow profile upgrade plan is invalid | R
 reflection.missing: blocked | Required reflection artifact is missing | Write the reflection using the reflection.v1 contract and bind reviewed_digest
 reflection.invalid: blocked | Reflection artifact is invalid | Fix reflection fields, stage, change_id and unique finding ids
 reflection.stale: blocked | Reflection is stale because reviewed artifacts changed | Regenerate the reflection with the current reviewed_digest
+self-refine.invalid: blocked | Self-refine evidence is missing or invalid | Follow the profile self_refine policy and provide a valid self-refine-evidence.json
+execution.invalid: blocked | Execution evidence is missing or invalid | Record completed task runs in execution-evidence.json using the workflow template
+production.invalid: blocked | Production change record is missing or invalid | Complete the production record and close it with rollout evidence before archive
+sync-evidence.invalid: blocked | Sync evidence is invalid | Record pre-sync snapshots and source/destination digests in sync-evidence.json
+skill.event-invalid: blocked | Invalid skill telemetry event | Use one of loaded, selected, verified, fallback or completed
 
 # requirement draft / creation
 requirement.draft-invalid: blocked | Requirement draft is invalid | Provide a valid change_id, description, summary and bounded fields
@@ -125,3 +132,13 @@ brief.stale: warning | Workspace brief is stale | Regenerate the brief from Desk
 context.budget: blocked | Context exceeds the input byte budget | Reduce context size
 context.missing: blocked | Context file is missing | Run initialization or repair
 context.invalid: blocked | Context file is invalid | Fix ai.json / AI.md
+
+# knowledge base (advisory, user-owned)
+knowledge.invalid: warning | Knowledge entry is invalid and was skipped | Fix the YAML frontmatter or file layout under .hek/knowledge/
+knowledge.exists: blocked | Knowledge entry already exists | Review the existing entry and retry with overwrite=true and confirm=true
+knowledge.not-found: blocked | Knowledge entry was not found | Check the entry id and scope (project or global)
+knowledge.confirm-required: blocked | This knowledge change requires explicit user confirmation | Ask the user, then retry with confirm=true
+knowledge.path-unsafe: blocked | Knowledge path is invalid or outside the allowed store | Use a slug id and project-relative path prefixes under .hek/knowledge/
+knowledge.invalid-transition: blocked | Knowledge status transition is not allowed | Use draft→active (confirmed) or →archived transitions
+knowledge.global-readonly: blocked | Global knowledge entries are managed by the user | Edit ~/.hek-desktop/knowledge directly or copy the entry into the project store
+knowledge.change-missing: blocked | OpenSpec change not found for knowledge preflight | Create the change with OpenSpec before running knowledge preflight

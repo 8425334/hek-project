@@ -59,6 +59,17 @@ hek-desktop
 
 Desktop tests were removed. CI (`.github/workflows/ci.yml`) runs core tests on ubuntu/3.11, macos/3.12, windows/3.12 plus CLI smoke, and a separate desktop-gui job (3.12, all OSes) that installs PySide6 deps and checks module import + offscreen `MainWindow` creation.
 
+## SDD methodology routing (RAMER / RADIR inside SDD)
+
+HEK has **one lifecycle**: OpenSpec SDD (EXPLORE → PROPOSE → DESIGN → EXECUTE → REVIEW → SYNC → ARCHIVE). RAMER (backend) and RADIR (frontend/Desktop) are method checklists executed **inside** those SDD phases — they never add a second state machine, task file, or lifecycle. Full standards index: `docs/standards/README.md`.
+
+- Backend targets (`hek-core/**`, `openspec/**`, backend modules): apply RAMER (READ → ANALYZE → MODEL → EXECUTE → REVIEW) mapped onto the SDD phases and read `docs/standards/backend-ramer.md` + HEK engineering Skill `references/backend.md`.
+- Frontend / Desktop targets (`hek-desktop/**`): apply RADIR (READ → ANALYZE → DECOMPOSE → IMPLEMENT → VERIFY) mapped onto SDD phases and read `docs/standards/frontend-radir.md` + `docs/desktop-v2-ui.md` + engineering Skill `references/frontend.md`.
+- Changes touching both backend and Desktop: follow `docs/standards/fullstack.md` — define the shared contract in DESIGN first, then implement in `tasks.md` order.
+- Read-only queries/reviews do not start an implementation workflow.
+- Methodology checklists do not replace verification: run the project checks/tests/compile/smoke commands listed in the standards docs and, in HEK-initialized projects, `hek_project_check` + `hek_gates_run`; bump the changed package version(s) per the rules above.
+- Legacy `docs/methodology/`, old `ramer`/`fe-engineering` external workflows and `.hek/kit/**` copies are not part of HEK v2 and must not be reintroduced.
+
 ## Architecture
 
 Two independent Python packages, both `requires-python >= 3.11`:
@@ -70,7 +81,7 @@ Two independent Python packages, both `requires-python >= 3.11`:
   - `engine/` — feature engines: `onboarding/` (inspect/detect/plan/apply/check, agent state machine, guide, Core-hosted engineering Skill), `repair/` (repair + uninstall + upgrade plans), `gates/` (catalog/config/runner/service), `federation/` (workspace membership, board, briefs, session guard), `migration/`, `lifecycle/`, `gitops.py`, `oplog.py`.
   - `api/` — JSON-RPC 2.0 over stdio (`api/server.py`, `api --stdio`), uniform response envelope from `api/envelope.py` (`api-envelope.v1`).
   - `cli/` — `hek` argparse CLI; shares the same engines and envelope as the API. Fail-closed exit code `2`.
-- **`hek-desktop`** (distribution `hek-desktop`, script `hek-desktop`) — PySide6/Qt (Material 3) GUI for Windows/macOS. Services (`services/`, Qt-free) call `hek_core` directly via lazy in-process imports and use the `hek` CLI via subprocess for environment probing. UI layering: `theme/` → `ui/` → `components/` → `pages/` → `windows/`. Page files may only define their `Page` subclass (enforced by `test_pages_define_only_page_classes`); components expose intent signals and never navigate/call services; no hardcoded user-facing strings (English default + 简体中文 via i18n, `retranslate()`); async work uses `async_task.submit` + monotonic sequence tokens. Workspace store: `~/.hek-desktop/v2/workspaces.json`. Full rules: `docs/desktop-v2-ui.md`.
+- **`hek-desktop`** (distribution `hek-desktop`, script `hek-desktop`) — PySide6/Qt (Material 3) GUI for Windows/macOS. Services (`services/`, Qt-free) call `hek_core` directly via lazy in-process imports and use the `hek` CLI via subprocess for environment probing. UI layering: `theme/` → `ui/` → `components/` → `pages/` → `windows/`. Page files may only define their `Page` subclass (layering rule verified by review/static checks; desktop tests were removed); components expose intent signals and never navigate/call services; no hardcoded user-facing strings (English default + 简体中文 via i18n, `retranslate()`); async work uses `async_task.submit` + monotonic sequence tokens. Workspace store: `~/.hek-desktop/v2/workspaces.json`. Full rules: `docs/desktop-v2-ui.md`.
 
 ### Transaction model
 
@@ -94,4 +105,5 @@ All writes go through `Plan → Confirm → Apply → Receipt` with `plan_id` sn
 
 - `docs/refactor-baseline.zh.md` — design authority for P0/P1 decisions and prototype interactions.
 - `docs/desktop-v2-ui.md` — Desktop V2 layering and componentization rules.
+- `docs/standards/README.md` — engineering standards index (RAMER / RADIR embedded in SDD).
 - `openspec/config.yaml` — OpenSpec config (`harness-engineering` schema, all artifacts in zh); OpenSpec owns the change lifecycle/artifacts/`tasks.md`, HEK governance is a sidecar.

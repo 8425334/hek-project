@@ -312,6 +312,10 @@ def run_gates(
         "gates": results,
         "summary": summary,
     }
+    if change_id and (root / "openspec" / "changes" / change_id).is_dir():
+        from .inputs import change_inputs_digest
+
+        report["inputs_digest"] = change_inputs_digest(root, change_id)
     ensure_valid("gate-report.v1", report)
     report_path: str | None = None
     if persist:

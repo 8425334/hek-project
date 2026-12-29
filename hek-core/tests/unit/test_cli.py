@@ -30,7 +30,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 0)
         payload = json.loads(out)
         self.assertEqual(payload["status"], "ok")
-        self.assertEqual(payload["data"]["total_gates"], 75)
+        self.assertEqual(payload["data"]["total_gates"], 76)
 
     def test_environment_json(self) -> None:
         code, out, _ = self._run(["environment", "--json"])
@@ -112,6 +112,53 @@ class CliTests(unittest.TestCase):
         with self.assertRaises(SystemExit) as caught:
             self._run(["init"])
         self.assertEqual(caught.exception.code, 2)
+
+    def test_knowledge_commands_read_only(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, isolated_env():
+            root = Path(directory)
+            kdir = root / ".hek" / "knowledge"
+            kdir.mkdir(parents=True)
+            (kdir / "auth-session.md").write_text(
+                "---\ntitle: Session policy\nkind: decision\nstatus: active\ntags: [auth]\npaths: [backend/auth]\n---\n\nRotate tokens daily.\n",
+                encoding="utf-8",
+            )
+            (kdir / "draft-note.md").write_text(
+                "---\ntitle: Draft note\nkind: reference\n---\n\nWIP\n",
+                encoding="utf-8",
+            )
+            code, out, _err = self._run(["knowledge", "search", "auth", "--project-root", str(root)])
+            self.assertEqual(code, 0)
+            payload = json.loads(out)
+            self.assertEqual(payload["operation"], "knowledge.search")
+            self.assertEqual([item["id"] for item in payload["data"]["entries"]], ["auth-session"])
+            self.assertEqual(payload["data"]["entries"][0]["authority"], "advisory")
+
+            code, out, _err = self._run(["knowledge", "list", "--project-root", str(root), "--all"])
+            self.assertEqual(code, 0)
+            listed = json.loads(out)
+            self.assertEqual({item["id"] for item in listed["data"]["entries"]}, {"auth-session", "draft-note"})
+
+            code, out, _err = self._run(["knowledge", "read", "auth-session", "--project-root", str(root)])
+            self.assertEqual(code, 0)
+            read = json.loads(out)
+            self.assertIn("Rotate tokens daily.", read["data"]["content"])
+
+            (root / "openspec" / "changes" / "add-x").mkdir(parents=True)
+            code, out, _err = self._run(
+                ["knowledge", "preflight", "add-x", "--project-root", str(root), "--keyword", "auth"]
+            )
+            self.assertEqual(code, 0)
+            preflight = json.loads(out)
+            self.assertEqual(preflight["data"]["count"], 1)
+            self.assertTrue((root / "openspec" / "changes" / "add-x" / "knowledge-preflight.json").is_file())
+
+            with self.assertRaises(SystemExit) as caught:
+                self._run(["knowledge", "add", "x"])
+            self.assertEqual(caught.exception.code, 2)
+
+            code, out, _err = self._run(["knowledge", "read", "missing", "--project-root", str(root)])
+            self.assertEqual(code, 2)
+            self.assertEqual(json.loads(out)["error_code"], "knowledge.not-found")
 
 
 if __name__ == "__main__":

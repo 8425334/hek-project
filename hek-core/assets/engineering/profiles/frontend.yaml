@@ -1,4 +1,5 @@
 mode: frontend
+method: RADIR
 reference: references/frontend.md
 design_stage: DECOMPOSE
 execution_stage: IMPLEMENT

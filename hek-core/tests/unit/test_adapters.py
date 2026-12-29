@@ -38,12 +38,12 @@ class AdapterTests(unittest.TestCase):
 
     def test_gate_catalog_filters(self) -> None:
         payload = load_catalog()
-        self.assertEqual(gate_count(payload), 7 + 20 + 14 + 16 + 18)
+        self.assertEqual(gate_count(payload), 8 + 20 + 14 + 16 + 18)
         java = catalog(group="backend", stack="java")
         self.assertEqual(len(java["groups"]), 1)
         self.assertTrue(all("java" in gate["id"] for gate in java["groups"][0]["gates"]))
         common = catalog(group="common")
-        self.assertEqual(common["total_gates"], 7)
+        self.assertEqual(common["total_gates"], 8)
         vue = catalog(group="frontend", stack="vue")
         self.assertTrue(all(gate["id"].startswith("frontend.vue.") for gate in vue["groups"][0]["gates"]))
 
