@@ -33,6 +33,10 @@ def build_app_qss() -> str:
     QMainWindow, QDialog, QWidget#page {{ background: {M3['surface']}; }}
     QStackedWidget {{ background: transparent; }}
     QLabel {{ background: transparent; color: {M3['on_surface']}; }}
+    QLabel[labelRole="headline_large"] {{ font-size: 20px; font-weight: 600; }}
+    QLabel[labelRole="headline_medium"] {{ font-size: 18px; font-weight: 600; }}
+    QLabel[labelRole="headline_small"] {{ font-size: 16px; font-weight: 600; }}
+    QLabel[labelRole="title_large"] {{ font-size: 16px; font-weight: 600; }}
     
     QFrame#gatesDivider {{
         background: {M3['outline_variant']};
@@ -72,12 +76,12 @@ def build_app_qss() -> str:
     QFrame#card {{
         background: {M3['surface_container_lowest']};
         border: 1px solid {M3['outline_variant']};
-        border-radius: 12px;
+        border-radius: 8px;
     }}
     QFrame#workspaceChatDock {{
         background: {M3['surface_container_lowest']};
         border: 1px solid {M3['outline_variant']};
-        border-radius: 16px;
+        border-radius: 8px;
     }}
     QFrame#conversationSidebar {{
         background: {M3['surface_container_low']};
@@ -87,19 +91,19 @@ def build_app_qss() -> str:
     QFrame#workspaceConfigBar {{
         background: {M3['surface_container_low']};
         border: 1px solid {M3['outline_variant']};
-        border-radius: 14px;
+        border-radius: 8px;
     }}
     QFrame#workflowProfileCard {{
         background: {M3['surface_container_lowest']};
         border: 1px solid {M3['outline_variant']};
-        border-radius: 12px;
+        border-radius: 8px;
     }}
     QFrame#workflowProfileCard:hover {{
         border: 1px solid {M3['primary']};
     }}
     QFrame#workflowProfileCard[selected="true"] {{
         background: {M3['primary_container']};
-        border: 2px solid {M3['primary']};
+        border: 1px solid {M3['primary']};
     }}
     QFrame#workflowProfileCard QRadioButton {{
         background: transparent;
@@ -111,7 +115,7 @@ def build_app_qss() -> str:
         height: 0px;
     }}
     QLabel#stageStepNode {{
-        border-radius: 14px;
+        border-radius: 6px;
         background: {M3['surface_container_high']};
         color: {M3['on_surface_variant']};
     }}
@@ -135,31 +139,38 @@ def build_app_qss() -> str:
         background: {M3['success']};
     }}
     QLabel#agentDockIcon {{
-        background: {M3['primary_container']};
+        background: transparent;
         color: {M3['primary']};
-        border-radius: 15px;
+        border-radius: 6px;
     }}
     QPushButton#agentSendButton {{
         padding: 0px;
-        border-radius: 18px;
-        min-width: 36px;
-        max-width: 36px;
-        min-height: 36px;
-        max-height: 36px;
+        border-radius: 6px;
+        min-width: 26px;
+        max-width: 26px;
+        min-height: 26px;
+        max-height: 26px;
     }}
     QPushButton#agentSendButton:disabled {{
         background: {M3['surface_container_highest']};
         color: {M3['on_surface_variant']};
     }}
+    QPushButton#agentSendButton[action="stop"] {{
+        background: {M3['error']};
+        color: {M3['on_error']};
+    }}
+    QPushButton#agentSendButton[action="stop"]:hover {{
+        background: {M3['error_hover']};
+    }}
     QFrame#agentAuxPopup {{
-        background: {M3['surface_container']};
+        background: {M3['surface_container_lowest']};
         border: 1px solid {M3['outline_variant']};
-        border-radius: 14px;
+        border-radius: 8px;
     }}
     QPushButton#agentAuxActionCard {{
         background: {M3['surface_container_lowest']};
         border: 1px solid {M3['outline_variant']};
-        border-radius: 10px;
+        border-radius: 6px;
         padding: 0px;
         text-align: left;
     }}
@@ -173,33 +184,46 @@ def build_app_qss() -> str:
     QFrame#agentAuxTag {{
         background: {M3['primary_container']};
         border: 1px solid {M3['primary']};
-        border-radius: 10px;
+        border-radius: 5px;
     }}
     QLabel#agentAuxTagText {{
         color: {M3['on_primary_container']};
     }}
+    QFrame#agentComposer {{
+        background: {M3['surface_container_lowest']};
+        border: 1px solid {M3['outline_variant']};
+        border-radius: 8px;
+    }}
+    QFrame#agentComposer[focused="true"] {{
+        border: 1px solid {M3['primary']};
+    }}
     QPlainTextEdit#agentInputField {{
-        background: {M3['surface']};
+        background: transparent;
         color: {M3['on_surface']};
-        border: 1px solid {M3['outline']};
-        border-radius: 10px;
-        padding: 8px 10px;
+        border: none;
+        border-radius: 0px;
+        padding: 8px 10px 2px 10px;
         selection-background-color: {M3['primary']};
         selection-color: {M3['on_primary']};
     }}
     QPlainTextEdit#agentInputField:focus {{
-        border: 2px solid {M3['primary']};
-        padding: 7px 9px;
+        border: none;
+        padding: 8px 10px 2px 10px;
     }}
     QPlainTextEdit#agentInputField:disabled {{
-        background: {M3['surface_container_high']};
+        background: transparent;
+        color: {M3['on_surface_variant']};
+    }}
+    QComboBox#agentPermissionModeCombo {{
+        background: {M3['surface_container_lowest']};
+        border: 1px solid {M3['outline_variant']};
     }}
     QPlainTextEdit#agentOutputLog,
     QPlainTextEdit#outputLogView {{
         background: {M3['surface_container_lowest']};
         color: {M3['on_surface']};
         border: 1px solid {M3['outline_variant']};
-        border-radius: 10px;
+        border-radius: 6px;
         padding: 8px 10px;
         selection-background-color: {M3['primary']};
         selection-color: {M3['on_primary']};
@@ -209,80 +233,102 @@ def build_app_qss() -> str:
         border: none;
     }}
     QFrame#agentMessageCard {{
-        background: {M3['surface_container_low']};
+        background: {M3['surface_container_lowest']};
         border: 1px solid {M3['outline_variant']};
-        border-radius: 12px;
+        border-radius: 8px;
     }}
     QLabel#agentMessageAvatar {{
-        background: {M3['surface_container_high']};
-        color: {M3['on_surface_variant']};
-        border-radius: 13px;
+        background: transparent;
+        color: {M3['primary']};
+        border-radius: 6px;
     }}
     QFrame#agentUserBubble {{
-        background: {M3['primary_container']};
-        border: none;
-        border-radius: 12px;
+        background: {M3['surface_container']};
+        border: 1px solid {M3['outline_variant']};
+        border-radius: 8px;
     }}
     QFrame#agentQuestionCard {{
         background: {M3['warning_container']};
         border: 1px solid {M3['warning']};
-        border-radius: 12px;
+        border-radius: 6px;
+    }}
+    QFrame#agentQuestionCard[resolved="true"] {{
+        background: {M3['success_container']};
+        border: 1px solid {M3['success']};
+        border-radius: 6px;
+    }}
+    QFrame#agentPermissionPrompt {{
+        background: {M3['warning_container']};
+        border: none;
+        border-bottom: 1px solid {M3['outline_variant']};
+        border-radius: 0px;
+    }}
+    QFrame#agentPermissionCard {{
+        background: transparent;
+        border: none;
+    }}
+    QPushButton#agentPermissionToggle {{
+        padding: 0px;
+        min-height: 0px;
+        text-align: left;
     }}
     QFrame#agentGateCard {{
-        border: none;
-        border-radius: 12px;
+        border: 1px solid {M3['outline_variant']};
+        border-radius: 6px;
     }}
     QFrame#agentGateCard[tone="success"] {{
         background: {M3['success_container']};
+        border-left: 3px solid {M3['success']};
     }}
     QFrame#agentGateCard[tone="error"] {{
         background: {M3['error_container']};
+        border-left: 3px solid {M3['error']};
     }}
     QFrame#agentErrorCard {{
         background: {M3['error_container']};
-        border: none;
-        border-radius: 12px;
+        border: 1px solid {M3['error']};
+        border-radius: 6px;
     }}
     QFrame#agentActivityRow {{
         background: transparent;
         border: none;
     }}
     QLabel#agentStreamText {{
-        background: {M3['surface_container_lowest']};
+        background: {M3['surface_container']};
         color: {M3['on_surface']};
         border: 1px solid {M3['outline_variant']};
-        border-radius: 8px;
+        border-radius: 6px;
         padding: 6px 8px;
     }}
     QFrame#workspaceRow {{
         background: {M3['surface_container_lowest']};
-        border: 1px solid {M3['outline_variant']};
-        border-radius: 14px;
+        border: none;
+        border-bottom: 1px solid {M3['outline_variant']};
+        border-radius: 6px;
     }}
     QFrame#workspaceRow:hover {{
         background: {M3['surface_container_low']};
-        border: 1px solid {M3['primary']};
     }}
     QFrame#toolBadge {{
-        background: {M3['surface_container_low']};
+        background: {M3['surface_container_lowest']};
         border: 1px solid {M3['outline_variant']};
-        border-radius: 10px;
+        border-radius: 5px;
     }}
     QWidget#settingsNavPanel {{
         background: {M3['surface_container_low']};
         border-right: 1px solid {M3['outline_variant']};
     }}
     
-    QPushButton {{ border-radius: 16px; padding: 7px 20px; border: 1px solid transparent; }}
+    QPushButton {{ border-radius: 6px; padding: 6px 14px; border: 1px solid transparent; }}
     QPushButton[variant="primary"] {{ background: {M3['primary']}; color: {M3['on_primary']}; }}
     QPushButton[variant="primary"]:hover {{ background: {M3['primary_hover']}; }}
     QPushButton[variant="primary"]:pressed {{ background: {M3['primary_pressed']}; }}
-    QPushButton[variant="tonal"] {{ background: {M3['primary_container']}; color: {M3['on_primary_container']}; }}
-    QPushButton[variant="tonal"]:hover {{ background: {M3['secondary_container']}; color: {M3['on_secondary_container']}; }}
-    QPushButton[variant="outlined"] {{ background: transparent; color: {M3['primary']}; border: 1px solid {M3['outline']}; }}
+    QPushButton[variant="tonal"] {{ background: {M3['surface_container_lowest']}; color: {M3['on_surface']}; border: 1px solid {M3['outline_variant']}; }}
+    QPushButton[variant="tonal"]:hover {{ background: {M3['surface_container_high']}; }}
+    QPushButton[variant="outlined"] {{ background: {M3['surface_container_lowest']}; color: {M3['on_surface']}; border: 1px solid {M3['outline_variant']}; }}
     QPushButton[variant="outlined"]:hover {{ background: {M3['surface_container_high']}; }}
-    QPushButton[variant="ghost"] {{ background: transparent; color: {M3['primary']}; }}
-    QPushButton[variant="ghost"]:hover {{ background: {M3['primary_container']}; }}
+    QPushButton[variant="ghost"] {{ background: transparent; color: {M3['on_surface_variant']}; }}
+    QPushButton[variant="ghost"]:hover {{ background: {M3['surface_container_high']}; color: {M3['on_surface']}; }}
     QPushButton[variant="danger"] {{ background: {M3['error']}; color: {M3['on_error']}; }}
     QPushButton[variant="danger"]:hover {{ background: {M3['error_hover']}; }}
     QPushButton[variant="danger"]:pressed {{ background: {M3['error_pressed']}; }}
@@ -290,7 +336,7 @@ def build_app_qss() -> str:
         background: transparent;
         color: {M3['on_surface_variant']};
         border: none;
-        border-radius: 20px;
+        border-radius: 6px;
         padding: 0px;
     }}
     QPushButton[variant="icon"]:hover {{ background: {M3['surface_container_high']}; }}
@@ -298,7 +344,7 @@ def build_app_qss() -> str:
         background: transparent;
         color: {M3['on_surface_variant']};
         border: none;
-        border-radius: 20px;
+        border-radius: 6px;
         padding: 0px;
     }}
     QPushButton[variant="icon-danger"]:hover {{
@@ -306,25 +352,34 @@ def build_app_qss() -> str:
         color: {M3['error']};
     }}
     QPushButton[compact="true"] {{
-        padding: 4px 12px;
-        border-radius: 14px;
+        padding: 4px 10px;
+        border-radius: 6px;
         min-height: 20px;
+    }}
+    QFrame#agentToolGroupCard {{
+        background: transparent;
+        border: none;
+    }}
+    QPushButton#agentToolGroupToggle {{
+        padding: 0px;
+        min-height: 0px;
+        text-align: left;
     }}
     QPushButton#gateHelpButton {{
         padding: 0px;
         min-height: 0px;
-        border-radius: 13px;
+        border-radius: 5px;
         font-weight: 600;
     }}
     QPushButton[gateRowAction="true"] {{
         padding: 2px 8px;
-        border-radius: 12px;
+        border-radius: 5px;
         min-height: 18px;
     }}
     QPushButton#gateHelpButton {{
         padding: 0px;
-        border-radius: 11px;
-        border: 1px solid {M3['outline']};
+        border-radius: 5px;
+        border: 1px solid {M3['outline_variant']};
         background: transparent;
         color: {M3['on_surface_variant']};
         font-weight: 600;
@@ -374,70 +429,62 @@ def build_app_qss() -> str:
     }}
     
     QLineEdit {{
-        background: {M3['surface']};
+        background: {M3['surface_container_lowest']};
         color: {M3['on_surface']};
-        border: 1px solid {M3['outline']};
-        border-radius: 8px;
-        padding: 8px 12px;
+        border: 1px solid {M3['outline_variant']};
+        border-radius: 6px;
+        padding: 7px 12px;
     }}
-    QLineEdit:focus {{ border: 2px solid {M3['primary']}; padding: 7px 11px; }}
-    QLineEdit[invalid="true"] {{ border: 2px solid {M3['error']}; padding: 7px 11px; }}
+    QLineEdit:focus {{ border: 1px solid {M3['primary']}; }}
+    QLineEdit[invalid="true"] {{ border: 1px solid {M3['error']}; }}
     QLineEdit:disabled {{ background: {M3['surface_container_high']}; }}
-    QLineEdit[inputSize="large"] {{ padding: 10px 14px; min-height: 24px; }}
-    QLineEdit[inputSize="large"]:focus {{ padding: 9px 13px; }}
+    QLineEdit[inputSize="large"] {{ padding: 9px 14px; min-height: 24px; }}
     QLineEdit[inputSize="small"] {{ padding: 4px 10px; min-height: 18px; }}
-    QLineEdit[inputSize="small"]:focus {{ padding: 3px 9px; }}
-    QLineEdit[inputSize="small"][invalid="true"] {{ padding: 3px 9px; }}
     QLineEdit[searchField="true"] {{ padding-left: 34px; }}
-    QLineEdit[searchField="true"]:focus {{ padding-left: 33px; }}
     QLineEdit[searchField="true"][inputSize="small"] {{ padding-left: 30px; }}
-    QLineEdit[searchField="true"][inputSize="small"]:focus {{ padding-left: 29px; }}
     QLineEdit[searchField="true"][inputSize="large"] {{ padding-left: 40px; }}
-    QLineEdit[searchField="true"][inputSize="large"]:focus {{ padding-left: 39px; }}
     
     QComboBox {{
-        background: {M3['surface']};
+        background: {M3['surface_container_lowest']};
         color: {M3['on_surface']};
-        border: 1px solid {M3['outline']};
-        border-radius: 8px;
-        padding: 8px 36px 8px 12px;
+        border: 1px solid {M3['outline_variant']};
+        border-radius: 6px;
+        padding: 7px 34px 7px 12px;
         min-height: 20px;
     }}
     QComboBox:hover {{ border-color: {M3['primary']}; }}
-    QComboBox:focus {{ border: 2px solid {M3['primary']}; padding: 7px 35px 7px 11px; }}
+    QComboBox:focus {{ border: 1px solid {M3['primary']}; }}
     QComboBox::drop-down {{
         subcontrol-origin: padding;
         subcontrol-position: center right;
-        width: 32px;
+        width: 30px;
         border: none;
         background: transparent;
     }}
     QComboBox::down-arrow {{
         image: url("{_CHEVRON_URL}");
-        width: 18px;
-        height: 18px;
+        width: 16px;
+        height: 16px;
     }}
     QComboBox[comboSize="large"] {{
-        padding: 10px 40px 10px 14px;
+        padding: 9px 38px 9px 14px;
         min-height: 24px;
     }}
-    QComboBox[comboSize="large"]::drop-down {{ width: 38px; }}
-    QComboBox[comboSize="large"]::down-arrow {{ width: 20px; height: 20px; }}
-    QComboBox[comboSize="large"]:focus {{ padding: 9px 39px 9px 13px; }}
+    QComboBox[comboSize="large"]::drop-down {{ width: 36px; }}
+    QComboBox[comboSize="large"]::down-arrow {{ width: 18px; height: 18px; }}
     QComboBox[comboSize="small"] {{
-        padding: 4px 30px 4px 10px;
+        padding: 4px 28px 4px 10px;
         min-height: 18px;
     }}
-    QComboBox[comboSize="small"]::drop-down {{ width: 26px; }}
+    QComboBox[comboSize="small"]::drop-down {{ width: 24px; }}
     QComboBox[comboSize="small"]::down-arrow {{ width: 14px; height: 14px; }}
-    QComboBox[comboSize="small"]:focus {{ padding: 3px 29px 3px 9px; }}
     
     QMenu {{
-        background: {M3['surface_container']};
+        background: {M3['surface_container_lowest']};
         color: {M3['on_surface']};
         border: 1px solid {M3['outline_variant']};
-        border-radius: 8px;
-        padding: 6px;
+        border-radius: 6px;
+        padding: 4px;
     }}
     QMenu::item {{
         background: transparent;
@@ -454,6 +501,32 @@ def build_app_qss() -> str:
         height: 1px;
         background: {M3['outline_variant']};
         margin: 4px 8px;
+    }}
+    QTabWidget::pane {{
+        border: 1px solid {M3['outline_variant']};
+        border-top-left-radius: 0px;
+        border-top-right-radius: 6px;
+        border-bottom-left-radius: 6px;
+        border-bottom-right-radius: 6px;
+        background: {M3['surface_container_lowest']};
+        top: -1px;
+    }}
+    QTabBar::tab {{
+        background: transparent;
+        color: {M3['on_surface_variant']};
+        border: 1px solid transparent;
+        border-bottom: none;
+        border-top-left-radius: 6px;
+        border-top-right-radius: 6px;
+        padding: 6px 14px;
+        font-size: 12px;
+    }}
+    QTabBar::tab:hover {{ background: {M3['surface_container_high']}; }}
+    QTabBar::tab:selected {{
+        background: {M3['surface_container_lowest']};
+        color: {M3['primary']};
+        border: 1px solid {M3['outline_variant']};
+        border-bottom: 1px solid {M3['surface_container_lowest']};
     }}
 
     QCheckBox {{ color: {M3['on_surface']}; spacing: 8px; background: transparent; }}
@@ -496,38 +569,47 @@ def build_app_qss() -> str:
         border: none;
         outline: none;
     }}
+    QListWidget#conversationHistoryList QScrollBar:horizontal {{
+        height: 0px;
+        max-height: 0px;
+    }}
+    QLabel#conversationTitleLabel {{
+        color: {M3['on_surface']};
+        padding: 0px;
+    }}
     QListWidget#conversationHistoryList::item {{
-        padding: 8px 10px;
-        margin: 2px 0px;
-        border-radius: 10px;
+        padding: 6px 10px;
+        margin: 1px 0px;
+        border-radius: 6px;
         color: {M3['on_surface']};
     }}
     QListWidget#conversationHistoryList::item:hover {{
         background: {M3['surface_container_high']};
     }}
     QListWidget#conversationHistoryList::item:selected {{
-        background: {M3['secondary_container']};
-        color: {M3['on_secondary_container']};
+        background: {M3['primary_container']};
+        color: {M3['on_primary_container']};
     }}
     QListWidget#workspaceMemberList::item {{
         padding: 6px 8px;
-        border-radius: 8px;
+        border-radius: 6px;
         color: {M3['on_surface']};
     }}
     QListWidget#workspaceMemberList::item:selected {{
-        background: {M3['secondary_container']};
-        color: {M3['on_secondary_container']};
+        background: {M3['primary_container']};
+        color: {M3['on_primary_container']};
     }}
     QListWidget#settingsSectionList::item {{
-        height: 40px;
+        height: 36px;
         padding: 0px 12px;
-        border-radius: 8px;
+        border-radius: 6px;
         color: {M3['on_surface_variant']};
     }}
     QListWidget#settingsSectionList::item:hover {{ background: {M3['surface_container_high']}; }}
     QListWidget#settingsSectionList::item:selected {{
-        background: {M3['secondary_container']};
-        color: {M3['on_secondary_container']};
+        background: {M3['primary_container']};
+        color: {M3['on_primary_container']};
+        font-weight: 600;
     }}
     
     QProgressBar {{ background: {M3['surface_variant']}; border: none; border-radius: 2px; }}
@@ -551,8 +633,416 @@ def build_app_qss() -> str:
         padding: 4px 8px;
     }}
     {_dynamic_qss()}
+    {_workspace_chat_qss()}
     """
 
+
+def _workspace_chat_qss() -> str:
+    """生成仅作用于 Agent 工作台页面的局部样式，保持其他页面原有视觉。"""
+    return f"""
+    #workspaceChatPage {{
+        background: {M3['workspace_canvas']};
+    }}
+    #workspaceChatPage QFrame#conversationSidebar {{
+        background: {M3['workspace_panel']};
+        border: none;
+        border-right: 1px solid {M3['workspace_border']};
+    }}
+    #workspaceChatPage QLabel#historyTitleLabel {{
+        font-size: 12px;
+        font-weight: 600;
+        color: {M3['workspace_muted']};
+    }}
+    #workspaceChatPage QPushButton#workspaceNewConversationButton {{
+        background: {M3['workspace_panel']};
+        color: {M3['workspace_ink']};
+        border: 1px solid {M3['workspace_border_strong']};
+        border-radius: 6px;
+        padding: 4px 10px;
+        font-size: 12px;
+    }}
+    #workspaceChatPage QPushButton#workspaceNewConversationButton:hover {{
+        background: {M3['workspace_accent_soft']};
+        color: {M3['workspace_accent_ink']};
+        border-color: {M3['primary']};
+    }}
+    #workspaceChatPage QListWidget#conversationHistoryList::item {{
+        padding: 6px 8px;
+        margin: 1px 0px;
+        border-radius: 6px;
+        color: {M3['workspace_ink']};
+    }}
+    #workspaceChatPage QListWidget#conversationHistoryList::item:hover {{
+        background: {M3['workspace_subtle']};
+    }}
+    #workspaceChatPage QListWidget#conversationHistoryList::item:selected {{
+        background: {M3['workspace_accent_soft']};
+        color: {M3['workspace_accent_ink']};
+        font-weight: 600;
+    }}
+    #workspaceChatPage QFrame#conversationGroupHeader {{
+        background: transparent;
+        border: none;
+    }}
+    #workspaceChatPage QLabel#conversationGroupName {{
+        font-size: 11px;
+        font-weight: 600;
+        color: {M3['workspace_muted']};
+        padding: 0px;
+    }}
+    #workspaceChatPage QLabel#conversationGroupCount {{
+        font-size: 10px;
+        color: {M3['workspace_muted']};
+        padding: 0px;
+    }}
+    #workspaceChatPage QLabel#conversationGroupChevron {{
+        color: {M3['workspace_muted']};
+        padding: 0px;
+    }}
+    #workspaceChatPage QLabel#conversationTitleLabel {{
+        color: {M3['workspace_ink']};
+        padding: 0px;
+        font-size: 12px;
+    }}
+    #workspaceChatPage QLabel#conversationTitleLabel[m3Color="workspace_accent_ink"] {{
+        color: {M3['workspace_accent_ink']};
+        font-weight: 600;
+    }}
+    #workspaceChatPage QLabel#conversationPreviewLabel {{
+        color: {M3['workspace_muted']};
+        font-size: 11px;
+        padding: 0px;
+    }}
+    #workspaceChatPage QFrame#workspaceConfigBar {{
+        background: transparent;
+        border: none;
+        border-radius: 0px;
+    }}
+    #workspaceChatPage QFrame#workspaceTopBar {{
+        background: {M3['workspace_panel']};
+        border: none;
+        border-bottom: 1px solid {M3['workspace_border']};
+    }}
+    #workspaceChatPage QLabel#workspaceTitleLabel {{
+        font-size: 15px;
+        font-weight: 600;
+        color: {M3['workspace_ink']};
+    }}
+    #workspaceChatPage QLabel#workspaceFieldLabel {{
+        font-size: 11px;
+        color: {M3['workspace_muted']};
+    }}
+    #workspaceChatPage QComboBox#workspaceComposerProjectCombo {{
+        background: {M3['workspace_panel']};
+        border: 1px solid {M3['workspace_border_strong']};
+        border-radius: 6px;
+        padding: 3px 24px 3px 8px;
+        font-size: 12px;
+        color: {M3['workspace_ink']};
+    }}
+    #workspaceChatPage QComboBox#workspaceComposerProjectCombo:hover {{
+        border-color: {M3['primary']};
+    }}
+    #workspaceChatPage QComboBox#workspaceComposerProjectCombo[needsProject="true"] {{
+        border: 1px solid {M3['primary']};
+        background: {M3['workspace_accent_soft']};
+        color: {M3['workspace_accent_ink']};
+    }}
+    #workspaceChatPage QComboBox#workspaceComposerProjectCombo::drop-down {{ width: 22px; }}
+    #workspaceChatPage QPushButton#workspaceComposerBrowseButton {{
+        background: transparent;
+        color: {M3['workspace_muted']};
+        border: 1px solid {M3['workspace_border']};
+        border-radius: 6px;
+        font-family: "Material Icons";
+    }}
+    #workspaceChatPage QPushButton#workspaceComposerBrowseButton:hover {{
+        background: {M3['workspace_subtle']};
+        color: {M3['workspace_accent_ink']};
+        border-color: {M3['primary']};
+    }}
+    #workspaceChatPage QComboBox#workspaceAgentCombo {{
+        background: transparent;
+        border: 1px solid {M3['workspace_border']};
+        border-radius: 6px;
+        padding: 3px 24px 3px 8px;
+        font-size: 12px;
+        color: {M3['workspace_ink']};
+    }}
+    #workspaceChatPage QComboBox#workspaceAgentCombo:hover {{
+        border-color: {M3['workspace_border_strong']};
+        background: {M3['workspace_subtle']};
+    }}
+    #workspaceChatPage QComboBox#workspaceAgentCombo:focus {{
+        border-color: {M3['primary']};
+    }}
+    #workspaceChatPage QComboBox#workspaceAgentCombo::drop-down {{ width: 22px; }}
+    #workspaceChatPage QLabel#workspaceStatusLabel {{
+        font-size: 11px;
+        color: {M3['workspace_muted']};
+    }}
+    #workspaceChatPage QLabel#workspaceStatusLabel[m3Color="error"] {{
+        color: {M3['error']};
+    }}
+    #workspaceChatPage QLabel#workspaceStatusLabel[m3Color="primary"] {{
+        color: {M3['primary']};
+    }}
+    #workspaceChatPage QFrame#workspaceStatusDot {{
+        background: {M3['workspace_muted']};
+        border: none;
+        border-radius: 3px;
+    }}
+    #workspaceChatPage QFrame#workspaceStatusDot[statusTone="ready"] {{ background: {M3['success']}; }}
+    #workspaceChatPage QFrame#workspaceStatusDot[statusTone="info"] {{ background: {M3['primary']}; }}
+    #workspaceChatPage QFrame#workspaceStatusDot[statusTone="warning"] {{ background: {M3['warning']}; }}
+    #workspaceChatPage QFrame#workspaceStatusDot[statusTone="error"] {{ background: {M3['error']}; }}
+    #workspaceChatPage QPushButton#workspaceRefreshButton {{
+        background: transparent;
+        color: {M3['workspace_muted']};
+        border-radius: 6px;
+    }}
+    #workspaceChatPage QPushButton#workspaceRefreshButton:hover {{
+        background: {M3['workspace_subtle']};
+        color: {M3['workspace_ink']};
+    }}
+    #workspaceChatPage QPushButton#workspaceSettingsButton {{
+        background: {M3['workspace_panel']};
+        color: {M3['workspace_ink']};
+        border: 1px solid {M3['workspace_border_strong']};
+        border-radius: 6px;
+        padding: 4px 12px;
+        font-size: 12px;
+    }}
+    #workspaceChatPage QPushButton#workspaceSettingsButton:hover {{
+        background: {M3['workspace_subtle']};
+    }}
+    #workspaceChatPage QPushButton#workspaceDocsButton {{
+        background: transparent;
+        color: {M3['workspace_muted']};
+        border-radius: 6px;
+    }}
+    #workspaceChatPage QPushButton#workspaceDocsButton:hover {{
+        background: {M3['workspace_subtle']};
+        color: {M3['workspace_ink']};
+    }}
+    #workspaceChatPage QPushButton#workspaceDocsButton[active="true"] {{
+        background: {M3['workspace_accent_soft']};
+        color: {M3['workspace_accent_ink']};
+    }}
+    #workspaceChatPage QFrame#markdownReaderPanel {{
+        background: {M3['workspace_panel']};
+        border: 1px solid {M3['workspace_border']};
+        border-radius: 8px;
+    }}
+    #workspaceChatPage QLabel#markdownReaderTitle {{
+        font-size: 12px;
+        font-weight: 600;
+        color: {M3['workspace_ink']};
+    }}
+    #workspaceChatPage QLabel#markdownReaderCount {{
+        font-size: 11px;
+        color: {M3['workspace_muted']};
+    }}
+    #workspaceChatPage QListWidget#markdownFileList {{
+        background: transparent;
+        border: none;
+        outline: none;
+    }}
+    #workspaceChatPage QListWidget#markdownFileList::item {{
+        padding: 5px 6px;
+        margin: 1px 0px;
+        border-radius: 5px;
+        color: {M3['workspace_ink']};
+        font-size: 12px;
+    }}
+    #workspaceChatPage QListWidget#markdownFileList::item:hover {{
+        background: {M3['workspace_subtle']};
+    }}
+    #workspaceChatPage QListWidget#markdownFileList::item:selected {{
+        background: {M3['workspace_accent_soft']};
+        color: {M3['workspace_accent_ink']};
+    }}
+    #workspaceChatPage QStackedWidget#markdownStack {{
+        background: transparent;
+        border: none;
+    }}
+    #workspaceChatPage QTextBrowser#markdownView {{
+        background: transparent;
+        border: none;
+        color: {M3['workspace_ink']};
+        selection-background-color: {M3['workspace_accent_soft']};
+        selection-color: {M3['workspace_accent_ink']};
+    }}
+    #workspaceChatPage QLabel#markdownStateLabel {{
+        color: {M3['workspace_muted']};
+        font-size: 12px;
+    }}
+    #workspaceChatPage QPushButton#markdownRefreshButton,
+    #workspaceChatPage QPushButton#markdownCloseButton {{
+        background: transparent;
+        color: {M3['workspace_muted']};
+        border-radius: 6px;
+    }}
+    #workspaceChatPage QPushButton#markdownRefreshButton:hover,
+    #workspaceChatPage QPushButton#markdownCloseButton:hover {{
+        background: {M3['workspace_subtle']};
+        color: {M3['workspace_ink']};
+    }}
+    #workspaceChatPage QFrame#workspaceChatDock {{
+        background: {M3['workspace_panel']};
+        border: 1px solid {M3['workspace_border']};
+        border-radius: 8px;
+    }}
+    #workspaceChatPage QLabel#agentDockIcon {{
+        background: transparent;
+        color: {M3['primary']};
+        border-radius: 0px;
+    }}
+    #workspaceChatPage QLabel#agentDockTitle {{
+        font-size: 13px;
+        font-weight: 600;
+        color: {M3['workspace_ink']};
+    }}
+    #workspaceChatPage QFrame#agentMessageCard,
+    #workspaceChatPage QFrame#agentStreamCard {{
+        background: transparent;
+        border: none;
+        border-radius: 0px;
+    }}
+    #workspaceChatPage QLabel#agentMessageAvatar {{
+        background: transparent;
+        color: {M3['primary']};
+        border-radius: 0px;
+    }}
+    #workspaceChatPage QLabel#agentReplyText {{
+        font-size: 13px;
+        color: {M3['workspace_ink']};
+    }}
+    #workspaceChatPage QFrame#agentUserBubble {{
+        background: {M3['workspace_subtle']};
+        border: 1px solid {M3['workspace_border']};
+        border-radius: 8px;
+    }}
+    #workspaceChatPage QFrame#agentGateCard {{
+        background: {M3['workspace_panel']};
+        border: 1px solid {M3['workspace_border']};
+        border-left: 3px solid {M3['success']};
+        border-radius: 6px;
+    }}
+    #workspaceChatPage QFrame#agentGateCard[tone="success"] {{
+        background: {M3['success_container']};
+        border: 1px solid {M3['workspace_border']};
+        border-left: 3px solid {M3['success']};
+    }}
+    #workspaceChatPage QFrame#agentGateCard[tone="error"] {{
+        background: {M3['error_container']};
+        border: 1px solid {M3['workspace_border']};
+        border-left: 3px solid {M3['error']};
+    }}
+    #workspaceChatPage QLabel#agentStreamText {{
+        background: {M3['workspace_subtle']};
+        color: {M3['workspace_ink']};
+        border: 1px solid {M3['workspace_border']};
+        border-radius: 6px;
+        padding: 6px 8px;
+        font-size: 12px;
+    }}
+    #workspaceChatPage QFrame#agentComposer {{
+        background: {M3['workspace_panel']};
+        border: 1px solid {M3['workspace_border_strong']};
+        border-radius: 8px;
+    }}
+    #workspaceChatPage QFrame#agentComposer[focused="true"] {{
+        border: 1px solid {M3['primary']};
+    }}
+    #workspaceChatPage QPlainTextEdit#agentInputField {{
+        font-size: 13px;
+        color: {M3['workspace_ink']};
+    }}
+    #workspaceChatPage QComboBox#agentPermissionModeCombo {{
+        background: transparent;
+        border: 1px solid {M3['workspace_border']};
+        border-radius: 6px;
+        padding: 3px 24px 3px 8px;
+        font-size: 11px;
+        color: {M3['workspace_muted']};
+    }}
+    #workspaceChatPage QPushButton#agentSendButton {{
+        background: {M3['primary']};
+        color: {M3['on_primary']};
+        border: none;
+        border-radius: 6px;
+        min-width: 26px;
+        max-width: 26px;
+        min-height: 26px;
+        max-height: 26px;
+    }}
+    #workspaceChatPage QPushButton#agentSendButton:hover {{
+        background: {M3['primary_hover']};
+    }}
+    #workspaceChatPage QPushButton#agentSendButton:disabled {{
+        background: {M3['workspace_subtle']};
+        color: {M3['workspace_muted']};
+    }}
+    #workspaceChatPage QPushButton#agentSendButton[action="stop"] {{
+        background: {M3['error']};
+        color: {M3['on_error']};
+    }}
+    #workspaceChatPage QPushButton#agentSendButton[action="stop"]:hover {{
+        background: {M3['error_hover']};
+    }}
+    #workspaceChatPage QLabel#statusTag {{
+        font-size: 11px;
+        padding: 2px 7px;
+        border-radius: 5px;
+    }}
+    #workspaceChatPage QFrame#agentQuestionCard {{
+        border: 1px solid {M3['warning']};
+        border-radius: 6px;
+    }}
+    #workspaceChatPage QFrame#agentQuestionCard[resolved="true"] {{
+        background: {M3['success_container']};
+        border: 1px solid {M3['success']};
+        border-radius: 6px;
+    }}
+    #workspaceChatPage QFrame#agentPermissionPrompt {{
+        background: {M3['warning_container']};
+        border: none;
+        border-bottom: 1px solid {M3['workspace_border']};
+        border-radius: 0px;
+    }}
+    #workspaceChatPage QFrame#agentPermissionCard {{
+        background: transparent;
+        border: none;
+    }}
+    #workspaceChatPage QPushButton#agentPermissionToggle {{
+        padding: 0px;
+        min-height: 0px;
+        text-align: left;
+    }}
+    #workspaceChatPage QFrame#agentErrorCard {{
+        border: 1px solid {M3['error']};
+        border-radius: 6px;
+    }}
+    #workspaceChatPage QFrame#agentAuxPopup {{
+        border: 1px solid {M3['workspace_border']};
+        border-radius: 8px;
+    }}
+    #workspaceChatPage QPushButton#agentAuxActionCard {{
+        border-radius: 6px;
+    }}
+    #workspaceChatPage QLabel#workspaceFooterLabel {{
+        font-size: 11px;
+        color: {M3['workspace_muted']};
+    }}
+    """
+
+
+def _rgba(hex_color: str, alpha: float) -> str:
+    """把主题十六进制色转换为 QSS rgba 字符串，供半透明浮层使用。"""
+    color = QColor(hex_color)
+    value = max(0, min(255, int(round(alpha * 255))))
+    return f"rgba({color.red()}, {color.green()}, {color.blue()}, {value})"
 
 
 def _dynamic_qss() -> str:
@@ -572,20 +1062,22 @@ def _dynamic_qss() -> str:
     for tone, (bg, fg) in chips.items():
         rules.append(
             f'QLabel[chipTone="{tone}"] {{ background: {M3[bg]}; color: {M3[fg]};'
-            " border-radius: 10px; padding: 3px 10px; }"
+            " border-radius: 5px; padding: 2px 8px; }"
         )
     rules.append(
         f'QLabel[m3Notice="error"] {{ background: {M3["error_container"]};'
-        f' color: {M3["on_error_container"]}; border-radius: 8px; padding: 8px 12px; }}'
+        f' color: {M3["on_error_container"]}; border: 1px solid {M3["error"]};'
+        " border-radius: 6px; padding: 7px 10px; }"
     )
     rules.append(
         f'QLabel[m3Notice="info"] {{ background: {M3["primary_container"]};'
-        f' color: {M3["on_primary_container"]}; border-radius: 8px; padding: 8px 12px; }}'
+        f' color: {M3["on_primary_container"]}; border: 1px solid {M3["outline_variant"]};'
+        " border-radius: 6px; padding: 7px 10px; }"
     )
     rules.append(
         "QLabel#statusTag { background: transparent;"
         f" color: {M3['on_surface_variant']}; border: 1px solid {M3['outline_variant']};"
-        " border-radius: 10px; padding: 1px 8px; }"
+        " border-radius: 5px; padding: 1px 7px; }"
     )
     for tag_tone, tag_color in (
         ("success", M3["success"]),
@@ -600,7 +1092,7 @@ def _dynamic_qss() -> str:
     rules.append(
         "QPushButton#projectsUpgradeHintButton { background: transparent;"
         f" color: {M3['on_surface_variant']}; border: 1px solid {M3['outline_variant']};"
-        " border-radius: 10px; padding: 2px 8px; }"
+        " border-radius: 5px; padding: 2px 8px; }"
     )
     for tag_tone, tag_color in (
         ("success", M3["success"]),
@@ -619,55 +1111,59 @@ def _dynamic_qss() -> str:
         "QPushButton#projectsUpgradeHintButton:disabled { background: transparent; }"
     )
     rules.append(
-        f"QLabel#envTag {{ background: {M3['surface_container_high']};"
-        f" color: {M3['on_surface']}; border-radius: 10px; padding: 2px 8px; }}"
+        f"QLabel#envTag {{ background: {M3['surface_container_lowest']};"
+        f" color: {M3['on_surface_variant']}; border: 1px solid {M3['outline_variant']};"
+        " border-radius: 5px; padding: 2px 8px; }"
     )
     rules.append(
-        f"QFrame#envLoadingTag {{ background: {M3['surface_container_high']};"
-        " border-radius: 10px; }"
+        f"QFrame#envLoadingTag {{ background: {M3['surface_container_lowest']};"
+        f" border: 1px solid {M3['outline_variant']}; border-radius: 5px; }}"
     )
     rules.append(
-        f"QFrame#envToolTag {{ background: {M3['surface_container_high']};"
-        " border-radius: 10px; }"
+        f"QFrame#envToolTag {{ background: {M3['surface_container_lowest']};"
+        f" border: 1px solid {M3['outline_variant']}; border-radius: 5px; }}"
     )
     rules.append(
-        f"QFrame#envToolTag QLabel#envToolText {{ color: {M3['on_surface']};"
+        f"QFrame#envToolTag QLabel#envToolText {{ color: {M3['on_surface_variant']};"
         " background: transparent; }"
     )
     rules.append("QLabel#envToolIcon { background: transparent; }")
     rules.append(
-        f"QPushButton#tagInstallButton {{ background: {M3['error_container']};"
-        f" color: {M3['on_error_container']}; border: none; border-radius: 10px;"
-        " padding: 2px 8px; }"
+        f"QPushButton#tagInstallButton {{ background: {M3['warning_container']};"
+        f" color: {M3['on_warning_container']}; border: 1px solid {M3['warning']};"
+        " border-radius: 5px; padding: 2px 8px; }"
     )
     rules.append(
-        f"QPushButton#tagInstallButton:hover {{ background: {M3['error']};"
-        f" color: {M3['on_error']}; }}"
+        f"QPushButton#tagInstallButton:hover {{ background: {M3['warning']};"
+        f" color: {M3['on_warning']}; }}"
     )
     rules.append(
         f"QPushButton#tagInstallButton:disabled {{ background: {M3['surface_container_high']};"
-        f" color: {M3['on_surface_variant']}; }}"
+        f" color: {M3['on_surface_variant']}; border-color: {M3['outline_variant']}; }}"
     )
     rules.append(
-        f"QLabel#workspaceIcon {{ background: {M3['primary_container']};"
-        f" color: {M3['primary']}; border-radius: 12px; }}"
+        f"QLabel#workspaceIcon {{ background: {M3['surface_container']};"
+        f" color: {M3['on_surface_variant']}; border: 1px solid {M3['outline_variant']};"
+        " border-radius: 6px; }"
     )
     rules.append(
-        f"QLabel#ownerTag {{ background: {M3['secondary_container']};"
-        f" color: {M3['on_secondary_container']}; border-radius: 10px; padding: 1px 8px; }}"
+        f"QLabel#ownerTag {{ background: {M3['surface_container']};"
+        f" color: {M3['on_surface_variant']}; border: 1px solid {M3['outline_variant']};"
+        " border-radius: 4px; padding: 1px 6px; }"
     )
     rules.append(
-        f"QLabel#idTag {{ background: {M3['surface_container']};"
-        f" color: {M3['on_surface_variant']}; border-radius: 8px; padding: 1px 6px; }}"
+        f"QLabel#idTag {{ background: transparent;"
+        f" color: {M3['on_surface_variant']}; border: 1px solid {M3['outline_variant']};"
+        " border-radius: 4px; padding: 1px 6px; }"
     )
     rules.append(
-        f"QLabel#settingsNavTitle {{ color: {M3['on_surface']}; padding-left: 8px;"
+        f"QLabel#settingsNavTitle {{ color: {M3['on_surface']}; padding-left: 6px;"
         " background: transparent; }"
     )
     rules.append(
-        f"QListView#materialComboPopup {{ background: {M3['surface']};"
-        f" color: {M3['on_surface']}; border: 1px solid {M3['outline_variant']};"
-        " border-radius: 8px; padding: 4px; outline: 0; }"
+        f"QListView#materialComboPopup {{ background: {_rgba(M3['surface_container_lowest'], 0.9)};"
+        f" color: {M3['on_surface']}; border: 1px solid {_rgba(M3['outline_variant'], 0.85)};"
+        " border-radius: 6px; padding: 4px; outline: 0; }"
     )
     rules.append("QListView#materialComboPopup::item { background: transparent; border: none; }")
     return "\n".join(rules)
@@ -844,6 +1340,7 @@ def make_label(
 ) -> QLabel:
     label = QLabel(text, parent)
     label.setFont(make_font(role))
+    label.setProperty("labelRole", role)
     if color:
         set_label_color(label, color)
     if wrap:

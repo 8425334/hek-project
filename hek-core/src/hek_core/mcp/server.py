@@ -44,13 +44,12 @@ INSTRUCTIONS = (
     "Skill/schema files); wait for the user to confirm normalization in Desktop. Before a "
     "requirement exists, discuss and clarify intent read-only, then in a Desktop-launched "
     "terminal session call hek_requirement_propose to submit a structured requirement draft "
-    "(manual CLI sessions return desktop.channel-unavailable). In a Desktop-launched session "
-    "tool permission prompts are shown in HEK Desktop automatically; use hek_ask_user for "
-    "structured business choices, poll hek_desktop_request_status, use "
-    "hek_desktop_request_install to request Desktop onboarding apply, and end every turn by "
-    "calling hek_agent_reply with the complete final answer so the Desktop conversation list "
-    "and completion state stay in sync. HEK initialization/apply, requirement creation and "
-    "agent normalization apply remain Desktop GUI only."
+    "(manual CLI sessions return desktop.channel-unavailable). Agent communication "
+    "(permissions, user questions and final answers) uses the active agent protocol "
+    "(ACP elicitation/session updates or Claude AskUserQuestion); use HEK MCP only for "
+    "HEK governance tools. For queued Desktop requests, poll hek_desktop_request_status "
+    "or use hek_desktop_request_install when needed. HEK initialization/apply, requirement "
+    "creation and agent normalization apply remain Desktop GUI only."
 )
 
 

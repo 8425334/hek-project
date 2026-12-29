@@ -42,7 +42,7 @@ class AgentEnvironmentTags(QWidget):
         self._tags_host = QWidget(self)
         self._tags_layout = QHBoxLayout(self._tags_host)
         self._tags_layout.setContentsMargins(0, 0, 0, 0)
-        self._tags_layout.setSpacing(6)
+        self._tags_layout.setSpacing(4)
         layout.addWidget(self._tags_host)
 
         language_manager.language_changed.connect(self.retranslate)

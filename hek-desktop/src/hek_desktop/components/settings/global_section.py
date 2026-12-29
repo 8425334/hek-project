@@ -24,27 +24,28 @@ class GlobalSettingsSection(QWidget):
         self._syncing_theme = False
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(28, 12, 28, 24)
-        layout.setSpacing(18)
+        layout.setContentsMargins(24, 16, 24, 24)
+        layout.setSpacing(12)
 
-        self.heading_label = make_label(tr("settings.global_heading"), "headline_small", parent=self)
+        self.heading_label = make_label(tr("settings.global_heading"), "title_medium", parent=self)
         layout.addWidget(self.heading_label)
 
         card = QFrame(self)
         card.setObjectName("card")
+        card.setMaximumWidth(680)
         card_layout = QVBoxLayout(card)
-        card_layout.setContentsMargins(24, 20, 24, 20)
-        card_layout.setSpacing(14)
+        card_layout.setContentsMargins(20, 16, 20, 16)
+        card_layout.setSpacing(10)
 
         self.preferences_title = make_label(
-            tr("settings.card_preferences"), "title_medium", parent=card
+            tr("settings.card_preferences"), "title_small", parent=card
         )
         card_layout.addWidget(self.preferences_title)
 
         language_row = QHBoxLayout()
         language_row.setContentsMargins(0, 0, 0, 0)
         language_row.setSpacing(12)
-        self.language_label = make_label(tr("settings.language"), "body_medium", parent=card)
+        self.language_label = make_label(tr("settings.language"), "body_small", parent=card)
         language_row.addWidget(self.language_label, 1, Qt.AlignmentFlag.AlignVCenter)
         self.language_combo = MaterialComboBox(card, size="medium")
         self.language_combo.setObjectName("settingsLanguageCombo")
@@ -59,7 +60,7 @@ class GlobalSettingsSection(QWidget):
         agent_language_row.setContentsMargins(0, 0, 0, 0)
         agent_language_row.setSpacing(12)
         self.agent_language_label = make_label(
-            tr("settings.agent_language"), "body_medium", parent=card
+            tr("settings.agent_language"), "body_small", parent=card
         )
         agent_language_row.addWidget(
             self.agent_language_label, 1, Qt.AlignmentFlag.AlignVCenter
@@ -80,7 +81,7 @@ class GlobalSettingsSection(QWidget):
         theme_row = QHBoxLayout()
         theme_row.setContentsMargins(0, 0, 0, 0)
         theme_row.setSpacing(12)
-        self.theme_label = make_label(tr("settings.theme"), "body_medium", parent=card)
+        self.theme_label = make_label(tr("settings.theme"), "body_small", parent=card)
         theme_row.addWidget(self.theme_label, 1, Qt.AlignmentFlag.AlignVCenter)
         self.theme_combo = MaterialComboBox(card, size="medium")
         self.theme_combo.setObjectName("settingsThemeCombo")
@@ -92,7 +93,7 @@ class GlobalSettingsSection(QWidget):
         card_layout.addLayout(theme_row)
         self.more_label = make_label(
             tr("settings.more_preferences"),
-            "body_medium",
+            "body_small",
             color=M3["on_surface_variant"],
             parent=card,
             wrap=True,

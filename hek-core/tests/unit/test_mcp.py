@@ -119,8 +119,6 @@ class McpToolTests(unittest.TestCase):
             "hek_requirement_overview",
             "hek_requirement_propose",
             "hek_requirement_check_phase",
-            "hek_ask_user",
-            "hek_agent_reply",
             "hek_agent_status",
             "hek_desktop_request_status",
             "hek_desktop_request_install",

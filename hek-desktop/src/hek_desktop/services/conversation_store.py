@@ -1,8 +1,11 @@
-"""Desktop-local workspace conversation history store.
+"""Desktop-local workbench conversation history store.
 
-Conversations are stored per workspace under the user's Desktop state directory
-(``<global HEK dir>/v2/conversations/<key>.json``) with restrictive permissions
-and bounded event/title history. They live outside project repositories.
+All conversations live in one global store under the user's Desktop state
+directory (``<global HEK dir>/v2/conversations/workbench.json``), each carrying
+its ``project_path`` / ``project_name`` / ``workspace_id`` so the workbench can
+group history by project. Legacy per-workspace ``<key>.json`` (v1) files are
+read and migrated on first load. Files have restrictive permissions and bounded
+event/title history, and live outside project repositories.
 """
 
 from __future__ import annotations
@@ -15,6 +18,8 @@ from pathlib import Path
 from typing import Any
 
 _VERSION = 1
+_WORKBENCH_VERSION = 2
+WORKBENCH_KEY = "workbench"
 _MAX_CONVERSATIONS = 100
 _MAX_EVENTS = 240
 _MAX_EVENT_TEXT = 20000
@@ -36,6 +41,13 @@ _ALLOWED_EVENT_KEYS = {
     "ok",
     "action_id",
     "action_label",
+    "operation",
+    "kind",
+    "resolved",
+    "cancelled",
+    "selected",
+    "expanded",
+    "tools",
 }
 
 
@@ -114,17 +126,24 @@ def _normalize_conversation(raw: Any) -> dict[str, Any] | None:
         "title": str(raw.get("title") or "")[:200],
         "created_at": str(raw.get("created_at") or _now()),
         "updated_at": str(raw.get("updated_at") or _now()),
+        "project_path": str(raw.get("project_path") or "")[:1024],
+        "project_name": str(raw.get("project_name") or "")[:200],
+        "workspace_id": str(raw.get("workspace_id") or "")[:128],
         "events": events,
     }
 
 
-def empty_state(workspace_id: str = "") -> dict[str, Any]:
+def empty_state(workspace_id: str = "", *, version: int = _VERSION) -> dict[str, Any]:
     return {
-        "version": _VERSION,
+        "version": version,
         "workspace_id": str(workspace_id or ""),
         "active_id": "",
         "conversations": [],
     }
+
+
+def _is_workbench_key(key: str) -> bool:
+    return str(key or "").strip() == WORKBENCH_KEY
 
 
 class ConversationStore:
@@ -147,16 +166,18 @@ class ConversationStore:
         )
         return self._base / f"{safe}.json"
 
-    def load(self, key: str) -> dict[str, Any]:
+    def load(self, key: str = WORKBENCH_KEY) -> dict[str, Any]:
+        workbench = _is_workbench_key(key)
+        version = _WORKBENCH_VERSION if workbench else _VERSION
         path = self.path_for(key)
-        state = empty_state()
+        state = empty_state(version=version)
         if not path.is_file():
-            return state
+            return self._migrate_legacy(workbench=workbench) if workbench else state
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return state
-        if not isinstance(payload, dict) or payload.get("version") != _VERSION:
+        if not isinstance(payload, dict) or payload.get("version") != version:
             return state
         conversations: list[dict[str, Any]] = []
         raw_conversations = payload.get("conversations")
@@ -171,14 +192,54 @@ class ConversationStore:
         active_id = str(payload.get("active_id") or "")
         if conversations and not any(item["id"] == active_id for item in conversations):
             active_id = conversations[0]["id"]
-        return {
-            "version": _VERSION,
-            "workspace_id": str(payload.get("workspace_id") or ""),
-            "active_id": active_id,
-            "conversations": conversations,
-        }
+        result = empty_state(version=version)
+        result["workspace_id"] = str(payload.get("workspace_id") or "")
+        result["active_id"] = active_id
+        result["conversations"] = conversations
+        return result
 
-    def save(self, key: str, state: dict[str, Any]) -> Path:
+    def _migrate_legacy(self, *, workbench: bool) -> dict[str, Any]:
+        """Import legacy per-workspace v1 conversation files into the global store."""
+        state = empty_state(version=_WORKBENCH_VERSION)
+        if not workbench or not self._base.is_dir():
+            return state
+        conversations: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        try:
+            paths = sorted(self._base.glob("*.json"))
+        except OSError:
+            return state
+        for path in paths:
+            if path.name == f"{WORKBENCH_KEY}.json":
+                continue
+            try:
+                payload = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(payload, dict) or payload.get("version") != _VERSION:
+                continue
+            workspace_id = str(payload.get("workspace_id") or "")
+            raw = payload.get("conversations")
+            if not isinstance(raw, list):
+                continue
+            for item in raw:
+                conversation = _normalize_conversation(item)
+                if conversation is None or conversation["id"] in seen:
+                    continue
+                conversation["workspace_id"] = workspace_id
+                seen.add(conversation["id"])
+                conversations.append(conversation)
+        conversations.sort(key=lambda item: str(item.get("updated_at") or ""), reverse=True)
+        state["conversations"] = conversations[:_MAX_CONVERSATIONS]
+        if conversations:
+            state["active_id"] = str(conversations[0]["id"])
+        return state
+
+    def save(self, key: str = WORKBENCH_KEY, state: dict[str, Any] | None = None) -> Path:
+        if state is None:
+            state, key = key, WORKBENCH_KEY
+        workbench = _is_workbench_key(key)
+        version = _WORKBENCH_VERSION if workbench else _VERSION
         conversations: list[dict[str, Any]] = []
         raw_conversations = state.get("conversations")
         if isinstance(raw_conversations, list):
@@ -191,7 +252,7 @@ class ConversationStore:
         if conversations and not any(item["id"] == active_id for item in conversations):
             active_id = conversations[0]["id"]
         payload = {
-            "version": _VERSION,
+            "version": version,
             "workspace_id": str(state.get("workspace_id") or ""),
             "active_id": active_id,
             "updated_at": _now(),
@@ -225,6 +286,7 @@ class ConversationStore:
 
 __all__ = [
     "ConversationStore",
+    "WORKBENCH_KEY",
     "conversation_key",
     "default_conversation_root",
     "empty_state",

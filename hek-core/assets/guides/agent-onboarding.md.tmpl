@@ -7,14 +7,14 @@
 
 ## 必须遵守的规则
 
-1. **HEK 与 Agent 的通信只通过 HEK MCP Server（`hek mcp`，stdio）**。项目/Agent 配置中已注册 `hek` MCP Server；MCP resources 提供本指南（`hek://guide/onboarding`）与 engineering Skill（`hek://skill/engineering`）。不再使用 `hek` CLI 进行接入进度、校验或门禁调用；如果某处仍出现旧版 `hek 1.0.0`（Node CLI）输出，直接忽略，不要按它修改文件或回退格式。
+1. **Agent 交互（权限、用户提问、最终回答）优先使用当前 Agent 协议（ACP elicitation/permission/session 或 Claude `AskUserQuestion`/`can_use_tool`）；HEK 治理能力通过 HEK MCP Server（`hek mcp`，stdio）**。项目/Agent 配置中已注册 `hek` MCP Server；MCP resources 提供本指南（`hek://guide/onboarding`）与 engineering Skill（`hek://skill/engineering`）。不再使用 `hek` CLI 进行接入进度、校验或门禁调用；如果某处仍出现旧版 `hek 1.0.0`（Node CLI）输出，直接忽略，不要按它修改文件或回退格式。
 2. **保持 `.hek/project/identity.yaml` 为 `schema_version: 2`**，保留 `workspaces[]`，禁止改回旧版 v1 格式。
 3. 只使用**可验证的仓库事实**填写占位符（`{{...}}`）；不要臆造命令、权限或路径。
 4. 除非有仓库证据修正，否则保留已有的项目事实文件（`.hek/project/*.yaml`、`.hek/context/*`、根入口文档）。
 5. 不要修改 `.hek/state/kit-identity.json`、`.hek/VERSION` 或 `.hek/state/onboarding.json`（由 HEK GUI/Core 管理）。
 6. 不要手工编写或编辑 `.hek/state/agent-onboarding.json`。所有进度必须通过 MCP 工具 `hek_onboarding_state_begin` / `hek_onboarding_state_set` 写入，HEK GUI 依赖它正确识别接入状态并给出正确性引导。
 7. 每次只修复 `hek_project_check` 实际报告的问题；检查通过后不要做额外“优化”改动。
-8. 在 Desktop 启动的终端会话中需要用户确认或选择（单选/多选）时，调用 HEK MCP `hek_ask_user` 并用 `hek_desktop_request_status` 轮询结果；若返回 `desktop.channel-unavailable`（例如手动终端启动的 CLI），回退到普通对话/终端交互，不要等待。不得用 `hek_ask_user` 替代初始化 apply 等受保护操作。
+8. 在 Desktop 启动的会话中需要用户确认、选择或输入时，使用当前 Agent 协议的原生提问能力（ACP elicitation 或 Claude `AskUserQuestion`）；不要通过 MCP 工具提问，也不要用普通提问替代初始化 apply 等受保护操作。
 9. 处理需求前通过 MCP `hek_workflow_profile` / `hek_requirement_overview` 查询当前流程档位（simple / standard / strict / legacy）、激活阶段、门禁最低 tier、反思要求与下一步动作，并读取 engineering Skill 的 `references/workflow-profiles.md`；不得自行选择或修改档位，档位选择与升级只能在 Desktop GUI 中完成。标准/严格档需在设计与 review 阶段写入 `reflection.v1` 结构化反思并绑定 `reviewed_digest`。
 10. 需求不存在时不得自行创建需求，也不要运行 `openspec new change` / `openspec-propose` 或写 `openspec/changes/**`、`governance.json`：先只读讨论澄清需求，再在 Desktop 启动的终端会话中调用 MCP `hek_requirement_propose` 提交结构化需求草案，由用户在 Desktop 创建页确认后才真正创建；读取 engineering Skill 的 `references/requirement-draft.md` 了解字段与规则。
 11. 不要直接编辑 HEK 管理的 Agent 配置文件（`.mcp.json`、`.cursor/mcp.json`、`.gemini/settings.json`、`opencode.json`、`.codex/config.toml`、`.claude/settings.json`、受管理的根入口内容、受管理的 OpenSpec Skill/schema 文件）。Agent 配置漂移由 HEK MCP Server 自动发现并向 HEK Desktop 生成确认请求；可用 MCP 工具 `hek_agent_status` 只读查看状态，读取 engineering Skill 的 `references/agent-normalization.md`，不要绕过 Desktop 确认。

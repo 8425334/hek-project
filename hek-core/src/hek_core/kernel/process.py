@@ -144,19 +144,33 @@ def run_command(
     deadline = started + timeout if timeout else None
     timed_out = False
     cancelled = False
-    while True:
-        if process.poll() is not None:
-            break
-        now = time.monotonic()
-        if cancel_check is not None and cancel_check():
-            cancelled = True
-            process.kill()
-            break
-        if deadline is not None and now >= deadline:
+    if cancel_check is None:
+        # Block directly on process completion instead of polling every
+        # ``poll_interval``: short-lived probes (node/openspec/hek --version)
+        # otherwise add a fixed 50 ms latency per subprocess.
+        try:
+            process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
             timed_out = True
             process.kill()
-            break
-        time.sleep(poll_interval)
+    else:
+        while process.poll() is None:
+            if cancel_check():
+                cancelled = True
+                process.kill()
+                break
+            now = time.monotonic()
+            if deadline is not None and now >= deadline:
+                timed_out = True
+                process.kill()
+                break
+            wait_for = max(0.001, poll_interval)
+            if deadline is not None:
+                wait_for = min(wait_for, max(0.001, deadline - now))
+            try:
+                process.wait(timeout=wait_for)
+            except subprocess.TimeoutExpired:
+                pass
     if process.poll() is None:
         try:
             process.wait(timeout=5)
@@ -189,13 +203,35 @@ def run_command(
     return CommandResult(command, process.returncode if process.returncode is not None else 1, stdout, stderr, duration_ms, clipped_out or clipped_err)
 
 
+_TOOL_VERSION_TTL = 60.0
+_TOOL_VERSION_CACHE: dict[tuple[str, tuple[str, ...], str], tuple[float, str | None]] = {}
+_TOOL_VERSION_LOCK = threading.Lock()
+
+
+def clear_tool_version_cache() -> None:
+    """Invalidate cached version probes (e.g. after PATH or binary changes)."""
+    with _TOOL_VERSION_LOCK:
+        _TOOL_VERSION_CACHE.clear()
+
+
 def tool_version(command: str, args: tuple[str, ...] = ("--version",)) -> str | None:
-    if which(command) is None:
+    path = which(command)
+    if path is None:
         return None
+    key = (command, args, path)
+    now = time.monotonic()
+    with _TOOL_VERSION_LOCK:
+        cached = _TOOL_VERSION_CACHE.get(key)
+        if cached is not None and now - cached[0] < _TOOL_VERSION_TTL:
+            return cached[1]
     result = run_command([command, *args], timeout=10)
     text = f"{result.stdout}\n{result.stderr}"
+    version: str | None = None
     for token in text.replace("v", " ").split():
         cleaned = token.strip().strip(".,;")
         if all(part.isdigit() for part in cleaned.split(".")) and len(cleaned.split(".")) >= 2:
-            return cleaned
-    return None
+            version = cleaned
+            break
+    with _TOOL_VERSION_LOCK:
+        _TOOL_VERSION_CACHE[key] = (time.monotonic(), version)
+    return version

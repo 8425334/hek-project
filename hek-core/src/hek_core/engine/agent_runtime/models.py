@@ -115,6 +115,7 @@ class TurnRequest(BaseModel):
     session_env: dict[str, str] = Field(default_factory=dict)
     resume_session: str = ""
     model: str = ""
+    permission_mode: str = "approve-reads"
 
 
 class TurnResult(BaseModel):
@@ -158,6 +159,20 @@ def default_permission_options(*, allow_always: bool = True) -> list[PermissionO
     return options
 
 
+AGENT_PERMISSION_MODES = ("approve-all", "approve-reads", "deny-all")
+
+
+def normalize_permission_mode(value: Any) -> str:
+    """Normalize an acpx-compatible agent permission mode."""
+
+    text = str(value or "").strip().lower().replace("_", "-")
+    if text.startswith("--"):
+        text = text[2:]
+    if text in AGENT_PERMISSION_MODES:
+        return text
+    return "approve-reads"
+
+
 def permission_decision_allows(option_id: str, options: list[PermissionOption]) -> bool:
     """Return whether a selected option id represents an allow decision."""
 
@@ -173,6 +188,7 @@ def permission_decision_allows(option_id: str, options: list[PermissionOption]) 
 
 
 __all__ = [
+    "AGENT_PERMISSION_MODES",
     "AgentEvent",
     "PermissionDecision",
     "PermissionOption",
@@ -184,5 +200,6 @@ __all__ = [
     "UserPromptDecision",
     "UserPromptRequest",
     "default_permission_options",
+    "normalize_permission_mode",
     "permission_decision_allows",
 ]

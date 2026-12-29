@@ -46,7 +46,6 @@ MAX_OPTION_DESCRIPTION = 500
 USER_PROMPT_DEFAULT_TIMEOUT_SECONDS = 600
 USER_PROMPT_MIN_TIMEOUT_SECONDS = 10
 USER_PROMPT_MAX_TIMEOUT_SECONDS = 3600
-MAX_AGENT_REPLY_TEXT = 20000
 
 OPERATIONS = (
     "onboarding.install",
@@ -68,6 +67,7 @@ AGENT_NORMALIZE_CATEGORIES = (
 AGENT_NORMALIZE_STATUSES = ("repairable", "manual", "info")
 MAX_AGENT_NORMALIZE_FINDINGS = 50
 _FINGERPRINT_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+_HEK_VERSION_STAMP_RE = re.compile(r"^[A-Za-z0-9._|:-]{1,256}$")
 _AGENT_CODE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
 _AGENT_CATEGORY_RE = re.compile(r"^[a-z][a-z_]{0,39}$")
 USER_PROMPT_KINDS = ("confirm", "single", "multi", "text", "form")
@@ -788,7 +788,7 @@ def _validate_requirement_draft(root: Path, params: dict[str, Any]) -> dict[str,
 
 
 def _validate_agent_normalize(root: Path, params: dict[str, Any]) -> dict[str, Any]:
-    allowed = {"agents", "fingerprint", "findings"}
+    allowed = {"agents", "fingerprint", "findings", "hek_version"}
     unknown = sorted(set(params) - allowed)
     if unknown:
         raise RequestError("request.params-invalid", f"unknown parameter(s): {', '.join(unknown)}")
@@ -853,7 +853,13 @@ def _validate_agent_normalize(root: Path, params: dict[str, Any]) -> dict[str, A
                 "target": target,
             }
         )
-    return {"agents": agents, "fingerprint": fingerprint, "findings": findings}
+    cleaned: dict[str, Any] = {"agents": agents, "fingerprint": fingerprint, "findings": findings}
+    if "hek_version" in params:
+        version = params.get("hek_version")
+        if not isinstance(version, str) or (version and not _HEK_VERSION_STAMP_RE.fullmatch(version)):
+            raise RequestError("request.params-invalid", "hek_version must be a bounded version stamp")
+        cleaned["hek_version"] = version.strip()
+    return cleaned
 
 
 def _validate_agent_normalize_result(result: Any) -> None:
@@ -1062,52 +1068,6 @@ def end_desktop_session(session_id: str, *, error: str = "desktop session ended"
             except RequestError:
                 pass
     return True
-
-
-def publish_agent_reply(
-    root: Path | str,
-    text: str,
-    *,
-    session_id: str | None = None,
-    session_token: str | None = None,
-    requester: str = "mcp-agent",
-) -> dict[str, Any]:
-    """Publish an agent's final answer to the Desktop conversation feed.
-
-    The reply is an append-only project event bound to the active Desktop
-    terminal session, so only the Desktop-launched agent session that created
-    it can report into its own conversation.
-    """
-    root_path = _norm_root(root)
-    if not root_path.is_dir():
-        raise RequestError(
-            "project.root-missing", f"project directory does not exist: {root_path}"
-        )
-    if not isinstance(text, str) or not text.strip():
-        raise RequestError("request.params-invalid", "text must be a non-empty string")
-    cleaned = text.strip()
-    if len(cleaned) > MAX_AGENT_REPLY_TEXT:
-        raise RequestError(
-            "request.params-invalid",
-            f"text must be at most {MAX_AGENT_REPLY_TEXT} characters",
-        )
-    session = validate_desktop_session(root_path, session_id, session_token)
-    from .events import emit_event
-
-    release = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
-    reply_id = f"reply-{release}-{secrets.token_hex(4)}"
-    payload = {
-        "reply_id": reply_id,
-        "session_id": str(session.get("session_id") or ""),
-        "text": cleaned,
-        "requester": str(requester or "mcp-agent"),
-    }
-    event = emit_event(root_path, "agent.reply", payload)
-    return {
-        **payload,
-        "project_root": str(root_path),
-        "recorded_at": str(event.get("at") or ""),
-    }
 
 
 def create_request(
@@ -1588,7 +1548,6 @@ def cancel_request(root: Path | str, request_id: str, *, actor: str = "mcp-agent
 
 
 __all__ = [
-    "MAX_AGENT_REPLY_TEXT",
     "OPERATIONS",
     "REQUEST_SCHEMA_VERSION",
     "SESSION_SCHEMA_VERSION",
@@ -1602,7 +1561,6 @@ __all__ = [
     "find_operator_requests",
     "get_request",
     "list_requests",
-    "publish_agent_reply",
     "requests_dir",
     "root_key",
     "sessions_dir",

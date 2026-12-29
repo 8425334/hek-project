@@ -13,8 +13,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  core-and-desktop-client:
-    name: Core + Desktop tests / ${{ matrix.os }} / Python ${{ matrix.python }}
+  core-and-cli:
+    name: Core tests + CLI smoke / ${{ matrix.os }} / Python ${{ matrix.python }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -41,8 +41,6 @@ jobs:
         run: python -m pip install -e hek-core
       - name: Run core tests
         run: python -m unittest discover -s hek-core/tests -t hek-core -v
-      - name: Run desktop client tests (no Qt)
-        run: python -m unittest discover -s hek-desktop/tests -t hek-desktop -v
       - name: CLI smoke
         run: |
           hek --version

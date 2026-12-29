@@ -133,7 +133,7 @@ class WindowTitleBar(QWidget):
             object_name=object_name,
             icon_size=TITLE_BAR_ICON_SIZE,
         )
-        button.setFixedSize(46, 40)
+        button.setFixedSize(42, 40)
         button.setProperty("titleBarControl", "default")
         return button
 

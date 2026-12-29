@@ -14,7 +14,7 @@ class LoadingState(QWidget):
         super().__init__(parent)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(16)
+        layout.setSpacing(12)
         layout.addStretch(1)
         self.progress = make_progress(self)
         layout.addWidget(self.progress, 0, Qt.AlignmentFlag.AlignHCenter)
@@ -46,7 +46,7 @@ class ErrorState(QWidget):
         super().__init__(parent)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(16)
+        layout.setSpacing(12)
         layout.addStretch(1)
         self.message_label = make_notice(message, "error", self)
         self.message_label.setMaximumWidth(560)
@@ -78,9 +78,9 @@ class EmptyState(QWidget):
         *,
         action_text: str | None = None,
         action_object_name: str | None = None,
-        title_role: str = "title_large",
+        title_role: str = "title_medium",
         title_color: str | None = None,
-        hint_role: str = "body_medium",
+        hint_role: str = "body_small",
         hint_color: str | None = M3["on_surface_variant"],
         spacing: int = 12,
         top_margin: int = 0,

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -35,10 +36,16 @@ def _gate_from_manifest(manifest: dict[str, Any], package: str) -> dict[str, Any
     return gate
 
 
-def _load_packages(root: Path | None = None) -> tuple[list[dict[str, Any]], set[str], set[str], dict[str, str]]:
-    base = (root or assets_root()) / CATALOG_REL
-    if not base.is_dir():
-        raise CatalogError(f"gate catalog directory not found: {base}")
+@lru_cache(maxsize=16)
+def _load_packages_cached(
+    base_text: str,
+) -> tuple[
+    tuple[dict[str, Any], ...],
+    frozenset[str],
+    frozenset[str],
+    tuple[tuple[str, str], ...],
+]:
+    base = Path(base_text)
     packages: list[dict[str, Any]] = []
     groups: set[str] = set()
     stacks: set[str] = set()
@@ -76,7 +83,25 @@ def _load_packages(root: Path | None = None) -> tuple[list[dict[str, Any]], set[
         digests[relative.as_posix()] = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
     if not packages:
         raise CatalogError(f"no gate packages found under {base}")
-    return packages, groups, stacks, digests
+    return (
+        tuple(dict(item) for item in packages),
+        frozenset(groups),
+        frozenset(stacks),
+        tuple(sorted(digests.items())),
+    )
+
+
+def _load_packages(root: Path | None = None) -> tuple[list[dict[str, Any]], set[str], set[str], dict[str, str]]:
+    base = (root or assets_root()) / CATALOG_REL
+    if not base.is_dir():
+        raise CatalogError(f"gate catalog directory not found: {base}")
+    items, groups, stacks, digest_items = _load_packages_cached(str(base))
+    return (
+        [dict(item) for item in items],
+        set(groups),
+        set(stacks),
+        dict(digest_items),
+    )
 
 
 def _known_stacks(root: Path | None = None) -> set[str]:

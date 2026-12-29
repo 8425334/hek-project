@@ -12,6 +12,7 @@ from .broker import (
 from .claude import ClaudeSdkDriver
 from .drivers import command_available, driver_for, driver_info
 from .models import (
+    AGENT_PERMISSION_MODES,
     AgentEvent,
     PermissionDecision,
     PermissionOption,
@@ -23,11 +24,13 @@ from .models import (
     UserPromptDecision,
     UserPromptRequest,
     default_permission_options,
+    normalize_permission_mode,
     permission_decision_allows,
 )
 from .runner import AgentTurnRunner
 
 __all__ = [
+    "AGENT_PERMISSION_MODES",
     "AcpDriver",
     "AgentDriver",
     "AgentEvent",
@@ -54,5 +57,6 @@ __all__ = [
     "default_permission_options",
     "driver_for",
     "driver_info",
+    "normalize_permission_mode",
     "permission_decision_allows",
 ]

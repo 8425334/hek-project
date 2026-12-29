@@ -222,97 +222,233 @@ class AgentRuntimeDriverTests(unittest.TestCase):
         self.assertTrue(failed.is_error)
         self.assertIn("boom", failed.error)
 
-    def test_acp_client_maps_updates_and_permission_request(self) -> None:
-        import acp.schema as schema
+    def test_claude_driver_handles_builtin_ask_user_question(self) -> None:
+        captured: dict[str, object] = {}
 
-        from hek_core.engine.agent_runtime.acp_driver import _AcpClient
+        async def query(*, prompt: str, options: object):
+            del prompt
+            captured["options"] = options
+            decision = await options.kwargs["can_use_tool"](
+                "AskUserQuestion",
+                {
+                    "questions": [
+                        {
+                            "question": "Which environment?",
+                            "header": "Environment",
+                            "options": [
+                                {"label": "Staging", "description": "Pre-prod"},
+                                {"label": "Production", "description": "Live"},
+                            ],
+                            "multiSelect": False,
+                        }
+                    ]
+                },
+                SimpleNamespace(),
+            )
+            captured["decision"] = decision
+            yield _FakeResultMessage("done", subtype="completed")
 
-        emitted: list[rt.AgentEvent] = []
-        requests: list[rt.PermissionRequest] = []
+        sdk = SimpleNamespace(
+            query=query,
+            ClaudeAgentOptions=_FakeClaudeOptions,
+            PermissionResultAllow=_FakePermissionResultAllow,
+            PermissionResultDeny=_FakePermissionResultDeny,
+        )
+        driver = rt.ClaudeSdkDriver(sdk=sdk)
 
         async def request_permission(request: rt.PermissionRequest):
-            requests.append(request)
             return rt.PermissionDecision(option_id="allow_once", allowed=True)
 
-        client = _AcpClient(
-            agent_id="gemini",
-            emit=emitted.append,
-            request_permission=request_permission,
-        )
+        async def request_user_prompt(request: rt.UserPromptRequest):
+            captured["prompt_request"] = request
+            return rt.UserPromptDecision(
+                status="answered",
+                result={"kind": "single", "selected": ["option_2"]},
+            )
 
-        async def scenario():
-            await client.session_update(
-                "sess-1",
-                schema.AgentMessageChunk(
-                    content=schema.TextContentBlock(text="Hello from ACP")
-                ),
-            )
-            await client.session_update(
-                "sess-1",
-                schema.ToolCallStart(
-                    tool_call_id="call-1",
-                    title="Read file",
-                    name="Read",
-                    kind="read",
-                    status="in_progress",
-                ),
-            )
-            tool_call = schema.ToolCallUpdate(
-                tool_call_id="call-1",
-                title="Run command",
-                name="Bash",
-                kind="execute",
-                raw_input={"command": "ls"},
-            )
-            options = [
-                schema.PermissionOption(
-                    option_id="allow_once", name="Allow", kind="allow_once"
-                ),
-                schema.PermissionOption(
-                    option_id="reject_once", name="Deny", kind="reject_once"
-                ),
-            ]
-            response = await client.request_permission(
-                "sess-1", tool_call, options
-            )
-            return response
-
-        response = asyncio.run(scenario())
-        self.assertEqual(client.message_text, "Hello from ACP")
-        self.assertEqual(
-            [event.type for event in emitted], ["message", "tool"]
-        )
-        self.assertEqual(emitted[0].text, "Hello from ACP")
-        self.assertEqual(requests[0].tool_name, "Bash")
-        self.assertEqual(requests[0].title, "Run command")
-        self.assertEqual([item.id for item in requests[0].options], ["allow_once", "reject_once"])
-        self.assertEqual(response.outcome.option_id, "allow_once")
-
-        async def deny_scenario():
-            deny_client = _AcpClient(
-                agent_id="gemini",
+        result = asyncio.run(
+            driver.run(
+                rt.TurnRequest(root=".", agent_id="claude", prompt="hello"),
                 emit=lambda event: None,
-                request_permission=lambda request: _async_value(
-                    rt.PermissionDecision(option_id="reject_once", allowed=False)
-                ),
+                request_permission=request_permission,
+                request_user_prompt=request_user_prompt,
             )
-            return await deny_client.request_permission(
-                "sess-1",
-                schema.ToolCallUpdate(
-                    tool_call_id="call-2", title="Delete", name="Bash", kind="execute"
-                ),
-                [
-                    schema.PermissionOption(
-                        option_id="allow_once", name="Allow", kind="allow_once"
-                    ),
-                    schema.PermissionOption(
-                        option_id="reject_once", name="Deny", kind="reject_once"
-                    ),
-                ],
-            )
+        )
+        self.assertFalse(result.is_error)
+        prompt_request = captured["prompt_request"]
+        self.assertEqual(prompt_request.kind, "single")
+        self.assertEqual([option.label for option in prompt_request.options], ["Staging", "Production"])
+        decision = captured["decision"]
+        self.assertIsInstance(decision, _FakePermissionResultAllow)
+        self.assertEqual(decision.kwargs["updated_input"]["answers"], {"Which environment?": "Production"})
 
-        denied_response = asyncio.run(deny_scenario())
-        self.assertEqual(denied_response.outcome.option_id, "reject_once")
+    def test_permission_mode_normalization_and_claude_modes(self) -> None:
+        self.assertEqual(rt.normalize_permission_mode("--approve-all"), "approve-all")
+        self.assertEqual(rt.normalize_permission_mode("approve_reads"), "approve-reads")
+        self.assertEqual(rt.normalize_permission_mode("deny-all"), "deny-all")
+        self.assertEqual(rt.normalize_permission_mode("unknown"), "approve-reads")
+        self.assertEqual(rt.TurnRequest(root=".", agent_id="claude", prompt="hi").permission_mode, "approve-reads")
+
+        async def scenario(mode: str):
+            decisions: list[tuple[str, object]] = []
+
+            async def query(*, prompt: str, options: object):
+                del prompt
+                for tool_name, tool_input in (
+                    ("Read", {"file_path": "README.md"}),
+                    ("Bash", {"command": "ls"}),
+                ):
+                    decision = await options.kwargs["can_use_tool"](
+                        tool_name, tool_input, SimpleNamespace()
+                    )
+                    decisions.append((tool_name, decision))
+                yield _FakeResultMessage("done", subtype="completed")
+
+            sdk = SimpleNamespace(
+                query=query,
+                ClaudeAgentOptions=_FakeClaudeOptions,
+                PermissionResultAllow=_FakePermissionResultAllow,
+                PermissionResultDeny=_FakePermissionResultDeny,
+            )
+            driver = rt.ClaudeSdkDriver(sdk=sdk)
+            permission_calls: list[rt.PermissionRequest] = []
+
+            async def request_permission(request: rt.PermissionRequest):
+                permission_calls.append(request)
+                return rt.PermissionDecision(option_id="allow_once", allowed=True)
+
+            result = await driver.run(
+                rt.TurnRequest(
+                    root=".",
+                    agent_id="claude",
+                    prompt="hello",
+                    permission_mode=mode,
+                ),
+                emit=lambda event: None,
+                request_permission=request_permission,
+            )
+            return result, decisions, permission_calls
+
+        reads_result, reads_decisions, reads_calls = asyncio.run(scenario("approve-reads"))
+        self.assertFalse(reads_result.is_error)
+        self.assertEqual([request.tool_name for request in reads_calls], ["Bash"])
+        self.assertIsInstance(reads_decisions[0][1], _FakePermissionResultAllow)
+        self.assertIsInstance(reads_decisions[1][1], _FakePermissionResultAllow)
+
+        all_result, all_decisions, all_calls = asyncio.run(scenario("approve-all"))
+        self.assertFalse(all_result.is_error)
+        self.assertEqual(all_calls, [])
+        self.assertTrue(
+            all(isinstance(decision, _FakePermissionResultAllow) for _name, decision in all_decisions)
+        )
+
+        deny_result, deny_decisions, deny_calls = asyncio.run(scenario("deny-all"))
+        self.assertFalse(deny_result.is_error)
+        self.assertEqual(deny_calls, [])
+        self.assertTrue(
+            all(isinstance(decision, _FakePermissionResultDeny) for _name, decision in deny_decisions)
+        )
+
+    def test_acp_event_and_permission_translation(self) -> None:
+        from hek_core.engine.agent_runtime import acp_driver
+
+        thought = acp_driver._agent_event_from_acpx(
+            {
+                "type": "text_delta",
+                "text": "thinking",
+                "stream": "thought",
+                "tag": "agent_thought_chunk",
+            },
+            "gemini",
+        )
+        self.assertIsNotNone(thought)
+        assert thought is not None
+        self.assertEqual(thought.type, "status")
+        self.assertEqual(thought.text, "thinking")
+
+        message = acp_driver._agent_event_from_acpx(
+            {
+                "type": "text_delta",
+                "text": "Hello from ACP",
+                "stream": "output",
+                "tag": "agent_message_chunk",
+            },
+            "gemini",
+        )
+        self.assertIsNotNone(message)
+        assert message is not None
+        self.assertEqual(message.type, "message")
+        self.assertEqual(message.text, "Hello from ACP")
+
+        tool = acp_driver._agent_event_from_acpx(
+            {
+                "type": "tool_call",
+                "title": "Run command",
+                "text": "Run command (in_progress)",
+                "kind": "execute",
+                "status": "in_progress",
+                "toolCallId": "call-1",
+                "rawInput": {"command": "ls"},
+            },
+            "gemini",
+        )
+        self.assertIsNotNone(tool)
+        assert tool is not None
+        self.assertEqual(tool.type, "tool")
+        self.assertEqual(tool.name, "Run command")
+        self.assertEqual(tool.data["tool_call_id"], "call-1")
+        self.assertEqual(tool.data["input"], {"command": "ls"})
+
+        status = acp_driver._agent_event_from_acpx(
+            {
+                "type": "status",
+                "text": "available commands updated (2)",
+                "tag": "available_commands_update",
+                "availableCommands": [{"name": "help"}],
+            },
+            "gemini",
+        )
+        self.assertIsNotNone(status)
+        assert status is not None
+        self.assertEqual(status.type, "status")
+        self.assertEqual(status.data["tag"], "available_commands_update")
+
+        request, options = acp_driver._permission_request_from_acp(
+            {
+                "toolCall": {
+                    "toolCallId": "call-2",
+                    "title": "Run command",
+                    "name": "Bash",
+                    "kind": "execute",
+                    "rawInput": {"command": "ls"},
+                },
+                "options": [
+                    {"optionId": "allow_once", "name": "Allow", "kind": "allow_once"},
+                    {"optionId": "reject_once", "name": "Deny", "kind": "reject_once"},
+                ],
+            },
+            "gemini",
+        )
+        self.assertEqual(request.tool_name, "Bash")
+        self.assertEqual(request.title, "Run command")
+        self.assertEqual(request.input, {"command": "ls"})
+        self.assertEqual(
+            [item.id for item in options], ["allow_once", "reject_once"]
+        )
+        self.assertEqual(
+            acp_driver._acpx_permission_decision(
+                rt.PermissionDecision(option_id="allow_once", allowed=True),
+                options,
+            ),
+            {"outcome": "selected", "optionId": "allow_once"},
+        )
+        self.assertEqual(
+            acp_driver._acpx_permission_decision(
+                rt.PermissionDecision(option_id="reject_once", allowed=False),
+                options,
+            ),
+            {"outcome": "selected", "optionId": "reject_once"},
+        )
 
     def test_acp_driver_unavailable_without_command(self) -> None:
         driver = rt.AcpDriver(agent_id="gemini", argv=["definitely-missing-agent-xyz", "acp"])
@@ -322,6 +458,78 @@ class AgentRuntimeDriverTests(unittest.TestCase):
             "acp",
         )
         self.assertFalse(driver.info()["available"])
+
+    def test_runner_updates_permission_mode_for_active_turn(self) -> None:
+        request = rt.TurnRequest(root=".", agent_id="claude", prompt="hi")
+
+        class Driver(rt.AgentDriver):
+            async def run(
+                self,
+                request,
+                *,
+                emit,
+                request_permission,
+                request_user_prompt=None,
+            ):
+                del emit, request_permission, request_user_prompt
+                return rt.TurnResult(text=request.permission_mode)
+
+        runner = rt.AgentTurnRunner(
+            Driver(),
+            request,
+            permission_handler=lambda req: rt.PermissionDecision(
+                option_id="deny", allowed=False
+            ),
+        )
+        self.assertEqual(runner.set_permission_mode("--deny-all"), "deny-all")
+        self.assertEqual(request.permission_mode, "deny-all")
+        self.assertEqual(runner.set_permission_mode("approve_all"), "approve-all")
+        self.assertEqual(request.permission_mode, "approve-all")
+
+    def test_claude_driver_reads_live_permission_mode_between_tool_calls(self) -> None:
+        request = rt.TurnRequest(
+            root=".", agent_id="claude", prompt="hello", permission_mode="approve-reads"
+        )
+        decisions: list[object] = []
+
+        async def query(*, prompt: str, options: object):
+            del prompt
+            can_use = options.kwargs["can_use_tool"]
+            decisions.append(
+                await can_use("Bash", {"command": "ls"}, SimpleNamespace())
+            )
+            request.permission_mode = "deny-all"
+            decisions.append(
+                await can_use("Bash", {"command": "ls"}, SimpleNamespace())
+            )
+            request.permission_mode = "approve-all"
+            decisions.append(
+                await can_use("Bash", {"command": "ls"}, SimpleNamespace())
+            )
+            yield _FakeResultMessage("done", subtype="completed")
+
+        sdk = SimpleNamespace(
+            query=query,
+            ClaudeAgentOptions=_FakeClaudeOptions,
+            PermissionResultAllow=_FakePermissionResultAllow,
+            PermissionResultDeny=_FakePermissionResultDeny,
+        )
+        driver = rt.ClaudeSdkDriver(sdk=sdk)
+
+        async def request_permission(permission):
+            return rt.PermissionDecision(option_id="allow_once", allowed=True)
+
+        result = asyncio.run(
+            driver.run(
+                request,
+                emit=lambda event: None,
+                request_permission=request_permission,
+            )
+        )
+        self.assertFalse(result.is_error)
+        self.assertIsInstance(decisions[0], _FakePermissionResultAllow)
+        self.assertIsInstance(decisions[1], _FakePermissionResultDeny)
+        self.assertIsInstance(decisions[2], _FakePermissionResultAllow)
 
 
 async def _async_value(value):

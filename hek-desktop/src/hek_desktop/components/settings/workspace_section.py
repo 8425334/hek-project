@@ -12,20 +12,21 @@ class WorkspaceSettingsSection(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(28, 12, 28, 24)
-        layout.setSpacing(18)
+        layout.setContentsMargins(24, 16, 24, 24)
+        layout.setSpacing(12)
 
         self.heading_label = make_label(
-            tr("settings.workspace_heading"), "headline_small", parent=self
+            tr("settings.workspace_heading"), "title_medium", parent=self
         )
         layout.addWidget(self.heading_label)
 
         card = QFrame(self)
         card.setObjectName("card")
+        card.setMaximumWidth(680)
         card_layout = QVBoxLayout(card)
-        card_layout.setContentsMargins(24, 20, 24, 20)
-        card_layout.setSpacing(12)
-        self.card_title = make_label(tr("settings.card_workspace"), "title_medium", parent=card)
+        card_layout.setContentsMargins(20, 16, 20, 16)
+        card_layout.setSpacing(10)
+        self.card_title = make_label(tr("settings.card_workspace"), "title_small", parent=card)
         card_layout.addWidget(self.card_title)
         self.notice_label = make_notice(tr("settings.workspace_notice"), "info", card)
         card_layout.addWidget(self.notice_label)

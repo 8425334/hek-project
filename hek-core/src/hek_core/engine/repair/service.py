@@ -63,15 +63,20 @@ def _finding(
     return item
 
 
-def diagnose(root: Path | str) -> dict[str, Any]:
+def diagnose(
+    root: Path | str,
+    *,
+    state: dict[str, Any] | None = None,
+    cli_info: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Read-only diagnosis with repairable/manual/informational findings and a bound repair plan."""
     root = Path(root)
     findings: list[dict[str, Any]] = []
     actions: list[Action] = []
-    state = detect(root)
-    status = state.get("status")
+    detected = dict(state) if isinstance(state, dict) else detect(root)
+    status = detected.get("status")
     if status == "blocked":
-        for item in state.get("diagnostics", []):
+        for item in detected.get("diagnostics", []):
             findings.append(_finding(f"blocked:{item.get('code')}", item.get("code", "project.blocked"), "manual", item.get("area", "project"), item.get("message", ""), remedy=item.get("remedy")))
         return _diagnose_result(root, findings, actions, state="blocked")
     if not (root / HEK_VERSION_REL).is_file():
@@ -99,16 +104,16 @@ def diagnose(root: Path | str) -> dict[str, Any]:
             )
         )
     legacy = legacy_active_files(root)
-    cli_info = hek_cli_info()
-    if cli_info.get("legacy_shadow"):
-        v2_hint = cli_info.get("v2_path") or "the HEK v2 Python CLI"
+    cli = dict(cli_info) if isinstance(cli_info, dict) else hek_cli_info()
+    if cli.get("legacy_shadow"):
+        v2_hint = cli.get("v2_path") or "the HEK v2 Python CLI"
         findings.append(
             _finding(
                 "legacy-hek-shadow",
                 "environment.legacy-hek",
                 "manual",
                 "environment",
-                f"`hek` on PATH resolves to legacy v{cli_info.get('version')} at {cli_info.get('path')}",
+                f"`hek` on PATH resolves to legacy v{cli.get('version')} at {cli.get('path')}",
                 remedy=f"Remove the legacy hek 1.0.0 shim or put HEK v2 CLI first on PATH (v2: {v2_hint})",
             )
         )
@@ -478,7 +483,7 @@ def diagnose(root: Path | str) -> dict[str, Any]:
         )
     if not findings:
         findings.append(_finding("healthy", "ok", "informational", "project", "no findings; project is healthy"))
-    return _diagnose_result(root, findings, actions, state=state.get("state", "current"))
+    return _diagnose_result(root, findings, actions, state=detected.get("state", "current"))
 
 
 def _diagnose_result(root: Path, findings: list[dict[str, Any]], actions: list[Action], *, state: str) -> dict[str, Any]:

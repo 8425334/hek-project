@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+import threading
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -54,53 +55,59 @@ class OpenSpecAdapter:
     whitelist_path: bool = False
     _probe_cache: dict[str, Prerequisite] = field(default_factory=dict, repr=False)
     _calls: list[dict[str, object]] = field(default_factory=list, repr=False)
+    _lock: threading.RLock = field(
+        default_factory=threading.RLock, repr=False, compare=False
+    )
 
     def clear_cache(self) -> None:
-        self._probe_cache.clear()
+        with self._lock:
+            self._probe_cache.clear()
 
     def probe_node(self, *, use_cache: bool = False) -> Prerequisite:
-        if use_cache and "node" in self._probe_cache:
-            return self._probe_cache["node"]
-        path = which(self.node_command)
-        if path is None:
-            result = Prerequisite("node", False, None, None, "node not found on PATH", "node.missing")
-        else:
-            version = tool_version(self.node_command)
-            if version is None:
-                result = Prerequisite("node", False, None, path, "unable to read node version", "node.missing")
+        with self._lock:
+            if use_cache and "node" in self._probe_cache:
+                return self._probe_cache["node"]
+            path = which(self.node_command)
+            if path is None:
+                result = Prerequisite("node", False, None, None, "node not found on PATH", "node.missing")
             else:
-                try:
-                    ok = compare_versions(parse_version(version), parse_version(MIN_NODE_VERSION)) >= 0
-                except ValueError:
-                    ok = False
-                reason = None if ok else f"Node >= {MIN_NODE_VERSION} required"
-                result = Prerequisite("node", ok, version, path, reason, None if ok else "node.version-unsupported")
-        self._probe_cache["node"] = result
-        return result
+                version = tool_version(self.node_command)
+                if version is None:
+                    result = Prerequisite("node", False, None, path, "unable to read node version", "node.missing")
+                else:
+                    try:
+                        ok = compare_versions(parse_version(version), parse_version(MIN_NODE_VERSION)) >= 0
+                    except ValueError:
+                        ok = False
+                    reason = None if ok else f"Node >= {MIN_NODE_VERSION} required"
+                    result = Prerequisite("node", ok, version, path, reason, None if ok else "node.version-unsupported")
+            self._probe_cache["node"] = result
+            return result
 
     def probe_openspec(self, *, use_cache: bool = False) -> Prerequisite:
-        if use_cache and "openspec" in self._probe_cache:
-            return self._probe_cache["openspec"]
-        path = which(self.openspec_command)
-        if path is None:
-            result = Prerequisite("openspec", False, None, None, "openspec not found on PATH", "openspec.missing")
-        else:
-            version = tool_version(self.openspec_command, ("--version",))
-            if version is None:
-                result = Prerequisite("openspec", False, None, path, "unable to read openspec version", "openspec.missing")
+        with self._lock:
+            if use_cache and "openspec" in self._probe_cache:
+                return self._probe_cache["openspec"]
+            path = which(self.openspec_command)
+            if path is None:
+                result = Prerequisite("openspec", False, None, None, "openspec not found on PATH", "openspec.missing")
             else:
-                try:
-                    parsed = parse_version(version)
-                    ok = (
-                        compare_versions(parsed, parse_version(MIN_OPENSPEC_VERSION)) >= 0
-                        and compare_versions(parsed, parse_version(MAX_OPENSPEC_VERSION)) < 0
-                    )
-                except ValueError:
-                    ok = False
-                reason = None if ok else f"OpenSpec {MIN_OPENSPEC_VERSION} is required"
-                result = Prerequisite("openspec", ok, version, path, reason, None if ok else "openspec.version-unsupported")
-        self._probe_cache["openspec"] = result
-        return result
+                version = tool_version(self.openspec_command, ("--version",))
+                if version is None:
+                    result = Prerequisite("openspec", False, None, path, "unable to read openspec version", "openspec.missing")
+                else:
+                    try:
+                        parsed = parse_version(version)
+                        ok = (
+                            compare_versions(parsed, parse_version(MIN_OPENSPEC_VERSION)) >= 0
+                            and compare_versions(parsed, parse_version(MAX_OPENSPEC_VERSION)) < 0
+                        )
+                    except ValueError:
+                        ok = False
+                    reason = None if ok else f"OpenSpec {MIN_OPENSPEC_VERSION} is required"
+                    result = Prerequisite("openspec", ok, version, path, reason, None if ok else "openspec.version-unsupported")
+            self._probe_cache["openspec"] = result
+            return result
 
     def prerequisites(self, *, use_cache: bool = False) -> list[Prerequisite]:
         return [self.probe_node(use_cache=use_cache), self.probe_openspec(use_cache=use_cache)]

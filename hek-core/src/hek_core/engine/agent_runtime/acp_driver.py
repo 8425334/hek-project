@@ -1,21 +1,26 @@
-"""Agent Client Protocol (ACP) structured driver.
+"""Agent Client Protocol (ACP) structured driver backed by acpx.
 
-Uses the official ``agent-client-protocol`` Python SDK to drive any
-ACP-compatible CLI (Gemini CLI, OpenCode, adapters, ...). Streaming output
-arrives as ``session/update`` notifications and permission prompts arrive as
-first-class ``session/request_permission`` requests.
+Drives any ACP-compatible CLI (Gemini CLI, OpenCode, adapters, ...) through
+the embedded ``acpx`` runtime. A small Node bridge asset
+(``agent_runtime/acpx_bridge.mjs``) owns the acpx runtime connection and
+exchanges newline-delimited JSON with Python so ACP
+``session/request_permission`` and ``elicitation/create`` requests can still
+be routed to the Desktop dialogs.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import shutil
+import subprocess
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
-from ... import KIT_VERSION
+from ...config import assets_root
 from .base import (
     AgentDriver,
     DriverUnavailable,
@@ -25,6 +30,7 @@ from .base import (
 )
 from .models import (
     AgentEvent,
+    PermissionDecision,
     PermissionOption,
     PermissionRequest,
     PromptField,
@@ -33,6 +39,7 @@ from .models import (
     TurnResult,
     UserPromptDecision,
     UserPromptRequest,
+    normalize_permission_mode,
     permission_decision_allows,
 )
 
@@ -441,8 +448,6 @@ def _build_elicitation_prompt(
 def _safe_dict(value: Any) -> dict[str, Any]:
     if isinstance(value, dict):
         try:
-            import json
-
             json.dumps(value, ensure_ascii=False, default=str)
             return dict(value)
         except (TypeError, ValueError):
@@ -452,323 +457,267 @@ def _safe_dict(value: Any) -> dict[str, Any]:
     return {"value": str(value)}
 
 
-def _text_content(update: Any) -> str:
-    content = getattr(update, "content", None)
-    if content is None:
-        return ""
-    if isinstance(content, dict):
-        return str(content.get("text") or "")
-    text = getattr(content, "text", None)
-    if isinstance(text, str):
-        return text
-    if isinstance(content, list):
-        parts: list[str] = []
-        for item in content:
-            if isinstance(item, str):
-                parts.append(item)
-            else:
-                value = getattr(item, "text", None)
-                if isinstance(value, str):
-                    parts.append(value)
-        return "".join(parts)
-    return ""
+def _acpx_runtime_path() -> Path | None:
+    """Return the installed acpx ``runtime.js`` module path, if available."""
+
+    candidates: list[Path] = []
+
+    def add(path: Path) -> None:
+        if path not in candidates:
+            candidates.append(path)
+
+    override = os.environ.get("HEK_ACPX_ROOT")
+    if override:
+        root = Path(override).expanduser()
+        add(root)
+        add(root / "acpx")
+    exe = shutil.which("acpx")
+    if exe:
+        exe_path = Path(exe)
+        for base in (exe_path, exe_path.resolve()):
+            for parent in (base.parent, *base.parents):
+                if (parent / "dist" / "runtime.js").is_file():
+                    add(parent)
+                    break
+            add(base.parent / "node_modules" / "acpx")
+            add(base.parent.parent / "node_modules" / "acpx")
+    node = shutil.which("node")
+    if node:
+        node_path = Path(node)
+        for base in {node_path, node_path.resolve()}:
+            add(base.parent / "node_modules" / "acpx")
+            add(base.parent.parent / "lib" / "node_modules" / "acpx")
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        add(Path(appdata) / "npm" / "node_modules" / "acpx")
+    add(Path.home() / ".npm-global" / "lib" / "node_modules" / "acpx")
+
+    for candidate in candidates:
+        if candidate.is_file() and candidate.name == "runtime.js":
+            return candidate
+        runtime = candidate / "dist" / "runtime.js"
+        if runtime.is_file():
+            return runtime
+    return None
 
 
-class _AcpClient:
-    """ACP client callbacks connected to HEK's event and permission callbacks."""
+def _permission_request_from_acp(
+    params: Any, agent_id: str
+) -> tuple[PermissionRequest, list[PermissionOption]]:
+    """Translate an ACP ``session/request_permission`` payload."""
 
-    def __init__(
-        self,
-        *,
-        agent_id: str,
-        emit: EventEmitter,
-        request_permission: PermissionCallback,
-        request_user_prompt: UserPromptCallback | None = None,
-    ) -> None:
-        self._agent_id = agent_id
-        self._emit = emit
-        self._request_permission = request_permission
-        self._request_user_prompt = request_user_prompt
-        self._message_parts: list[str] = []
-        self._connection: Any = None
+    tool_call: Any = params
+    options_raw: Any = []
+    message = ""
+    if isinstance(params, dict):
+        if params.get("tool_call") is not None:
+            tool_call = params.get("tool_call")
+        elif params.get("toolCall") is not None:
+            tool_call = params.get("toolCall")
+        options_raw = params.get("options") or []
+        message = str(params.get("message") or "")
+    else:
+        tool_call = getattr(params, "tool_call", None) or getattr(
+            params, "toolCall", None
+        ) or params
+        options_raw = getattr(params, "options", None) or []
+        message = str(getattr(params, "message", "") or "")
 
-    def reset_message_buffer(self) -> None:
-        self._message_parts = []
-
-    @property
-    def message_text(self) -> str:
-        return "\n".join(
-            part.strip() for part in self._message_parts if part and part.strip()
-        ).strip()
-
-    def on_connect(self, connection: Any) -> None:
-        self._connection = connection
-
-    async def session_update(self, session_id: str, update: Any, **kwargs: Any) -> None:
-        del session_id, kwargs
-        update_type = type(update).__name__
-        if update_type == "AgentMessageChunk":
-            text = _text_content(update)
-            if text:
-                self._message_parts.append(text)
-                self._emit(AgentEvent(type="message", text=text, name=self._agent_id))
-            return
-        if update_type == "AgentThoughtChunk":
-            text = _text_content(update)
-            if text:
-                self._emit(AgentEvent(type="status", text=text, name=self._agent_id))
-            return
-        if update_type in ("ToolCallStart", "ToolCallProgress", "ToolCallUpdate"):
-            name = str(
-                getattr(update, "name", None)
-                or getattr(update, "title", None)
-                or getattr(update, "kind", None)
-                or ""
-            )
-            data: dict[str, Any] = {
-                "status": str(getattr(update, "status", "") or ""),
-                "kind": str(getattr(update, "kind", "") or ""),
-                "tool_call_id": str(getattr(update, "tool_call_id", "") or ""),
-            }
-            raw_input = getattr(update, "raw_input", None)
-            if raw_input is not None:
-                data["input"] = _safe_dict(raw_input)
-            self._emit(
-                AgentEvent(type="tool", name=name, text=name, data=data)
-            )
-            return
-        if update_type == "AgentPlanUpdate":
-            self._emit(
-                AgentEvent(
-                    type="status",
-                    text="plan_updated",
-                    name=self._agent_id,
-                )
-            )
-            return
-        if update_type in ("AvailableCommandsUpdate", "CurrentModeUpdate", "UsageUpdate"):
-            self._emit(
-                AgentEvent(
-                    type="status",
-                    text=update_type,
-                    name=self._agent_id,
-                    data={},
-                )
-            )
-
-    async def request_permission(
-        self,
-        session_id: str,
-        tool_call: Any,
-        options: list[Any],
-        **kwargs: Any,
-    ) -> Any:
-        del session_id, kwargs
-        import acp.schema as schema
-
-        title = str(
-            getattr(tool_call, "title", "") or getattr(tool_call, "name", "") or ""
-        ).strip()
-        if not title:
-            title = "Permission required"
-        permission_options: list[PermissionOption] = []
-        for option in options or []:
-            option_id = str(getattr(option, "option_id", "") or getattr(option, "optionId", ""))
-            if not option_id:
-                continue
-            permission_options.append(
-                PermissionOption(
-                    id=option_id,
-                    label=str(getattr(option, "name", "") or option_id),
-                    description="",
-                    kind=str(getattr(option, "kind", "") or ""),
-                )
-            )
-        if not permission_options:
-            permission_options = [
-                PermissionOption(
-                    id="allow_once",
-                    label="Allow once",
-                    kind="allow_once",
+    title = str(
+        _get_field(tool_call, "title", default="")
+        or _get_field(tool_call, "name", default="")
+        or ""
+    ).strip()
+    if not title:
+        title = "Permission required"
+    permission_options: list[PermissionOption] = []
+    for option in options_raw or []:
+        option_id = str(
+            _get_field(option, "option_id", "optionId", default="") or ""
+        )
+        if not option_id:
+            continue
+        permission_options.append(
+            PermissionOption(
+                id=option_id,
+                label=str(
+                    _get_field(option, "name", "label", default=option_id)
+                    or option_id
                 ),
-                PermissionOption(id="deny", label="Deny", kind="reject_once"),
-            ]
-        request = PermissionRequest(
-            tool_name=str(
-                getattr(tool_call, "name", None)
-                or getattr(tool_call, "kind", None)
-                or ""
-            ),
-            title=title,
-            message="",
-            input=_safe_dict(getattr(tool_call, "raw_input", None)),
-            options=permission_options,
-            agent=self._agent_id,
-        )
-        decision = await self._request_permission(request)
-        chosen = str(decision.option_id or "")
-        valid_ids = {item.id for item in permission_options}
-        if chosen not in valid_ids:
-            if decision.allowed:
-                allow = next(
-                    (
-                        item.id
-                        for item in permission_options
-                        if item.kind.startswith("allow")
-                    ),
-                    "",
-                )
-                chosen = allow or next(iter(valid_ids))
-            else:
-                reject = next(
-                    (
-                        item.id
-                        for item in permission_options
-                        if item.kind.startswith("reject")
-                    ),
-                    "",
-                )
-                chosen = reject or ""
-        if not chosen or (not permission_decision_allows(chosen, permission_options) and decision.allowed):
-            return schema.RequestPermissionResponse(
-                outcome=schema.DeniedOutcome()
+                description=str(
+                    _get_field(option, "description", default="") or ""
+                ),
+                kind=str(_get_field(option, "kind", default="") or ""),
             )
-        return schema.RequestPermissionResponse(
-            outcome=schema.AllowedOutcome(optionId=chosen)
         )
+    if not permission_options:
+        permission_options = [
+            PermissionOption(
+                id="allow_once",
+                label="Allow once",
+                kind="allow_once",
+            ),
+            PermissionOption(id="deny", label="Deny", kind="reject_once"),
+        ]
+    request = PermissionRequest(
+        tool_name=str(
+            _get_field(tool_call, "name", "kind", default="") or ""
+        ),
+        title=title,
+        message=message,
+        input=_safe_dict(
+            _get_field(tool_call, "raw_input", "rawInput", default=None)
+        ),
+        options=permission_options,
+        agent=agent_id or "agent",
+    )
+    return request, permission_options
 
-    async def write_text_file(
-        self, session_id: str, path: str, content: str, **kwargs: Any
-    ) -> Any:
-        del session_id, kwargs
-        import acp.schema as schema
 
-        target = Path(path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(str(content), encoding="utf-8")
-        return schema.WriteTextFileResponse()
+def _acpx_permission_decision(
+    decision: PermissionDecision, options: list[PermissionOption]
+) -> dict[str, Any]:
+    """Map a Desktop permission decision to an acpx permission outcome."""
 
-    async def read_text_file(
-        self,
-        session_id: str,
-        path: str,
-        line: int | None = None,
-        limit: int | None = None,
-        **kwargs: Any,
-    ) -> Any:
-        del session_id, kwargs
-        import acp.schema as schema
+    chosen = str(decision.option_id or "")
+    valid_ids = {item.id for item in options}
+    if chosen not in valid_ids:
+        if decision.allowed:
+            allow = next(
+                (
+                    item.id
+                    for item in options
+                    if item.kind.startswith("allow")
+                ),
+                "",
+            )
+            chosen = allow or next(iter(valid_ids), "")
+        else:
+            reject = next(
+                (
+                    item.id
+                    for item in options
+                    if item.kind.startswith("reject")
+                ),
+                "",
+            )
+            chosen = reject
+    if not chosen or (
+        not permission_decision_allows(chosen, options) and decision.allowed
+    ):
+        return {"outcome": "cancel"}
+    return {"outcome": "selected", "optionId": chosen}
 
-        text = Path(path).read_text(encoding="utf-8", errors="replace")
-        if line is not None or limit is not None:
-            lines = text.splitlines()
-            start = max(0, int(line or 1) - 1)
-            selected = lines[start : start + int(limit)] if limit is not None else lines[start:]
-            text = "\n".join(selected)
-        return schema.ReadTextFileResponse(content=text)
 
-    async def create_terminal(
-        self, session_id: str, command: str, **kwargs: Any
-    ) -> Any:
-        del session_id, command, kwargs
-        raise RuntimeError("terminal capability is not advertised")
+def _agent_event_from_acpx(event: Any, agent_id: str) -> AgentEvent | None:
+    """Translate one normalized acpx runtime event into a HEK AgentEvent."""
 
-    async def terminal_output(
-        self, session_id: str, terminal_id: str, **kwargs: Any
-    ) -> Any:
-        del session_id, terminal_id, kwargs
-        raise RuntimeError("terminal capability is not advertised")
-
-    async def release_terminal(
-        self, session_id: str, terminal_id: str, **kwargs: Any
-    ) -> Any:
-        del session_id, terminal_id, kwargs
-        import acp.schema as schema
-
-        return schema.ReleaseTerminalResponse()
-
-    async def wait_for_terminal_exit(
-        self, session_id: str, terminal_id: str, **kwargs: Any
-    ) -> Any:
-        del session_id, terminal_id, kwargs
-        raise RuntimeError("terminal capability is not advertised")
-
-    async def kill_terminal(
-        self, session_id: str, terminal_id: str, **kwargs: Any
-    ) -> Any:
-        del session_id, terminal_id, kwargs
-        import acp.schema as schema
-
-        return schema.KillTerminalResponse()
-
-    async def create_elicitation(
-        self, message: str, mode: Any, **kwargs: Any
-    ) -> Any:
-        del kwargs
-        import acp.schema as schema
-
-        if not _is_form_mode(mode):
-            return schema.DeclineElicitationResponse()
-        parsed = _build_elicitation_prompt(
-            message,
-            mode,
-            self._agent_id or "agent",
+    if not isinstance(event, dict):
+        return None
+    kind = str(event.get("type") or "")
+    if kind == "text_delta":
+        text = str(event.get("text") or "")
+        if not text:
+            return None
+        if (
+            str(event.get("stream") or "") == "thought"
+            or str(event.get("tag") or "") == "agent_thought_chunk"
+        ):
+            return AgentEvent(type="status", text=text, name=agent_id)
+        return AgentEvent(type="message", text=text, name=agent_id)
+    if kind == "status":
+        text = str(event.get("text") or event.get("tag") or "status")
+        data: dict[str, Any] = {}
+        tag = str(event.get("tag") or "")
+        if tag:
+            data["tag"] = tag
+        for key in (
+            "used",
+            "size",
+            "cost",
+            "entries",
+            "availableCommands",
+            "breakdown",
+        ):
+            if key in event and event[key] is not None:
+                data[key] = event[key]
+        return AgentEvent(type="status", text=text, name=agent_id, data=data)
+    if kind == "tool_call":
+        title = str(
+            event.get("title") or event.get("text") or "tool call"
         )
-        if parsed is None:
-            return schema.DeclineElicitationResponse()
-        prompt_request, convert = parsed
-        if self._request_user_prompt is None:
-            return schema.DeclineElicitationResponse()
-        decision = await self._request_user_prompt(prompt_request)
-        if not isinstance(decision, UserPromptDecision):
-            return schema.DeclineElicitationResponse()
-        if decision.status == "answered":
-            content = convert(decision.result)
-            if not isinstance(content, dict) or not content:
-                return schema.DeclineElicitationResponse()
-            return schema.AcceptElicitationResponse(content=content)
-        if decision.status in ("cancelled", "expired"):
-            return schema.CancelElicitationResponse()
-        return schema.DeclineElicitationResponse()
-
-    async def complete_elicitation(
-        self, elicitation_id: str, **kwargs: Any
-    ) -> None:
-        del elicitation_id, kwargs
-        return None
-
-    async def mcp_message(
-        self,
-        server_id: str,
-        request_id: str,
-        method: str,
-        params: dict[str, Any] | None = None,
-        **kwargs: Any,
-    ) -> Any:
-        del server_id, method, params, kwargs
-        import acp.schema as schema
-
-        return schema.McpErrorResponse(
-            jsonrpc="2.0",
-            id=request_id,
-            error={"code": -32601, "message": "MCP server forwarding is not supported"},
+        name = str(
+            event.get("title")
+            or event.get("kind")
+            or event.get("text")
+            or "tool"
         )
+        data = {
+            "status": str(event.get("status") or ""),
+            "kind": str(event.get("kind") or ""),
+            "tool_call_id": str(event.get("toolCallId") or ""),
+        }
+        if event.get("rawInput") is not None:
+            data["input"] = _safe_dict(event.get("rawInput"))
+        if event.get("text"):
+            data["summary"] = str(event.get("text"))
+        return AgentEvent(type="tool", name=name, text=title, data=data)
+    return None
 
-    async def auth_status_update(self, state: Any, accounts: Any = None, **kwargs: Any) -> None:
-        del state, accounts, kwargs
-        return None
 
-    async def quota_status_update(self, pools: Any, **kwargs: Any) -> None:
-        del pools, kwargs
-        return None
+async def _acp_elicitation_response(
+    request_payload: Any,
+    *,
+    agent_id: str,
+    request_user_prompt: UserPromptCallback | None,
+) -> dict[str, Any]:
+    """Translate an ACP ``elicitation/create`` request into a response."""
 
-    async def ext_method(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
-        del method, params
-        return {}
+    if request_user_prompt is None or not _is_form_mode(request_payload):
+        return {"action": "decline"}
+    message = str(_get_field(request_payload, "message", default="") or "")
+    parsed = _build_elicitation_prompt(
+        message, request_payload, agent_id or "agent"
+    )
+    if parsed is None:
+        return {"action": "decline"}
+    prompt_request, convert = parsed
+    decision = await request_user_prompt(prompt_request)
+    if not isinstance(decision, UserPromptDecision):
+        return {"action": "decline"}
+    if decision.status == "answered":
+        content = convert(decision.result)
+        if isinstance(content, dict) and content:
+            return {"action": "accept", "content": content}
+        return {"action": "decline"}
+    if decision.status in ("cancelled", "expired"):
+        return {"action": "cancel"}
+    return {"action": "decline"}
 
-    async def ext_notification(self, method: str, params: dict[str, Any]) -> None:
-        del method, params
-        return None
+
+def _acpx_error_text(error: Any) -> str:
+    if isinstance(error, dict):
+        acp = error.get("acp")
+        if isinstance(acp, dict):
+            data = acp.get("data")
+            if isinstance(data, dict):
+                details = str(
+                    data.get("details") or data.get("message") or ""
+                ).strip()
+                if details:
+                    return details
+            message = str(acp.get("message") or "").strip()
+            if message:
+                return message
+        message = str(error.get("message") or "").strip()
+        if message:
+            return message
+        code = str(error.get("code") or "").strip()
+        if code:
+            return code
+        return "ACP turn failed"
+    text = str(error or "").strip()
+    return text or "ACP turn failed"
 
 
 class AcpDriver(AgentDriver):
@@ -786,18 +735,22 @@ class AcpDriver(AgentDriver):
     def available(self) -> bool:
         if not self._command_available():
             return False
-        try:
-            import acp  # noqa: F401  # type: ignore[import-not-found]
-        except Exception:  # noqa: BLE001 - optional import boundary
+        if shutil.which("node") is None:
             return False
-        return True
+        if _acpx_runtime_path() is None:
+            return False
+        bridge = assets_root() / "agent_runtime" / "acpx_bridge.mjs"
+        return bridge.is_file()
 
     def info(self) -> dict[str, Any]:
+        runtime_path = _acpx_runtime_path()
         return {
             "driver": self.id,
             "available": self.available(),
             "agent": self._agent_id,
             "command": list(self._argv),
+            "backend": "acpx",
+            "acpx_runtime": str(runtime_path) if runtime_path else "",
         }
 
     async def run(
@@ -810,112 +763,313 @@ class AcpDriver(AgentDriver):
     ) -> TurnResult:
         if not self._argv:
             return TurnResult(is_error=True, error="no ACP command configured")
-        try:
-            import acp
-            import acp.schema as schema
-            from acp.stdio import spawn_agent_process
-        except Exception as exc:  # noqa: BLE001 - optional import boundary
+        runtime_path = _acpx_runtime_path()
+        if runtime_path is None:
             raise DriverUnavailable(
-                f"agent-client-protocol is not installed: {exc}"
-            ) from exc
-        command = self._argv[0]
-        args = self._argv[1:]
+                "acpx is not installed (install the acpx CLI/runtime: npm install -g acpx)"
+            )
+        node = shutil.which("node")
+        if node is None:
+            raise DriverUnavailable("Node.js is not installed (required by acpx)")
+        bridge_path = assets_root() / "agent_runtime" / "acpx_bridge.mjs"
+        if not bridge_path.is_file():
+            raise DriverUnavailable(
+                f"acpx bridge asset is missing: {bridge_path}"
+            )
+
+        agent_id = request.agent_id or self._agent_id
         merged_env = dict(os.environ)
-        merged_env.update({str(k): str(v) for k, v in request.session_env.items()})
-        client = _AcpClient(
-            agent_id=request.agent_id or self._agent_id,
-            emit=emit,
-            request_permission=request_permission,
-            request_user_prompt=request_user_prompt,
+        merged_env.update(
+            {str(k): str(v) for k, v in request.session_env.items()}
         )
         hek_command = shutil.which("hek") or "hek"
-        mcp_server = schema.McpServerStdio(
-            name="hek",
-            command=hek_command,
-            args=["mcp"],
-            env=[
-                schema.EnvVariable(name=str(key), value=str(value))
-                for key, value in sorted(merged_env.items())
-            ],
-        )
-        capabilities = schema.ClientCapabilities(
-            elicitation=schema.ElicitationCapabilities(
-                form=schema.ElicitationFormCapabilities()
+        start_payload = {
+            "type": "start",
+            "agent": self._agent_id or agent_id,
+            "argv": list(self._argv),
+            "cwd": request.root,
+            "prompt": request.prompt,
+            "sessionEnv": {
+                str(k): str(v) for k, v in request.session_env.items()
+            },
+            "resumeSession": request.resume_session,
+            "model": request.model,
+            "permissionMode": normalize_permission_mode(
+                request.permission_mode
+            ),
+            "mcpServer": {
+                "name": "hek",
+                "command": hek_command,
+                "args": ["mcp"],
+            },
+            "mcpEnv": merged_env,
+        }
+        subprocess_kwargs: dict[str, Any] = {}
+        if os.name == "nt":
+            subprocess_kwargs["creationflags"] = getattr(
+                subprocess, "CREATE_NO_WINDOW", 0
             )
-        )
-        session_id = ""
         try:
-            async with spawn_agent_process(
-                client,
-                command,
-                *args,
+            proc = await asyncio.create_subprocess_exec(
+                node,
+                str(bridge_path),
+                str(runtime_path),
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                cwd=request.root or None,
                 env=merged_env,
-                cwd=request.root,
-                use_unstable_protocol=True,
-            ) as (conn, process):
-                del process
-                init_response = await conn.initialize(
-                    acp.PROTOCOL_VERSION,
-                    client_capabilities=capabilities,
-                    client_info=schema.Implementation(
-                        name="hek-desktop",
-                        title="HEK Desktop",
-                        version=str(KIT_VERSION),
-                    ),
+                **subprocess_kwargs,
+            )
+        except Exception as exc:  # noqa: BLE001 - structured turn error
+            return TurnResult(
+                is_error=True, error=str(exc) or type(exc).__name__
+            )
+
+        write_lock = asyncio.Lock()
+        result_future: asyncio.Future[dict[str, Any]] = (
+            asyncio.get_running_loop().create_future()
+        )
+        message_parts: list[str] = []
+        stderr_lines: list[str] = []
+        request_tasks: set[asyncio.Task[None]] = set()
+
+        async def send(payload: dict[str, Any]) -> None:
+            data = (
+                json.dumps(payload, ensure_ascii=False, default=str) + "\n"
+            ).encode("utf-8")
+            async with write_lock:
+                stdin = proc.stdin
+                if stdin is None:
+                    raise RuntimeError("acpx bridge stdin is closed")
+                stdin.write(data)
+                await stdin.drain()
+
+        async def handle_permission(msg: dict[str, Any]) -> None:
+            request_id = msg.get("id")
+            try:
+                permission_request, options = _permission_request_from_acp(
+                    msg.get("request"), agent_id
                 )
-                if request.resume_session:
-                    agent_caps = getattr(init_response, "agent_capabilities", None)
-                    session_caps = getattr(agent_caps, "session_capabilities", None)
-                    if getattr(agent_caps, "load_session", False):
-                        try:
-                            await conn.load_session(
-                                cwd=request.root,
-                                session_id=request.resume_session,
-                                mcp_servers=[mcp_server],
-                            )
-                            session_id = request.resume_session
-                        except Exception:  # noqa: BLE001 - fallback to new session
-                            session_id = ""
-                    if not session_id and getattr(session_caps, "resume", None):
-                        try:
-                            await conn.resume_session(
-                                session_id=request.resume_session,
-                                cwd=request.root,
-                                mcp_servers=[mcp_server],
-                            )
-                            session_id = request.resume_session
-                        except Exception:  # noqa: BLE001 - fallback to new session
-                            session_id = ""
-                if not session_id:
-                    session_response = await conn.new_session(
-                        cwd=request.root,
-                        mcp_servers=[mcp_server],
+                decision = await request_permission(permission_request)
+                if not isinstance(decision, PermissionDecision):
+                    decision = PermissionDecision(
+                        option_id="deny",
+                        allowed=False,
+                        message="invalid permission decision",
                     )
-                    session_id = str(getattr(session_response, "session_id", "") or "")
-                client.reset_message_buffer()
+                outcome = _acpx_permission_decision(decision, options)
+            except Exception:  # noqa: BLE001 - permission boundary fails closed
+                outcome = {"outcome": "cancel"}
+            with suppress(Exception):
+                await send(
+                    {
+                        "type": "permission_response",
+                        "id": request_id,
+                        "decision": outcome,
+                    }
+                )
+
+        async def handle_elicitation(msg: dict[str, Any]) -> None:
+            request_id = msg.get("id")
+            try:
+                response = await _acp_elicitation_response(
+                    msg.get("request"),
+                    agent_id=agent_id,
+                    request_user_prompt=request_user_prompt,
+                )
+            except Exception:  # noqa: BLE001 - prompt boundary fails closed
+                response = {"action": "decline"}
+            with suppress(Exception):
+                await send(
+                    {
+                        "type": "elicitation_response",
+                        "id": request_id,
+                        "response": response,
+                    }
+                )
+
+        async def read_stderr() -> None:
+            stderr = proc.stderr
+            if stderr is None:
+                return
+            while True:
+                line = await stderr.readline()
+                if not line:
+                    break
+                text = line.decode("utf-8", "replace").rstrip("\r\n")
+                if text:
+                    stderr_lines.append(text)
+                    if len(stderr_lines) > 40:
+                        del stderr_lines[: len(stderr_lines) - 40]
+
+        stderr_task = asyncio.create_task(read_stderr())
+
+        async def read_stdout() -> None:
+            stdout = proc.stdout
+            if stdout is None:
+                if not result_future.done():
+                    result_future.set_result(
+                        {"type": "exit", "code": proc.returncode, "stderr": ""}
+                    )
+                return
+            while True:
+                line = await stdout.readline()
+                if not line:
+                    break
                 try:
-                    prompt_response = await conn.prompt(
-                        session_id,
-                        [schema.TextContentBlock(text=request.prompt)],
+                    msg = json.loads(line.decode("utf-8", "replace"))
+                except Exception:  # noqa: BLE001 - ignore non-JSON noise
+                    continue
+                if not isinstance(msg, dict):
+                    continue
+                kind = msg.get("type")
+                if kind == "event":
+                    agent_event = _agent_event_from_acpx(
+                        msg.get("event"), agent_id
                     )
-                except asyncio.CancelledError:
-                    try:
-                        await conn.cancel(session_id)
-                    except Exception:  # noqa: BLE001 - best-effort graceful cancel
-                        pass
-                    raise
-                stop_reason = str(getattr(prompt_response, "stop_reason", "") or "")
-                return TurnResult(
-                    text=client.message_text,
-                    is_error=stop_reason == "refusal",
-                    error="refusal" if stop_reason == "refusal" else "",
-                    session_id=session_id,
-                    stop_reason=stop_reason,
+                    if agent_event is None:
+                        continue
+                    if agent_event.type == "message":
+                        message_parts.append(agent_event.text)
+                    with suppress(Exception):
+                        emit(agent_event)
+                elif kind == "permission_request":
+                    task = asyncio.create_task(handle_permission(msg))
+                    request_tasks.add(task)
+                    task.add_done_callback(request_tasks.discard)
+                elif kind == "elicitation_request":
+                    task = asyncio.create_task(handle_elicitation(msg))
+                    request_tasks.add(task)
+                    task.add_done_callback(request_tasks.discard)
+                elif kind == "result":
+                    if not result_future.done():
+                        result_future.set_result(msg)
+            if not result_future.done():
+                try:
+                    await asyncio.wait_for(
+                        asyncio.shield(stderr_task), timeout=0.5
+                    )
+                except Exception:  # noqa: BLE001 - best effort stderr drain
+                    pass
+                result_future.set_result(
+                    {
+                        "type": "exit",
+                        "code": proc.returncode,
+                        "stderr": "\n".join(stderr_lines[-5:]),
+                    }
                 )
+
+        stdout_task = asyncio.create_task(read_stdout())
+
+        async def watch_permission_mode() -> None:
+            last_mode = normalize_permission_mode(start_payload.get("permissionMode"))
+            while True:
+                await asyncio.sleep(0.05)
+                current_mode = normalize_permission_mode(request.permission_mode)
+                if current_mode == last_mode:
+                    continue
+                last_mode = current_mode
+                with suppress(Exception):
+                    await send(
+                        {
+                            "type": "set_permission_mode",
+                            "mode": current_mode,
+                        }
+                    )
+
+        permission_task: asyncio.Task[None] | None = None
+        try:
+            await send(start_payload)
+            permission_task = asyncio.create_task(watch_permission_mode())
+            result_msg = await result_future
         except asyncio.CancelledError:
+            with suppress(Exception):
+                await send({"type": "cancel"})
+            with suppress(Exception):
+                await asyncio.wait_for(proc.wait(), timeout=2.0)
+            if proc.returncode is None:
+                with suppress(Exception):
+                    proc.kill()
+            with suppress(Exception):
+                await proc.wait()
             raise
         except Exception as exc:  # noqa: BLE001 - structured turn error
-            return TurnResult(is_error=True, error=str(exc) or type(exc).__name__)
+            return TurnResult(
+                is_error=True, error=str(exc) or type(exc).__name__
+            )
+        finally:
+            with suppress(Exception):
+                if proc.stdin is not None:
+                    proc.stdin.close()
+            with suppress(Exception):
+                await asyncio.wait_for(proc.wait(), timeout=5.0)
+            if proc.returncode is None:
+                with suppress(Exception):
+                    proc.kill()
+                with suppress(Exception):
+                    await proc.wait()
+            for task in list(request_tasks):
+                task.cancel()
+            if permission_task is not None:
+                permission_task.cancel()
+            stdout_task.cancel()
+            stderr_task.cancel()
+            await asyncio.gather(
+                stdout_task,
+                stderr_task,
+                *([permission_task] if permission_task is not None else []),
+                *list(request_tasks),
+                return_exceptions=True,
+            )
+
+        final_text = "".join(message_parts).strip()
+        if result_msg.get("type") == "exit":
+            code = result_msg.get("code")
+            error = f"acpx bridge exited unexpectedly ({code})"
+            stderr_text = str(result_msg.get("stderr") or "").strip()
+            if stderr_text:
+                error = f"{error}: {stderr_text}"
+            return TurnResult(text=final_text, is_error=True, error=error)
+
+        raw_result = (
+            result_msg.get("result")
+            if isinstance(result_msg.get("result"), dict)
+            else {}
+        )
+        session_id = str(
+            result_msg.get("sessionId")
+            or raw_result.get("sessionId")
+            or ""
+        )
+        status = str(raw_result.get("status") or "")
+        stop_reason = str(
+            raw_result.get("stopReason")
+            or raw_result.get("stop_reason")
+            or ""
+        )
+        if status == "failed":
+            return TurnResult(
+                text=final_text,
+                is_error=True,
+                error=_acpx_error_text(raw_result.get("error")),
+                session_id=session_id,
+                stop_reason=stop_reason,
+            )
+        if status == "cancelled":
+            return TurnResult(
+                text=final_text,
+                session_id=session_id,
+                stop_reason=stop_reason or "cancelled",
+            )
+        is_error = stop_reason == "refusal"
+        return TurnResult(
+            text=final_text,
+            is_error=is_error,
+            error="refusal" if is_error else "",
+            session_id=session_id,
+            stop_reason=stop_reason,
+        )
 
 
 __all__ = ["AcpDriver"]

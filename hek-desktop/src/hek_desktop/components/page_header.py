@@ -14,13 +14,13 @@ class PageHeader(QWidget):
 
     def __init__(self, parent: QWidget | None = None, *, spacing: int = 8) -> None:
         super().__init__(parent)
-        self.title_label = make_label("", "headline_medium", parent=self)
+        self.title_label = make_label("", "title_medium", parent=self)
         self.subtitle_label = make_label(
-            "", "body_medium", color=M3["on_surface_variant"], parent=self
+            "", "body_small", color=M3["on_surface_variant"], parent=self
         )
         titles = QVBoxLayout()
         titles.setContentsMargins(0, 0, 0, 0)
-        titles.setSpacing(4)
+        titles.setSpacing(3)
         titles.addWidget(self.title_label)
         titles.addWidget(self.subtitle_label)
 
@@ -42,9 +42,9 @@ class SectionHeader(QWidget):
 
     def __init__(self, title: str = "", parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.title_label = make_label(title, "title_medium", parent=self)
+        self.title_label = make_label(title, "title_small", parent=self)
         self._layout = QHBoxLayout(self)
-        self._layout.setContentsMargins(0, 4, 0, 0)
+        self._layout.setContentsMargins(0, 2, 0, 0)
         self._layout.setSpacing(8)
         self._layout.addWidget(self.title_label)
         self._layout.addStretch(1)

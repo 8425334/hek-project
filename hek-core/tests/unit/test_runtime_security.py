@@ -79,10 +79,10 @@ class OpenSpecAdapterTests(unittest.TestCase):
             self.assertEqual(missing["code"], "openspec.missing")
             failing = OpenSpecAdapter(openspec_command=sys.executable).run_checked("-c", "import sys; sys.exit(3)", cwd=cwd)
             self.assertEqual(failing["code"], "openspec.exec-error")
-            timed = OpenSpecAdapter(openspec_command=sys.executable, timeout=10).run_checked("-c", "import time; time.sleep(5)", cwd=cwd, timeout=1)
+            timed = OpenSpecAdapter(openspec_command=sys.executable, timeout=10).run_checked("-c", "import time; time.sleep(0.6)", cwd=cwd, timeout=0.2)
             self.assertEqual(timed["code"], "openspec.timeout")
             cancelled = OpenSpecAdapter(openspec_command=sys.executable, timeout=10).run_checked(
-                "-c", "import time; time.sleep(5)", cwd=cwd, timeout=10, cancel_check=lambda: True
+                "-c", "import time; time.sleep(0.6)", cwd=cwd, timeout=10, cancel_check=lambda: True
             )
             self.assertEqual(cancelled["code"], "operation.cancelled")
             noisy = OpenSpecAdapter(openspec_command=sys.executable, max_output=64).run_checked("-c", "print('x' * 500)", cwd=cwd)
@@ -93,10 +93,10 @@ class OpenSpecAdapterTests(unittest.TestCase):
 
 class ProcessAndRedactionTests(unittest.TestCase):
     def test_run_command_timeout_truncation_and_no_shell(self) -> None:
-        timed = run_command([sys.executable, "-c", "import time; time.sleep(5)"], timeout=0.2)
+        timed = run_command([sys.executable, "-c", "import time; time.sleep(0.6)"], timeout=0.2)
         self.assertTrue(timed.timed_out)
         self.assertEqual(timed.returncode, 124)
-        cancelled = run_command([sys.executable, "-c", "import time; time.sleep(5)"], cancel_check=lambda: True)
+        cancelled = run_command([sys.executable, "-c", "import time; time.sleep(0.6)"], cancel_check=lambda: True)
         self.assertTrue(cancelled.cancelled)
         self.assertEqual(cancelled.returncode, 130)
         noisy = run_command([sys.executable, "-c", "print('a' * 5000)"], max_output=100)

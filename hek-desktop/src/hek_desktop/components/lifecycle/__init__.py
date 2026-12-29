@@ -1,9 +1,9 @@
-"""Agent chat components (dock and output dialog)."""
+"""Agent chat components (dock and conversation list)."""
 
 from .agent_dock import AgentDock
-from .agent_output_dialog import AgentOutputDialog
+from .conversation_list import ConversationList
 
 __all__ = [
     "AgentDock",
-    "AgentOutputDialog",
+    "ConversationList",
 ]

@@ -4,7 +4,7 @@ Before a requirement exists, do not create it yourself. Requirement creation is 
 
 ## Rules before a requirement exists
 
-- Discuss and clarify the user's intent first. Read the workspace and project files read-only; use `hek_ask_user` for structured choices when a Desktop session is active.
+- Discuss and clarify the user's intent first. Read the workspace and project files read-only; ask structured questions through the active agent protocol (ACP elicitation or Claude built-in questions).
 - Do **not** run `openspec new change`, `openspec-propose`, or any command that creates or modifies files under `openspec/changes/`, `.hek/project/`, or `.hek/state/`. Do not write `governance.json` or `.openspec.yaml`. Do not call removed MCP tools such as `hek_requirement_create`.
 - Do not choose or pin a workflow profile. You may suggest `simple`, `standard`, or `strict` in the draft, but the Desktop user selects and pins the actual profile.
 - When the intent is clear enough, call `hek_requirement_propose` once with a structured draft:

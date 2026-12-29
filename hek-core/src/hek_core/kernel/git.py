@@ -43,6 +43,10 @@ def git_toplevel(path: Path) -> Path | None:
                 break
         else:
             return None
+    # Fast path: a .git marker identifies the toplevel without spawning git.
+    for candidate in (target, *target.parents):
+        if (candidate / ".git").exists():
+            return candidate.resolve()
     result = run_git(target, "rev-parse", "--show-toplevel")
     if result.returncode != 0 or not result.stdout.strip():
         return None

@@ -37,6 +37,25 @@ FORCE_REDETECT_TOOLS = frozenset(
 MAX_REQUEST_FINDINGS = 50
 
 
+def _hek_version_stamp(root: Path) -> str:
+    """Version context for ignoring drift: Core, installed project and Desktop versions.
+
+    Ignoring a drift request only applies to this exact HEK version context; a
+    later HEK Core/Desktop or project version update must still prompt the user.
+    """
+    parts = [f"core:{KIT_VERSION}"]
+    try:
+        installed = read_version(root / ".hek" / "VERSION")
+        if installed:
+            parts.append(f"project:{installed}")
+    except Exception:  # noqa: BLE001 - best-effort read-only stamp
+        pass
+    desktop_version = str(os.environ.get("HEK_DESKTOP_VERSION") or "").strip()
+    if desktop_version:
+        parts.append(f"desktop:{desktop_version}")
+    return "|".join(parts)
+
+
 def project_eligible(root: Path | str) -> bool:
     root = Path(root)
     if not root.is_dir():
@@ -113,13 +132,20 @@ def dispatch_drift(root: Path | str) -> dict[str, Any] | None:
     fingerprint = str(drift.get("fingerprint") or "")
     if not fingerprint:
         return None
+    version = _hek_version_stamp(root_path)
     existing = find_operator_requests(root_path, OPERATION, fingerprint=fingerprint)
-    if existing:
+    # Terminal suppression is scoped to the HEK version that the user ignored;
+    # a later HEK Core/Desktop or project version update must re-prompt.
+    if any(
+        str((item.get("params") or {}).get("hek_version") or "") == version
+        for item in existing
+        if isinstance(item.get("params"), dict)
+    ):
         return None
     pending = find_operator_requests(root_path, OPERATION, status="pending")
     for item in pending:
         params = item.get("params") if isinstance(item.get("params"), dict) else {}
-        if str(params.get("fingerprint") or "") == fingerprint:
+        if str(params.get("fingerprint") or "") == fingerprint and str(params.get("hek_version") or "") == version:
             return None
         try:
             cancel_request(root_path, str(item.get("request_id") or ""), actor=ORCHESTRATOR_REQUESTER)
@@ -131,7 +157,7 @@ def dispatch_drift(root: Path | str) -> dict[str, Any] | None:
     return create_request(
         root_path,
         OPERATION,
-        {"agents": agents, "fingerprint": fingerprint, "findings": findings},
+        {"agents": agents, "fingerprint": fingerprint, "findings": findings, "hek_version": version},
         requester=ORCHESTRATOR_REQUESTER,
     )
 

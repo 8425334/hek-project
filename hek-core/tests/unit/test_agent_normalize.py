@@ -26,6 +26,7 @@ from hek_core.engine.agent_management import (
 )
 from hek_core.engine.agent_management.orchestrator import (
     DriftOrchestrator,
+    dispatch_drift,
     reset_default_orchestrator,
 )
 from hek_core.engine.events import read_events
@@ -321,6 +322,38 @@ class AgentOrchestratorTests(unittest.TestCase):
             self.assertIsNotNone(third)
             self.assertNotEqual(third["request_id"], second["request_id"])
 
+    def test_ignored_drift_reprompts_after_hek_version_update(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, isolated_env():
+            root = git_repo(Path(directory) / "reprompt")
+            _init_claude(root)
+            (root / ".mcp.json").unlink()
+            first = dispatch_drift(root)
+            self.assertIsNotNone(first)
+            self.assertIn("hek_version", first["params"])
+            dr.decide_request(root, first["request_id"], "rejected", error="ignored", actor="desktop-gui")
+            self.assertIsNone(dispatch_drift(root))
+
+            # Core version update must re-prompt even for unchanged drift.
+            with patch("hek_core.engine.agent_management.orchestrator.KIT_VERSION", "2.0.999"):
+                second = dispatch_drift(root)
+            self.assertIsNotNone(second)
+            self.assertEqual(second["params"]["fingerprint"], first["params"]["fingerprint"])
+            self.assertNotEqual(second["params"]["hek_version"], first["params"]["hek_version"])
+            dr.decide_request(root, second["request_id"], "rejected", error="ignored", actor="desktop-gui")
+
+            # Desktop-only version update (Core unchanged) must also re-prompt.
+            with patch.dict("os.environ", {"HEK_DESKTOP_VERSION": "2.0.999"}):
+                third = dispatch_drift(root)
+            self.assertIsNotNone(third)
+            self.assertNotEqual(third["params"]["hek_version"], second["params"]["hek_version"])
+            dr.decide_request(root, third["request_id"], "rejected", error="ignored", actor="desktop-gui")
+
+            # Project version upgrade must also re-prompt.
+            (root / ".hek" / "VERSION").write_text("2.0.99\n", encoding="utf-8")
+            fourth = dispatch_drift(root)
+            self.assertIsNotNone(fourth)
+            self.assertNotEqual(fourth["params"]["hek_version"], third["params"]["hek_version"])
+
     def test_uninstalled_and_clean_projects_create_no_request(self) -> None:
         with tempfile.TemporaryDirectory() as directory, isolated_env():
             fresh = git_repo(Path(directory) / "fresh")
@@ -358,6 +391,7 @@ class AgentOrchestratorTests(unittest.TestCase):
                 {**base, "findings": [{**base["findings"][0], "message": "raw secret content"}]},
                 {**base, "findings": [{**base["findings"][0], "category": "../bad"}]},
                 {**base, "findings": [{**base["findings"][0], "status": "ok"}]},
+                {**base, "hek_version": "bad version!"},
                 {**base, "extra": 1},
             ]
             for params in bad_cases:

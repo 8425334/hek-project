@@ -8,7 +8,7 @@ HEK manages configuration for the five stable agent platforms: `claude`, `codex`
 - Agent configuration drift is discovered automatically by the HEK MCP server. The MCP server only queues a project-level `agent.normalize` request in the global HEK Desktop request queue; it never writes project files.
 - Normalization apply is Desktop-GUI only: the user reviews the grouped drift findings in HEK Desktop and confirms the transactional Plan → Confirm → Apply → Receipt flow with backup and rollback. Agents have no MCP tool to plan or apply normalization writes.
 - Inspect current drift read-only with the MCP tool `hek_agent_status` (`path`, optional `agents` filter). The response includes per-agent findings, drift fingerprint, capability summary and pending normalization request summaries.
-- A changed drift fingerprint supersedes a pending request; a rejected/cancelled/failed/approved request with the same fingerprint is not regenerated until drift changes.
+- A changed drift fingerprint supersedes a pending request; an ignored/rejected/cancelled/failed/approved request with the same fingerprint is not regenerated until the drift fingerprint or the HEK version context (Core, Desktop or installed project version) changes.
 - `workbuddy` and `trae-work` are not managed platforms; requests for them report `agent.unsupported` and produce no actions.
 
 ## Capabilities

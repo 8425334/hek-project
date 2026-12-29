@@ -18,6 +18,16 @@ class OnboardingError(RuntimeError):
 class OnboardingService:
     def __init__(self, core: Any | None = None) -> None:
         self._core = core
+        self._uses_real_core = core is None
+        self._probe_adapter: Any | None = None
+
+    def clear_cache(self) -> None:
+        adapter = self._probe_adapter
+        if adapter is not None:
+            try:
+                adapter.clear_cache()
+            except Exception:  # noqa: BLE001 - cache reset is best-effort
+                pass
 
     def _load(self) -> Any:
         if self._core is not None:
@@ -38,7 +48,14 @@ class OnboardingService:
             return []
 
     def detect(self, project_root: str | Path) -> dict[str, Any]:
-        return dict(self._load().detect(Path(project_root)))
+        core = self._load()
+        if self._uses_real_core:
+            if self._probe_adapter is None:
+                from hek_core.adapters.openspec import OpenSpecAdapter  # type: ignore[import-not-found]
+
+                self._probe_adapter = OpenSpecAdapter()
+            return dict(core.detect(Path(project_root), adapter=self._probe_adapter))
+        return dict(core.detect(Path(project_root)))
 
     def plan(self, project_root: str | Path, params: dict[str, Any]) -> dict[str, Any]:
         return dict(self._load().plan_onboarding(Path(project_root), dict(params)))

@@ -17,7 +17,9 @@ conversation disabled until HEK is ready.
 
 from __future__ import annotations
 
+import inspect
 import re
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -104,6 +106,27 @@ class PreflightService:
         self._migration = migration_service or MigrationService()
         self._normalize = normalize_module
         self._repair = repair_module
+        self._cli_info: dict[str, Any] | None = None
+        self._cache_lock = threading.Lock()
+
+    def clear_cache(self) -> None:
+        """Invalidate session environment probe caches (manual refresh)."""
+        with self._cache_lock:
+            self._cli_info = None
+        clear = getattr(self._onboarding, "clear_cache", None)
+        if callable(clear):
+            clear()
+
+    def _cached_cli_info(self) -> dict[str, Any]:
+        with self._cache_lock:
+            if self._cli_info is None:
+                try:
+                    from hek_core.adapters.environment import hek_cli_info  # type: ignore[import-not-found]
+
+                    self._cli_info = dict(hek_cli_info())
+                except Exception:  # noqa: BLE001 - optional probe
+                    self._cli_info = {}
+            return dict(self._cli_info)
 
     # ── lazy Core module loaders ──────────────────────────────────────────
     def _normalize_core(self) -> Any:
@@ -220,7 +243,7 @@ class PreflightService:
             )
 
         # Repair repairable installation drift (kit identity, skills, root entry).
-        repair_outcome = self._run_repair(root)
+        repair_outcome = self._run_repair(root, state=detection)
         if repair_outcome.get("status") != "ok":
             return _result(
                 status="error",
@@ -427,10 +450,24 @@ class PreflightService:
             "steps": [{"action": "migration", "plan_id": plan_id, "status": "ok"}],
         }
 
-    def _run_repair(self, root: Path) -> dict[str, Any]:
+    def _run_repair(
+        self, root: Path, *, state: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
         try:
             repair = self._repair_core()
-            diagnosis = repair.diagnose(root)
+            try:
+                params = inspect.signature(repair.diagnose).parameters
+            except (TypeError, ValueError):
+                params = {}
+            if "state" in params:
+                kwargs: dict[str, Any] = {}
+                if isinstance(state, dict) and state:
+                    kwargs["state"] = dict(state)
+                if "cli_info" in params:
+                    kwargs["cli_info"] = self._cached_cli_info()
+                diagnosis = repair.diagnose(root, **kwargs)
+            else:
+                diagnosis = repair.diagnose(root)
         except Exception as exc:  # noqa: BLE001
             return {"status": "error", "errors": [str(exc)]}
         if not isinstance(diagnosis, dict):

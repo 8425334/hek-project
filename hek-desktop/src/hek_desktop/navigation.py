@@ -17,8 +17,7 @@ from PySide6.QtWidgets import QStackedWidget, QWidget
 class PageKey(IntEnum):
     """Indexes into the main window's QStackedWidget."""
 
-    WORKSPACE_LIST = 0  # home: select a local project directory
-    WORKSPACE_CHAT = 1  # workspace agent chat page
+    WORKSPACE_CHAT = 0  # single workbench page (no home page)
 
 
 class Navigator(QObject):

@@ -160,7 +160,9 @@ class RequestDialog(QDialog):
         self.title_label.setText(self.windowTitle())
         self.subtitle_label.setText(tr(subtitle_key))
         self.detail_label.setText(self._detail_text())
-        self.decline_button.setText(tr("desktop_request.decline"))
+        self.decline_button.setText(
+            tr("desktop_request.ignore") if is_agent_normalize else tr("desktop_request.decline")
+        )
         self.confirm_button.setText(
             tr("desktop_request.processing") if self._busy else tr("desktop_request.confirm")
         )
@@ -173,6 +175,8 @@ class RequestDialog(QDialog):
             helper_error = True
         elif self._busy:
             helper_text = tr("desktop_request.processing")
+        elif is_agent_normalize:
+            helper_text = tr("desktop_request.helper_agent_normalize")
         else:
             helper_text = tr("desktop_request.helper")
         self.helper_label.setText(helper_text)

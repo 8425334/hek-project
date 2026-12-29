@@ -13,9 +13,9 @@ class GatesSettingsSection(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(28, 12, 28, 24)
-        layout.setSpacing(14)
-        self.heading_label = make_label(tr("gates.settings.heading"), "headline_small", parent=self)
+        layout.setContentsMargins(24, 16, 24, 24)
+        layout.setSpacing(10)
+        self.heading_label = make_label(tr("gates.settings.heading"), "title_medium", parent=self)
         self.hint_label = make_label(tr("gates.settings.hint"), "body_small", parent=self, wrap=True)
         layout.addWidget(self.heading_label)
         layout.addWidget(self.hint_label)

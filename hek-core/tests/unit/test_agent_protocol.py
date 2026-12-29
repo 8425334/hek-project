@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import tempfile
 import threading
 import time
 import unittest
-from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -14,62 +14,156 @@ from tests.support import git_repo, isolated_env
 
 from hek_core.engine import agent_runtime as rt
 from hek_core.engine import desktop_requests as dr
-from hek_core.engine.agent_runtime.acp_driver import _AcpClient
+from hek_core.engine.agent_runtime import acp_driver
 
 
-class _FakeAcpConn:
-    def __init__(self, *, load_session: bool = False, resume: bool = False) -> None:
-        self.calls: list[tuple] = []
-        self.init_caps = SimpleNamespace(
-            load_session=load_session,
-            session_capabilities=SimpleNamespace(resume=SimpleNamespace() if resume else None),
-        )
-        self.prompt_started = asyncio.Event()
+class _FakeBridgeProcess:
+    def __init__(self, on_start=None, on_message=None) -> None:
+        self.stdin = _FakeStdin(self)
+        self.stdout = _FakeStdout()
+        self.stderr = _FakeStderr()
+        self.returncode: int | None = None
+        self.on_start = on_start
+        self.on_message = on_message
+        self.start_payload: dict | None = None
+        self.messages: list[dict] = []
 
-    async def initialize(self, *args, **kwargs):
-        self.calls.append(("initialize", args, kwargs))
-        return SimpleNamespace(agent_capabilities=self.init_caps)
+    def feed(self, payload: dict) -> None:
+        self.stdout.feed(json.dumps(payload))
 
-    async def new_session(self, *args, **kwargs):
-        self.calls.append(("new_session", args, kwargs))
-        return SimpleNamespace(session_id="acp-session-1")
+    async def wait(self) -> int:
+        self.returncode = 0 if self.returncode is None else self.returncode
+        return self.returncode
 
-    async def load_session(self, *args, **kwargs):
-        self.calls.append(("load_session", args, kwargs))
-        return {}
+    def kill(self) -> None:
+        self.returncode = -9
 
-    async def resume_session(self, *args, **kwargs):
-        self.calls.append(("resume_session", args, kwargs))
-        return {}
 
-    async def prompt(self, *args, **kwargs):
-        self.calls.append(("prompt", args, kwargs))
-        self.prompt_started.set()
-        return SimpleNamespace(stop_reason="end_turn")
+class _FakeStdin:
+    def __init__(self, process: _FakeBridgeProcess) -> None:
+        self._process = process
+        self.closed = False
 
-    async def cancel(self, *args, **kwargs):
-        self.calls.append(("cancel", args, kwargs))
+    def write(self, data: bytes) -> None:
+        for line in data.decode("utf-8").splitlines():
+            if not line.strip():
+                continue
+            message = json.loads(line)
+            if message.get("type") == "start":
+                self._process.start_payload = message
+                if self._process.on_start is not None:
+                    self._process.on_start(message)
+            else:
+                self._process.messages.append(message)
+                if self._process.on_message is not None:
+                    self._process.on_message(message)
+
+    async def drain(self) -> None:
+        return None
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class _FakeStdout:
+    def __init__(self) -> None:
+        self.queue: asyncio.Queue[bytes] = asyncio.Queue()
+
+    def feed(self, line: str) -> None:
+        self.queue.put_nowait((line + "\n").encode("utf-8"))
+
+    async def readline(self) -> bytes:
+        return await self.queue.get()
+
+
+class _FakeStderr:
+    async def readline(self) -> bytes:
+        return b""
+
+
+async def _fake_exec_factory(process, captured: dict | None = None):
+    async def fake_exec(*args, **kwargs):
+        if captured is not None:
+            captured["args"] = args
+            captured["kwargs"] = kwargs
+        return process
+
+    return fake_exec
 
 
 class AcpProtocolTests(unittest.TestCase):
-    def test_acp_driver_injects_hek_mcp_stdio_and_capabilities(self) -> None:
-        conn = _FakeAcpConn()
-        captured: dict[str, object] = {}
+    def _patch_environment(self):
+        return patch.multiple(
+            acp_driver,
+            _acpx_runtime_path=lambda: Path("C:/acpx/dist/runtime.js"),
+            shutil=SimpleNamespace(
+                which=lambda name: {
+                    "node": "C:/node/node.exe",
+                    "hek": "C:/bin/hek.exe",
+                }.get(name)
+            ),
+        )
 
-        @asynccontextmanager
-        async def fake_spawn(client, command, *args, **kwargs):
-            captured["client"] = client
-            captured["command"] = command
-            captured["args"] = args
-            captured["spawn_kwargs"] = kwargs
-            yield conn, SimpleNamespace()
+    def test_acp_driver_drives_acpx_bridge_with_mcp_and_session_env(self) -> None:
+        captured: dict[str, object] = {}
+        process_holder: dict[str, _FakeBridgeProcess] = {}
+
+        def on_start(payload: dict) -> None:
+            process = process_holder["process"]
+            process.feed(
+                {
+                    "type": "event",
+                    "event": {
+                        "type": "text_delta",
+                        "text": "Hello ",
+                        "stream": "output",
+                    },
+                }
+            )
+            process.feed(
+                {
+                    "type": "event",
+                    "event": {
+                        "type": "text_delta",
+                        "text": "from acpx",
+                        "stream": "output",
+                    },
+                }
+            )
+            process.feed(
+                {
+                    "type": "event",
+                    "event": {
+                        "type": "tool_call",
+                        "title": "Read file",
+                        "kind": "read",
+                        "status": "completed",
+                        "toolCallId": "call-1",
+                        "rawInput": {"path": "README.md"},
+                    },
+                }
+            )
+            process.feed(
+                {
+                    "type": "result",
+                    "result": {"status": "completed", "stopReason": "end_turn"},
+                    "sessionId": "acp-session-1",
+                }
+            )
 
         with tempfile.TemporaryDirectory() as directory:
             root = git_repo(Path(directory) / "acp-driver")
-            driver = rt.AcpDriver(agent_id="gemini", argv=["gemini", "--experimental-acp"])
-            with patch("acp.stdio.spawn_agent_process", fake_spawn):
-                result = asyncio.run(
-                    driver.run(
+            process = _FakeBridgeProcess(on_start=on_start)
+            process_holder["process"] = process
+            emitted: list[rt.AgentEvent] = []
+
+            async def scenario() -> rt.TurnResult:
+                fake_exec = await _fake_exec_factory(process, captured)
+                with patch("asyncio.create_subprocess_exec", fake_exec):
+                    driver = rt.AcpDriver(
+                        agent_id="gemini", argv=["gemini", "--experimental-acp"]
+                    )
+                    return await driver.run(
                         rt.TurnRequest(
                             root=str(root),
                             agent_id="gemini",
@@ -79,8 +173,11 @@ class AcpProtocolTests(unittest.TestCase):
                                 "HEK_DESKTOP_SESSION_ID": "ds-1",
                                 "HEK_DESKTOP_SESSION_TOKEN": "tok-1",
                             },
+                            resume_session="old-session",
+                            model="gemini-2.5-pro",
+                            permission_mode="approve-all",
                         ),
-                        emit=lambda event: None,
+                        emit=emitted.append,
                         request_permission=lambda req: _async_value(
                             rt.PermissionDecision(option_id="deny", allowed=False)
                         ),
@@ -88,278 +185,564 @@ class AcpProtocolTests(unittest.TestCase):
                             rt.UserPromptDecision(status="cancelled")
                         ),
                     )
-                )
+
+            with self._patch_environment():
+                result = asyncio.run(scenario())
+
         self.assertFalse(result.is_error, result)
+        self.assertEqual(result.text, "Hello from acpx")
         self.assertEqual(result.session_id, "acp-session-1")
-        spawn_kwargs = captured["spawn_kwargs"]
-        self.assertTrue(spawn_kwargs.get("use_unstable_protocol"))
-        init_call = next(call for call in conn.calls if call[0] == "initialize")
-        capabilities = init_call[2]["client_capabilities"]
-        self.assertIsNotNone(capabilities.elicitation)
-        self.assertIsNotNone(capabilities.elicitation.form)
-        new_session = next(call for call in conn.calls if call[0] == "new_session")
-        mcp_servers = new_session[2]["mcp_servers"]
-        self.assertEqual(len(mcp_servers), 1)
-        server = mcp_servers[0]
-        self.assertEqual(server.name, "hek")
-        self.assertEqual(server.args, ["mcp"])
-        self.assertTrue(str(server.command))
-        env = {item.name: item.value for item in server.env}
-        self.assertEqual(env["HEK_DESKTOP_SESSION_ID"], "ds-1")
-        self.assertEqual(env["HEK_DESKTOP_SESSION_TOKEN"], "tok-1")
+        self.assertEqual(result.stop_reason, "end_turn")
+        self.assertEqual(
+            [event.type for event in emitted], ["message", "message", "tool"]
+        )
+        tool_event = emitted[-1]
+        self.assertEqual(tool_event.name, "Read file")
+        self.assertEqual(tool_event.data["input"], {"path": "README.md"})
+        args = captured["args"]
+        self.assertEqual(args[0], "C:/node/node.exe")
+        self.assertTrue(str(args[1]).endswith("acpx_bridge.mjs"))
+        self.assertEqual(str(args[2]), str(Path("C:/acpx/dist/runtime.js")))
+        payload = process.start_payload
+        assert payload is not None
+        self.assertEqual(payload["agent"], "gemini")
+        self.assertEqual(payload["argv"], ["gemini", "--experimental-acp"])
+        self.assertEqual(payload["cwd"], str(root))
+        self.assertEqual(payload["prompt"], "hello")
+        self.assertEqual(payload["resumeSession"], "old-session")
+        self.assertEqual(payload["model"], "gemini-2.5-pro")
+        self.assertEqual(payload["permissionMode"], "approve-all")
+        self.assertEqual(payload["mcpServer"]["name"], "hek")
+        self.assertEqual(payload["mcpServer"]["args"], ["mcp"])
+        self.assertEqual(payload["sessionEnv"]["HEK_DESKTOP_SESSION_ID"], "ds-1")
+        self.assertEqual(payload["sessionEnv"]["HEK_DESKTOP_SESSION_TOKEN"], "tok-1")
+        self.assertEqual(payload["mcpServer"]["command"], "C:/bin/hek.exe")
+        self.assertEqual(payload["mcpEnv"]["HEK_DESKTOP_SESSION_ID"], "ds-1")
 
-    def test_acp_driver_resumes_when_supported_and_falls_back(self) -> None:
-        conn = _FakeAcpConn(load_session=True)
-        captured: dict[str, object] = {}
+    def test_acp_driver_routes_permission_and_elicitation_round_trip(self) -> None:
+        permission_requests: list[rt.PermissionRequest] = []
+        prompts: list[rt.UserPromptRequest] = []
 
-        @asynccontextmanager
-        async def fake_spawn(client, command, *args, **kwargs):
-            del client, command, args, kwargs
-            yield conn, SimpleNamespace()
+        async def scenario() -> rt.TurnResult:
+            holder: dict[str, _FakeBridgeProcess] = {}
 
-        driver = rt.AcpDriver(agent_id="gemini", argv=["gemini"])
-        with tempfile.TemporaryDirectory() as directory:
-            root = git_repo(Path(directory) / "acp-resume")
-            with patch("acp.stdio.spawn_agent_process", fake_spawn):
-                result = asyncio.run(
+            def on_start(payload: dict) -> None:
+                del payload
+                holder["process"].feed(
+                    {
+                        "type": "permission_request",
+                        "id": "req-1",
+                        "request": {
+                            "toolCall": {
+                                "toolCallId": "call-1",
+                                "title": "Run command",
+                                "name": "Bash",
+                                "kind": "execute",
+                                "rawInput": {"command": "ls"},
+                            },
+                            "options": [
+                                {
+                                    "optionId": "allow_once",
+                                    "name": "Allow",
+                                    "kind": "allow_once",
+                                },
+                                {
+                                    "optionId": "deny",
+                                    "name": "Deny",
+                                    "kind": "reject_once",
+                                },
+                            ],
+                        },
+                    }
+                )
+
+            def on_message(message: dict) -> None:
+                process = holder["process"]
+                if message["type"] == "permission_response":
+                    process.feed(
+                        {
+                            "type": "elicitation_request",
+                            "id": "req-2",
+                            "request": {
+                                "mode": "form",
+                                "message": "Allow action?",
+                                "requestedSchema": {
+                                    "type": "object",
+                                    "title": "Approve?",
+                                    "properties": {
+                                        "approve": {
+                                            "type": "boolean",
+                                            "title": "Approve",
+                                        }
+                                    },
+                                    "required": ["approve"],
+                                },
+                            },
+                        }
+                    )
+                elif message["type"] == "elicitation_response":
+                    process.feed(
+                        {
+                            "type": "event",
+                            "event": {
+                                "type": "text_delta",
+                                "text": "done",
+                                "stream": "output",
+                            },
+                        }
+                    )
+                    process.feed(
+                        {
+                            "type": "result",
+                            "result": {
+                                "status": "completed",
+                                "stopReason": "end_turn",
+                            },
+                            "sessionId": "acp-session-2",
+                        }
+                    )
+
+            process = _FakeBridgeProcess(on_start=on_start, on_message=on_message)
+            holder["process"] = process
+
+            async def request_permission(request: rt.PermissionRequest):
+                permission_requests.append(request)
+                return rt.PermissionDecision(option_id="allow_once", allowed=True)
+
+            async def request_user_prompt(request: rt.UserPromptRequest):
+                prompts.append(request)
+                return rt.UserPromptDecision(
+                    status="answered",
+                    result={"kind": "confirm", "confirmed": True},
+                )
+
+            fake_exec = await _fake_exec_factory(process)
+            with patch("asyncio.create_subprocess_exec", fake_exec):
+                driver = rt.AcpDriver(agent_id="gemini", argv=["gemini"])
+                result = await driver.run(
+                    rt.TurnRequest(root=".", agent_id="gemini", prompt="hi"),
+                    emit=lambda event: None,
+                    request_permission=request_permission,
+                    request_user_prompt=request_user_prompt,
+                )
+            self.assertEqual(process.messages[0]["type"], "permission_response")
+            self.assertEqual(
+                process.messages[0]["decision"],
+                {"outcome": "selected", "optionId": "allow_once"},
+            )
+            self.assertEqual(process.messages[1]["type"], "elicitation_response")
+            self.assertEqual(
+                process.messages[1]["response"],
+                {"action": "accept", "content": {"approve": True}},
+            )
+            return result
+
+        with self._patch_environment():
+            result = asyncio.run(scenario())
+        self.assertFalse(result.is_error, result)
+        self.assertEqual(result.text, "done")
+        self.assertEqual(result.session_id, "acp-session-2")
+        self.assertEqual(len(permission_requests), 1)
+        request = permission_requests[0]
+        self.assertEqual(request.tool_name, "Bash")
+        self.assertEqual(request.title, "Run command")
+        self.assertEqual(request.input, {"command": "ls"})
+        self.assertEqual([item.id for item in request.options], ["allow_once", "deny"])
+        self.assertEqual(len(prompts), 1)
+        self.assertEqual(prompts[0].kind, "confirm")
+        self.assertEqual(prompts[0].title, "Approve")
+
+    def test_acp_driver_forwards_live_permission_mode_changes(self) -> None:
+        async def scenario() -> _FakeBridgeProcess:
+            started = asyncio.Event()
+            holder: dict[str, _FakeBridgeProcess] = {}
+
+            def on_start(payload: dict) -> None:
+                del payload
+                started.set()
+
+            process = _FakeBridgeProcess(on_start=on_start)
+            holder["process"] = process
+            request = rt.TurnRequest(
+                root=".",
+                agent_id="gemini",
+                prompt="hi",
+                permission_mode="approve-reads",
+            )
+            fake_exec = await _fake_exec_factory(process)
+            with patch("asyncio.create_subprocess_exec", fake_exec):
+                driver = rt.AcpDriver(agent_id="gemini", argv=["gemini"])
+                task = asyncio.create_task(
                     driver.run(
-                        rt.TurnRequest(
-                            root=str(root),
-                            agent_id="gemini",
-                            prompt="continue",
-                            resume_session="old-session",
-                        ),
+                        request,
                         emit=lambda event: None,
                         request_permission=lambda req: _async_value(
                             rt.PermissionDecision(option_id="deny")
                         ),
                     )
                 )
-        self.assertFalse(result.is_error, result)
-        self.assertEqual(result.session_id, "old-session")
-        load_call = next(call for call in conn.calls if call[0] == "load_session")
-        self.assertEqual(load_call[2]["session_id"], "old-session")
-        self.assertFalse(any(call[0] == "new_session" for call in conn.calls))
+                await started.wait()
+                request.permission_mode = "deny-all"
+                for _ in range(40):
+                    if any(
+                        message.get("type") == "set_permission_mode"
+                        for message in process.messages
+                    ):
+                        break
+                    await asyncio.sleep(0.02)
+                process.feed(
+                    {
+                        "type": "result",
+                        "result": {"status": "completed", "stopReason": "end_turn"},
+                        "sessionId": "acp-session-live",
+                    }
+                )
+                result = await task
+                self.assertFalse(result.is_error, result)
+            return process
 
-    def test_acp_driver_cancel_notifies_session_cancel(self) -> None:
-        conn = _FakeAcpConn()
-        started = asyncio.Event()
+        with self._patch_environment():
+            process = asyncio.run(scenario())
+        updates = [
+            message
+            for message in process.messages
+            if message.get("type") == "set_permission_mode"
+        ]
+        self.assertEqual(updates, [{"type": "set_permission_mode", "mode": "deny-all"}])
 
-        async def prompt_forever(*args, **kwargs):
-            conn.calls.append(("prompt", args, kwargs))
-            started.set()
-            await asyncio.sleep(30)
+    def test_acp_driver_cancel_sends_cancel_to_bridge(self) -> None:
+        async def scenario() -> _FakeBridgeProcess:
+            started = asyncio.Event()
+            holder: dict[str, _FakeBridgeProcess] = {}
 
-        conn.prompt = prompt_forever  # type: ignore[method-assign]
+            def on_start(payload: dict) -> None:
+                del payload
+                started.set()
 
-        @asynccontextmanager
-        async def fake_spawn(client, command, *args, **kwargs):
-            del client, command, args, kwargs
-            yield conn, SimpleNamespace()
+            process = _FakeBridgeProcess(on_start=on_start)
+            holder["process"] = process
+            fake_exec = await _fake_exec_factory(process)
+            with patch("asyncio.create_subprocess_exec", fake_exec):
+                driver = rt.AcpDriver(agent_id="gemini", argv=["gemini"])
+                task = asyncio.create_task(
+                    driver.run(
+                        rt.TurnRequest(root=".", agent_id="gemini", prompt="hi"),
+                        emit=lambda event: None,
+                        request_permission=lambda req: _async_value(
+                            rt.PermissionDecision(option_id="deny")
+                        ),
+                    )
+                )
+                await started.wait()
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+                await asyncio.sleep(0)
+            return process
 
+        with self._patch_environment():
+            process = asyncio.run(scenario())
+        self.assertTrue(
+            any(message.get("type") == "cancel" for message in process.messages)
+        )
+
+    def test_acp_driver_unavailable_without_acpx_runtime(self) -> None:
         driver = rt.AcpDriver(agent_id="gemini", argv=["gemini"])
+        with self._patch_environment():
+            with patch("hek_core.engine.agent_runtime.acp_driver._acpx_runtime_path", return_value=None):
+                self.assertFalse(driver.available())
+                with self.assertRaises(rt.DriverUnavailable):
+                    asyncio.run(
+                        driver.run(
+                            rt.TurnRequest(root=".", agent_id="gemini", prompt="hi"),
+                            emit=lambda event: None,
+                            request_permission=lambda req: _async_value(
+                                rt.PermissionDecision(option_id="deny")
+                            ),
+                        )
+                    )
 
-        async def scenario():
-            task = asyncio.create_task(
-                driver.run(
+    def test_acp_driver_maps_failed_result_error(self) -> None:
+        async def scenario() -> rt.TurnResult:
+            holder: dict[str, _FakeBridgeProcess] = {}
+
+            def on_start(payload: dict) -> None:
+                del payload
+                holder["process"].feed(
+                    {
+                        "type": "result",
+                        "result": {
+                            "status": "failed",
+                            "error": {
+                                "message": "turn failed",
+                                "acp": {
+                                    "code": -32603,
+                                    "message": "internal",
+                                    "data": {"details": "provider quota exceeded"},
+                                },
+                            },
+                        },
+                        "sessionId": "acp-session-3",
+                    }
+                )
+
+            process = _FakeBridgeProcess(on_start=on_start)
+            holder["process"] = process
+            fake_exec = await _fake_exec_factory(process)
+            with patch("asyncio.create_subprocess_exec", fake_exec):
+                driver = rt.AcpDriver(agent_id="gemini", argv=["gemini"])
+                return await driver.run(
                     rt.TurnRequest(root=".", agent_id="gemini", prompt="hi"),
                     emit=lambda event: None,
                     request_permission=lambda req: _async_value(
                         rt.PermissionDecision(option_id="deny")
                     ),
                 )
-            )
-            await started.wait()
-            task.cancel()
-            with self.assertRaises(asyncio.CancelledError):
-                await task
-            await asyncio.sleep(0)
 
-        with patch("acp.stdio.spawn_agent_process", fake_spawn):
-            asyncio.run(scenario())
-        self.assertTrue(any(call[0] == "cancel" for call in conn.calls))
+        with self._patch_environment():
+            result = asyncio.run(scenario())
+        self.assertTrue(result.is_error)
+        self.assertEqual(result.error, "provider quota exceeded")
+        self.assertEqual(result.session_id, "acp-session-3")
 
 
 class AcpElicitationTests(unittest.TestCase):
-    def _client(self, decisions):
-        emitted: list[rt.AgentEvent] = []
+    def _response(self, request: dict, decisions: list[rt.UserPromptDecision]):
         prompts: list[rt.UserPromptRequest] = []
         queue = list(decisions)
 
-        async def request_permission(request: rt.PermissionRequest):
-            return rt.PermissionDecision(option_id="deny")
-
-        async def request_user_prompt(request: rt.UserPromptRequest):
-            prompts.append(request)
+        async def request_user_prompt(request_prompt: rt.UserPromptRequest):
+            prompts.append(request_prompt)
             return queue.pop(0) if queue else rt.UserPromptDecision(status="failed")
 
-        client = _AcpClient(
-            agent_id="gemini",
-            emit=emitted.append,
-            request_permission=request_permission,
-            request_user_prompt=request_user_prompt,
+        response = asyncio.run(
+            acp_driver._acp_elicitation_response(
+                request,
+                agent_id="gemini",
+                request_user_prompt=request_user_prompt,
+            )
         )
-        return client, prompts
+        return response, prompts
 
     def test_confirm_and_text_and_enum_elicitation_mapping(self) -> None:
-        import acp.schema as schema
-
-        client, prompts = self._client(
+        confirm_request = {
+            "mode": "form",
+            "message": "Allow action?",
+            "requestedSchema": {
+                "type": "object",
+                "title": "Approve?",
+                "properties": {
+                    "approve": {"type": "boolean", "title": "Approve"}
+                },
+                "required": ["approve"],
+            },
+        }
+        confirm_resp, prompts = self._response(
+            confirm_request,
             [
                 rt.UserPromptDecision(
-                    status="answered", result={"kind": "confirm", "confirmed": True}
-                ),
-                rt.UserPromptDecision(
-                    status="answered", result={"kind": "text", "text": "because"}
-                ),
-                rt.UserPromptDecision(
-                    status="answered", result={"kind": "single", "selected": ["prod"]}
-                ),
-            ]
+                    status="answered",
+                    result={"kind": "confirm", "confirmed": True},
+                )
+            ],
         )
-        confirm_mode = schema.ElicitationFormSessionMode(
-            session_id="s1",
-            requested_schema=schema.ElicitationSchema(
-                type="object",
-                title="Approve?",
-                properties={"approve": schema.ElicitationBooleanPropertySchema(title="Approve")},
-                required=["approve"],
-            ),
-        )
-        confirm_resp = asyncio.run(
-            client.create_elicitation(message="Allow action?", mode=confirm_mode)
-        )
-        self.assertEqual(confirm_resp.action, "accept")
-        self.assertEqual(confirm_resp.content, {"approve": True})
+        self.assertEqual(confirm_resp, {"action": "accept", "content": {"approve": True}})
         self.assertEqual(prompts[-1].kind, "confirm")
 
-        text_mode = schema.ElicitationFormSessionMode(
-            session_id="s1",
-            requested_schema=schema.ElicitationSchema(
-                type="object",
-                title="Reason",
-                properties={"reason": schema.ElicitationStringPropertySchema(title="Reason")},
-            ),
+        text_request = {
+            "mode": "form",
+            "message": "Why?",
+            "requestedSchema": {
+                "type": "object",
+                "title": "Reason",
+                "properties": {"reason": {"type": "string", "title": "Reason"}},
+            },
+        }
+        text_resp, prompts = self._response(
+            text_request,
+            [
+                rt.UserPromptDecision(
+                    status="answered",
+                    result={"kind": "text", "text": "because"},
+                )
+            ],
         )
-        text_resp = asyncio.run(client.create_elicitation(message="Why?", mode=text_mode))
-        self.assertEqual(text_resp.content, {"reason": "because"})
+        self.assertEqual(text_resp["content"], {"reason": "because"})
         self.assertEqual(prompts[-1].kind, "text")
 
-        enum_mode = schema.ElicitationFormSessionMode(
-            session_id="s1",
-            requested_schema=schema.ElicitationSchema(
-                type="object",
-                title="Pick one",
-                properties={
-                    "target": schema.ElicitationStringPropertySchema(
-                        title="Target",
-                        one_of=[
-                            schema.EnumOption(const="prod", title="Production"),
-                            schema.EnumOption(const="dev", title="Development"),
+        enum_request = {
+            "mode": "form",
+            "message": "Where?",
+            "requestedSchema": {
+                "type": "object",
+                "title": "Pick one",
+                "properties": {
+                    "target": {
+                        "type": "string",
+                        "title": "Target",
+                        "oneOf": [
+                            {"const": "prod", "title": "Production"},
+                            {"const": "dev", "title": "Development"},
                         ],
-                    )
+                    }
                 },
-            ),
+            },
+        }
+        enum_resp, prompts = self._response(
+            enum_request,
+            [
+                rt.UserPromptDecision(
+                    status="answered",
+                    result={"kind": "single", "selected": ["prod"]},
+                )
+            ],
         )
-        enum_resp = asyncio.run(client.create_elicitation(message="Where?", mode=enum_mode))
-        self.assertEqual(enum_resp.action, "accept")
+        self.assertEqual(enum_resp["action"], "accept")
         self.assertEqual(prompts[-1].kind, "single")
         self.assertEqual(prompts[-1].options[0].id, "prod")
         self.assertEqual(prompts[-1].options[0].label, "Production")
-        self.assertEqual(enum_resp.content, {"target": "prod"})
+        self.assertEqual(enum_resp["content"], {"target": "prod"})
 
     def test_multi_and_form_and_cancel_decline_modes(self) -> None:
-        import acp.schema as schema
-
-        client, prompts = self._client(
+        form_request = {
+            "mode": "form",
+            "message": "Fill form",
+            "requestedSchema": {
+                "type": "object",
+                "title": "Details",
+                "properties": {
+                    "name": {"type": "string", "title": "Name"},
+                    "count": {
+                        "type": "integer",
+                        "title": "Count",
+                        "minimum": 1,
+                        "maximum": 5,
+                    },
+                },
+                "required": ["name"],
+            },
+        }
+        form_resp, prompts = self._response(
+            form_request,
             [
                 rt.UserPromptDecision(
                     status="answered",
                     result={"kind": "form", "values": {"name": "abc", "count": 2}},
-                ),
-                rt.UserPromptDecision(status="cancelled"),
-                rt.UserPromptDecision(status="failed", error="nope"),
-            ]
+                )
+            ],
         )
-        form_mode = schema.ElicitationFormSessionMode(
-            session_id="s1",
-            requested_schema=schema.ElicitationSchema(
-                type="object",
-                title="Details",
-                properties={
-                    "name": schema.ElicitationStringPropertySchema(title="Name"),
-                    "count": schema.ElicitationIntegerPropertySchema(
-                        title="Count", minimum=1, maximum=5
-                    ),
-                },
-                required=["name"],
-            ),
-        )
-        form_resp = asyncio.run(
-            client.create_elicitation(message="Fill form", mode=form_mode)
-        )
-        self.assertEqual(form_resp.action, "accept")
-        self.assertEqual(form_resp.content, {"name": "abc", "count": 2})
+        self.assertEqual(form_resp, {"action": "accept", "content": {"name": "abc", "count": 2}})
         self.assertEqual(prompts[-1].kind, "form")
         self.assertEqual([field.id for field in prompts[-1].fields], ["name", "count"])
 
-        multi_mode = schema.ElicitationFormSessionMode(
-            session_id="s1",
-            requested_schema=schema.ElicitationSchema(
-                type="object",
-                title="Pick many",
-                properties={
-                    "items": schema.ElicitationMultiSelectPropertySchema(
-                        title="Items",
-                        items=schema.StringMultiSelectItems(enum=["one", "two"]),
-                        min_items=1,
-                    )
+        multi_request = {
+            "mode": "form",
+            "message": "Pick",
+            "requestedSchema": {
+                "type": "object",
+                "title": "Pick many",
+                "properties": {
+                    "items": {
+                        "type": "array",
+                        "title": "Items",
+                        "items": {"enum": ["one", "two"]},
+                        "minItems": 1,
+                    }
                 },
-            ),
-        )
-        client2, prompts2 = self._client(
+            },
+        }
+        failed, prompts = self._response(
+            multi_request,
             [
                 rt.UserPromptDecision(
                     status="answered",
                     result={"kind": "single", "selected": []},
                 )
-            ]
+            ],
         )
-        # invalid decision result for multi should decline rather than accept
-        failed = asyncio.run(
-            client2.create_elicitation(message="Pick", mode=multi_mode)
-        )
-        self.assertEqual(failed.action, "decline")
-        # now a valid multi answer
-        client3, prompts3 = self._client(
+        self.assertEqual(failed, {"action": "decline"})
+        self.assertEqual(prompts[-1].kind, "multi")
+        # Empty selection is still converted; Desktop broker validation enforces min_items.
+        multi_ok, _ = self._response(
+            multi_request,
             [
                 rt.UserPromptDecision(
                     status="answered",
-                    result={
-                        "kind": "multi",
-                        "selected": [],
-                    },
+                    result={"kind": "multi", "selected": ["one"]},
                 )
-            ]
+            ],
         )
-        # empty selection is accepted by broker validation only if min_items allows;
-        # here min_items=1 so convert still maps empty list; keep explicit test below.
-        del client3, prompts3
+        self.assertEqual(multi_ok, {"action": "accept", "content": {"items": ["one"]}})
 
-        cancelled = asyncio.run(client.create_elicitation(message="Again?", mode=form_mode))
-        self.assertEqual(cancelled.action, "cancel")
-        declined = asyncio.run(client.create_elicitation(message="Again?", mode=form_mode))
-        self.assertEqual(declined.action, "decline")
+        cancelled, _ = self._response(
+            form_request,
+            [rt.UserPromptDecision(status="cancelled")],
+        )
+        self.assertEqual(cancelled, {"action": "cancel"})
+        declined, _ = self._response(
+            form_request,
+            [rt.UserPromptDecision(status="failed", error="nope")],
+        )
+        self.assertEqual(declined, {"action": "decline"})
+        url_resp, _ = self._response(
+            {
+                "mode": "url",
+                "message": "Open url",
+                "elicitationId": "el-1",
+                "url": "https://example.com",
+            },
+            [],
+        )
+        self.assertEqual(url_resp, {"action": "decline"})
 
-        url_mode = schema.ElicitationUrlSessionMode(
-            session_id="s1",
-            elicitation_id="el-1",
-            url="https://example.com",
+    def test_permission_request_mapping_and_decision_fallback(self) -> None:
+        request, options = acp_driver._permission_request_from_acp(
+            {
+                "toolCall": {
+                    "toolCallId": "call-1",
+                    "title": "Delete",
+                    "name": "Bash",
+                    "kind": "execute",
+                    "rawInput": {"command": "rm -rf tmp"},
+                },
+                "options": [
+                    {"optionId": "allow_once", "name": "Allow", "kind": "allow_once"},
+                    {"optionId": "reject_once", "name": "Deny", "kind": "reject_once"},
+                ],
+            },
+            "gemini",
         )
-        url_resp = asyncio.run(
-            client.create_elicitation(message="Open url", mode=url_mode)
+        self.assertEqual(request.title, "Delete")
+        self.assertEqual(request.tool_name, "Bash")
+        self.assertEqual(
+            acp_driver._acpx_permission_decision(
+                rt.PermissionDecision(option_id="allow_once", allowed=True),
+                options,
+            ),
+            {"outcome": "selected", "optionId": "allow_once"},
         )
-        self.assertEqual(url_resp.action, "decline")
+        self.assertEqual(
+            acp_driver._acpx_permission_decision(
+                rt.PermissionDecision(option_id="deny", allowed=False),
+                options,
+            ),
+            {"outcome": "selected", "optionId": "reject_once"},
+        )
+        self.assertEqual(
+            acp_driver._acpx_permission_decision(
+                rt.PermissionDecision(option_id="", allowed=True),
+                options,
+            ),
+            {"outcome": "selected", "optionId": "allow_once"},
+        )
+
+        default_request, default_options = acp_driver._permission_request_from_acp(
+            {"toolCall": {"title": "Run"}}, "gemini"
+        )
+        self.assertEqual(default_request.title, "Run")
+        self.assertEqual(
+            [item.id for item in default_options], ["allow_once", "deny"]
+        )
 
 
 async def _async_value(value):

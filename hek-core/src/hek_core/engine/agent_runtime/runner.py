@@ -17,6 +17,7 @@ from .models import (
     TurnResult,
     UserPromptDecision,
     UserPromptRequest,
+    normalize_permission_mode,
 )
 
 PermissionHandler = Callable[[PermissionRequest], PermissionDecision]
@@ -68,6 +69,13 @@ class AgentTurnRunner:
     def running(self) -> bool:
         thread = self._thread
         return bool(thread is not None and thread.is_alive() and not self._done.is_set())
+
+    def set_permission_mode(self, mode: str) -> str:
+        """Update the active turn's permission mode for subsequent tool requests."""
+        normalized = normalize_permission_mode(mode)
+        with self._lock:
+            self._request.permission_mode = normalized
+        return normalized
 
     def start(self) -> None:
         with self._lock:

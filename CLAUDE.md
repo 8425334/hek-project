@@ -33,7 +33,7 @@ Rules:
 ## Commands
 
 ```bash
-# Install (editable); Core uses pydantic + claude-agent-sdk + agent-client-protocol, Desktop adds PySide6-Essentials, pyte, pywinpty (win32)
+# Install (editable); Core uses pydantic + claude-agent-sdk, Desktop adds PySide6-Essentials, pyte, pywinpty (win32)
 python -m pip install -e hek-core
 python -m pip install -e hek-core -e hek-desktop
 
@@ -65,7 +65,7 @@ Desktop GUI tests are offscreen (`QT_QPA_PLATFORM=offscreen` is set by `hek-desk
 
 Two independent Python packages, both `requires-python >= 3.11`:
 
-- **`hek-core`** (distribution `hek-core`, script `hek`) — runtime dependencies: `pydantic` (typed agent runtime events/requests), `claude-agent-sdk` (Claude Code structured driver) and `agent-client-protocol` (ACP driver for Gemini CLI/OpenCode); no Node runtime. Layers under `hek-core/src/hek_core/`:
+- **`hek-core`** (distribution `hek-core`, script `hek`) — runtime dependencies: `pydantic` (typed agent runtime events/requests), `claude-agent-sdk` (Claude Code structured driver) and the external `acpx` runtime (`npm install -g acpx`) for the ACP driver (Gemini CLI/OpenCode) via `assets/agent_runtime/acpx_bridge.mjs`; no bundled Node runtime. Layers under `hek-core/src/hek_core/`:
   - `kernel/` — pure domain primitives: path containment/symlink safety, git facts, SemVer/fingerprints, diagnostics, Plan/Apply/Receipt with `plan_id` snapshot binding and operation locks, backups, plan store, dependency-free YAML subset parser, redaction.
   - `contracts/` — versioned JSON Schemas (`contracts/schemas/*.json`, e.g. `plan.v1`, `receipt.v1`, `identity.v2`, `api-envelope.v1`, `diagnostic.v1`) with a dependency-free validator (`validate.py`) and unified diagnostics catalog (`contracts/diagnostics.yaml`). Schemas are package data in `hek-core/pyproject.toml` — add new `.json` files there if packaging changes.
   - `adapters/` — environment probing, OpenSpec Node CLI adapter, agent registry (single data table), JSON storage, asset manifest.

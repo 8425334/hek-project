@@ -16,9 +16,25 @@ from .base import AgentDriver, DriverUnavailable, EventEmitter, PermissionCallba
 from .models import (
     AgentEvent,
     PermissionRequest,
+    PromptOption,
     TurnRequest,
     TurnResult,
+    UserPromptRequest,
     default_permission_options,
+    normalize_permission_mode,
+)
+
+_CLAUDE_READ_ONLY_TOOLS = frozenset(
+    {
+        "Read",
+        "Glob",
+        "Grep",
+        "LS",
+        "NotebookRead",
+        "WebFetch",
+        "WebSearch",
+        "TodoRead",
+    }
 )
 
 
@@ -72,15 +88,102 @@ class ClaudeSdkDriver(AgentDriver):
         request_permission: PermissionCallback,
         request_user_prompt: Any | None = None,
     ) -> TurnResult:
-        del request_user_prompt
         sdk = self._load_sdk()
         agent_id = request.agent_id or self._agent_id
+
+        async def ask_user_question(tool_input: dict[str, Any]) -> dict[str, str] | None:
+            if request_user_prompt is None:
+                return None
+            questions = tool_input.get("questions")
+            if not isinstance(questions, list) or not questions:
+                return None
+            answers: dict[str, str] = {}
+            for index, question in enumerate(questions):
+                if not isinstance(question, dict):
+                    continue
+                text = str(question.get("question") or "").strip()
+                header = str(question.get("header") or "").strip()
+                if not text:
+                    text = header or f"Question {index + 1}"
+                raw_options = question.get("options")
+                options: list[PromptOption] = []
+                label_by_id: dict[str, str] = {}
+                if isinstance(raw_options, list):
+                    for option_index, option in enumerate(raw_options):
+                        if not isinstance(option, dict):
+                            continue
+                        label = str(option.get("label") or option.get("id") or "").strip()
+                        if not label:
+                            continue
+                        option_id = f"option_{option_index + 1}"
+                        label_by_id[option_id] = label
+                        options.append(
+                            PromptOption(
+                                id=option_id,
+                                label=label,
+                                description=str(option.get("description") or ""),
+                            )
+                        )
+                multi = bool(question.get("multiSelect"))
+                if options:
+                    prompt = UserPromptRequest(
+                        kind="multi" if multi else "single",
+                        title=header or text,
+                        message=text if header and header != text else "",
+                        options=options,
+                        max_selected=len(options) if multi else 1,
+                        agent=agent_id,
+                    )
+                    decision = await request_user_prompt(prompt)
+                    if getattr(decision, "status", "") != "answered":
+                        return None
+                    result = getattr(decision, "result", {}) or {}
+                    selected = result.get("selected") if isinstance(result, dict) else []
+                    ids = [str(item) for item in (selected or []) if str(item)]
+                    labels = [label_by_id.get(item, item) for item in ids]
+                    if not labels:
+                        return None
+                    answers[text] = ", ".join(labels) if multi else labels[0]
+                else:
+                    prompt = UserPromptRequest(
+                        kind="text",
+                        title=header or text,
+                        message=text if header and header != text else "",
+                        agent=agent_id,
+                    )
+                    decision = await request_user_prompt(prompt)
+                    if getattr(decision, "status", "") != "answered":
+                        return None
+                    result = getattr(decision, "result", {}) or {}
+                    answer = str(result.get("text") or "").strip() if isinstance(result, dict) else ""
+                    if not answer:
+                        return None
+                    answers[text] = answer
+            return answers
 
         async def can_use_tool(
             tool_name: str,
             tool_input: dict[str, Any],
             context: Any,
         ) -> Any:
+            if str(tool_name or "") in ("AskUserQuestion", "ask_user_question"):
+                answers = await ask_user_question(_safe_dict(tool_input))
+                if answers is None:
+                    return sdk.PermissionResultDeny(
+                        message="User cancelled the question"
+                    )
+                return sdk.PermissionResultAllow(
+                    updated_input={**dict(tool_input or {}), "answers": answers}
+                )
+            mode = normalize_permission_mode(request.permission_mode)
+            if mode == "approve-all":
+                return sdk.PermissionResultAllow()
+            if mode == "deny-all":
+                return sdk.PermissionResultDeny(
+                    message="Denied by HEK permission mode (--deny-all)"
+                )
+            if mode == "approve-reads" and str(tool_name or "") in _CLAUDE_READ_ONLY_TOOLS:
+                return sdk.PermissionResultAllow()
             title = str(getattr(context, "title", "") or "").strip()
             description = str(getattr(context, "description", "") or "").strip()
             if not title:

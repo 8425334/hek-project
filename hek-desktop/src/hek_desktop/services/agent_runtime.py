@@ -14,6 +14,15 @@ from typing import Any, Callable
 
 from .desktop_request_service import DesktopRequestService
 
+_PERMISSION_MODES = ("approve-all", "approve-reads", "deny-all")
+
+
+def _normalize_permission_mode(value: Any) -> str:
+    text = str(value or "").strip().lower().replace("_", "-")
+    if text.startswith("--"):
+        text = text[2:]
+    return text if text in _PERMISSION_MODES else "approve-reads"
+
 
 def _driver_for(agent_id: str) -> Any:
     try:
@@ -62,6 +71,7 @@ class DesktopAgentTurn:
         session_env: dict[str, str] | None = None,
         resume_session: str = "",
         model: str = "",
+        permission_mode: str = "approve-reads",
         permission_handler: Callable[[Any], Any] | None = None,
         user_prompt_handler: Callable[[Any], Any] | None = None,
         driver: Any | None = None,
@@ -77,6 +87,7 @@ class DesktopAgentTurn:
         }
         self._resume_session = str(resume_session or "")
         self._model = str(model or "")
+        self._permission_mode = _normalize_permission_mode(permission_mode)
         self._permission_handler = permission_handler
         self._user_prompt_handler = user_prompt_handler
         self._driver = driver
@@ -109,6 +120,22 @@ class DesktopAgentTurn:
     @property
     def start_error(self) -> str:
         return self._start_error
+
+    @property
+    def permission_mode(self) -> str:
+        return self._permission_mode
+
+    def set_permission_mode(self, mode: str) -> str:
+        """Change the permission mode for the running turn's next tool request."""
+        normalized = _normalize_permission_mode(mode)
+        self._permission_mode = normalized
+        runner = self._runner
+        if runner is not None:
+            try:
+                runner.set_permission_mode(normalized)
+            except Exception:  # noqa: BLE001 - runner may already be finished
+                pass
+        return normalized
 
     def start(self) -> bool:
         if self._started:
@@ -189,6 +216,7 @@ class DesktopAgentTurn:
             session_env=dict(self._session_env),
             resume_session=self._resume_session,
             model=self._model,
+            permission_mode=self._permission_mode,
         )
         try:
             runner = AgentTurnRunner(

@@ -63,7 +63,15 @@ class DesktopRequestService:
             record = self._requests().create_desktop_session(
                 Path(project_root), kind=kind, workspace_id=workspace_id
             )
-            return dict(record) if isinstance(record, dict) else {}
+            if not isinstance(record, dict):
+                return {}
+            result = dict(record)
+            from .. import __version__ as desktop_version
+
+            env = dict(result.get("env") or {})
+            env["HEK_DESKTOP_VERSION"] = desktop_version
+            result["env"] = env
+            return result
         except Exception as exc:  # noqa: BLE001 - surface as domain error
             return {"status": "error", "error_code": getattr(exc, "code", "desktop.session-failed"), "errors": [str(exc)]}
 

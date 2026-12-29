@@ -297,6 +297,31 @@ def _agent_normalize_apply(params: dict[str, Any], ctx: ServerContext) -> dict[s
     return _envelope("agent.normalize.apply", result)
 
 
+@method("agent.select.plan")
+def _agent_select_plan(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
+    from ..engine.agent_management import plan_select
+
+    _require_desktop(params, "agent.select.plan")
+    root = _root_from(params)
+    agent = _require_str(params, "agent")
+    expected = params.get("expected_agent")
+    if expected is not None and not isinstance(expected, str):
+        raise RpcError(-32602, "expected_agent must be a string")
+    result = plan_select(root, agent, expected_agent=expected or None)
+    return _envelope("agent.select.plan", result)
+
+
+@method("agent.select.apply")
+def _agent_select_apply(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
+    from ..engine.agent_management import apply_select
+
+    _require_desktop(params, "agent.select.apply")
+    root = _root_from(params)
+    plan_id = _require_str(params, "plan_id")
+    result = apply_select(root, plan_id, confirm=params.get("confirm") is True)
+    return _envelope("agent.select.apply", result)
+
+
 @method("project.inspect")
 def _project_inspect(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
     path = params.get("path")

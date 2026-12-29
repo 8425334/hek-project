@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from ...i18n import language_manager, tr
+from ...markdown_render import render_markdown
 from ...theme import M3, icon_font, make_font
 from ...ui.spinner import RingSpinner
 from ...ui.style import (
@@ -36,6 +37,7 @@ from ...ui.style import (
     repolish,
     set_label_color,
 )
+from ...ui.widgets import MaterialComboBox
 
 _STATUS_TONES = {
     "idle": "neutral",
@@ -75,6 +77,23 @@ _AUXILIARY_PROMPT_KEYS = {
     "requirement_explore": "workspace.chat.prompt_requirement_explore",
     "code_analysis": "workspace.chat.prompt_code_analysis",
 }
+_PERMISSION_MODES = (
+    (
+        "approve-all",
+        "workflow.agent.permission_mode_approve_all",
+        "workflow.agent.permission_mode_approve_all_desc",
+    ),
+    (
+        "approve-reads",
+        "workflow.agent.permission_mode_approve_reads",
+        "workflow.agent.permission_mode_approve_reads_desc",
+    ),
+    (
+        "deny-all",
+        "workflow.agent.permission_mode_deny_all",
+        "workflow.agent.permission_mode_deny_all_desc",
+    ),
+)
 
 
 class _ChatInputEdit(QPlainTextEdit):
@@ -83,6 +102,7 @@ class _ChatInputEdit(QPlainTextEdit):
     returnPressed = Signal()
     activated = Signal()
     dismissed = Signal()
+    focusChanged = Signal(bool)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -100,6 +120,14 @@ class _ChatInputEdit(QPlainTextEdit):
     def mousePressEvent(self, event: object) -> None:  # noqa: N802 - Qt API
         super().mousePressEvent(event)  # type: ignore[arg-type]
         self.activated.emit()
+
+    def focusInEvent(self, event: object) -> None:  # noqa: N802 - Qt API
+        super().focusInEvent(event)  # type: ignore[arg-type]
+        self.focusChanged.emit(True)
+
+    def focusOutEvent(self, event: object) -> None:  # noqa: N802 - Qt API
+        super().focusOutEvent(event)  # type: ignore[arg-type]
+        self.focusChanged.emit(False)
 
     def keyPressEvent(self, event: object) -> None:  # noqa: N802 - Qt API
         key = getattr(event, "key", lambda: None)()
@@ -156,10 +184,11 @@ class AgentDock(QFrame):
     send_requested = Signal(str)
     quick_prompt_requested = Signal(str)
     auxiliary_action_requested = Signal(str)
+    permission_mode_changed = Signal(str)
     stop_requested = Signal()
-    output_toggle_requested = Signal()
     action_requested = Signal(str, object)
     option_selected = Signal(str, str)
+    link_activated = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -171,6 +200,7 @@ class AgentDock(QFrame):
         self._status = "idle"
         self._events: list[dict[str, Any]] = []
         self._busy = False
+        self._send_blocked = False
         self._stream_event: dict[str, Any] | None = None
         self._stream_label: QLabel | None = None
         self._stream_status_label: QLabel | None = None
@@ -184,6 +214,9 @@ class AgentDock(QFrame):
         self._footer_key = "workflow.agent.footer"
         self._quick_prompt_keys: tuple[str, ...] = _QUICK_PROMPTS
         self._auxiliary_action = ""
+        self._permission_mode = "approve-reads"
+        self._permission_prompt_id = ""
+        self.permission_prompt_buttons: dict[str, QPushButton] = {}
         self._aux_popup: QFrame | None = None
         self._aux_filter_installed = False
         self._build_ui()
@@ -193,22 +226,24 @@ class AgentDock(QFrame):
     # ── layout ────────────────────────────────────────────────────────────
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 12, 14, 12)
-        layout.setSpacing(10)
+        layout.setContentsMargins(16, 12, 16, 12)
+        layout.setSpacing(8)
 
         header = QHBoxLayout()
         header.setContentsMargins(0, 0, 0, 0)
         header.setSpacing(8)
         self.agent_icon = QLabel("smart_toy", self)
         self.agent_icon.setObjectName("agentDockIcon")
-        self.agent_icon.setFont(icon_font(18))
-        self.agent_icon.setFixedSize(30, 30)
+        self.agent_icon.setFont(icon_font(17))
+        self.agent_icon.setFixedSize(24, 24)
         self.agent_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
         header.addWidget(self.agent_icon)
         titles = QVBoxLayout()
         titles.setContentsMargins(0, 0, 0, 0)
         titles.setSpacing(0)
-        self.title_label = make_label("", "title_small", parent=self)
+        self.title_label = make_label(
+            "", "title_small", parent=self, object_name="agentDockTitle"
+        )
         self.context_label = make_label(
             "", "body_small", color=M3["on_surface_variant"], parent=self
         )
@@ -218,20 +253,6 @@ class AgentDock(QFrame):
         self.status_chip = make_label("", "label_medium", parent=self)
         self.status_chip.setObjectName("statusTag")
         header.addWidget(self.status_chip, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.output_button = QPushButton("description", self)
-        self.output_button.setProperty("variant", "icon")
-        self.output_button.setFont(icon_font(18))
-        self.output_button.setFixedSize(30, 30)
-        self.output_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.output_button.clicked.connect(self.output_toggle_requested.emit)
-        header.addWidget(self.output_button)
-        self.stop_button = QPushButton("stop_circle", self)
-        self.stop_button.setProperty("variant", "icon")
-        self.stop_button.setFont(icon_font(18))
-        self.stop_button.setFixedSize(30, 30)
-        self.stop_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.stop_button.clicked.connect(self.stop_requested.emit)
-        header.addWidget(self.stop_button)
         layout.addLayout(header)
 
         self.scroll = QScrollArea(self)
@@ -244,8 +265,8 @@ class AgentDock(QFrame):
         self.feed = QWidget(self.scroll)
         self.feed.setObjectName("agentFeed")
         self.feed_layout = QVBoxLayout(self.feed)
-        self.feed_layout.setContentsMargins(0, 2, 2, 2)
-        self.feed_layout.setSpacing(8)
+        self.feed_layout.setContentsMargins(0, 4, 2, 4)
+        self.feed_layout.setSpacing(10)
         self.feed_layout.addStretch(1)
         self.scroll.setWidget(self.feed)
         scrollbar = self.scroll.verticalScrollBar()
@@ -254,12 +275,14 @@ class AgentDock(QFrame):
             scrollbar.rangeChanged.connect(self._on_feed_scroll_range)
         layout.addWidget(self.scroll, 1)
 
-        self.quick_row = QHBoxLayout()
+        self.quick_row_host = QWidget(self)
+        self.quick_row_host.setVisible(False)
+        self.quick_row = QHBoxLayout(self.quick_row_host)
         self.quick_row.setContentsMargins(0, 0, 0, 0)
         self.quick_row.setSpacing(6)
         self.quick_buttons: list[QPushButton] = []
         for index, key in enumerate(_QUICK_PROMPTS):
-            button = _compact_button("", "outlined", None, self)
+            button = _compact_button("", "outlined", None, self.quick_row_host)
             button.setProperty("quickPromptKey", key)
             button.clicked.connect(
                 lambda _checked=False, i=index: self._emit_quick_index(i)
@@ -267,11 +290,8 @@ class AgentDock(QFrame):
             self.quick_row.addWidget(button)
             self.quick_buttons.append(button)
         self.quick_row.addStretch(1)
-        layout.addLayout(self.quick_row)
+        layout.addWidget(self.quick_row_host)
 
-        composer = QHBoxLayout()
-        composer.setContentsMargins(0, 0, 0, 0)
-        composer.setSpacing(6)
         composer_field = QVBoxLayout()
         composer_field.setContentsMargins(0, 0, 0, 0)
         composer_field.setSpacing(6)
@@ -306,29 +326,101 @@ class AgentDock(QFrame):
         tag_row.addWidget(self.auxiliary_tag)
         tag_row.addStretch(1)
         composer_field.addLayout(tag_row)
-        self.input_field = _ChatInputEdit(self)
+
+        self.composer_frame = QFrame(self)
+        self.composer_frame.setObjectName("agentComposer")
+        self.composer_frame.setProperty("focused", "false")
+        input_layout = QVBoxLayout(self.composer_frame)
+        input_layout.setContentsMargins(0, 0, 0, 0)
+        input_layout.setSpacing(0)
+        self.permission_prompt = QFrame(self.composer_frame)
+        self.permission_prompt.setObjectName("agentPermissionPrompt")
+        self.permission_prompt.setAttribute(
+            Qt.WidgetAttribute.WA_StyledBackground, True
+        )
+        prompt_layout = QVBoxLayout(self.permission_prompt)
+        prompt_layout.setContentsMargins(10, 8, 10, 8)
+        prompt_layout.setSpacing(6)
+        prompt_header = QHBoxLayout()
+        prompt_header.setContentsMargins(0, 0, 0, 0)
+        prompt_header.setSpacing(6)
+        self.permission_prompt_icon = QLabel("help", self.permission_prompt)
+        self.permission_prompt_icon.setFont(icon_font(16))
+        set_label_color(self.permission_prompt_icon, M3["warning"])
+        prompt_header.addWidget(
+            self.permission_prompt_icon, 0, Qt.AlignmentFlag.AlignVCenter
+        )
+        self.permission_prompt_title = make_label(
+            "",
+            "label_medium",
+            parent=self.permission_prompt,
+            object_name="agentPermissionPromptTitle",
+        )
+        prompt_header.addWidget(self.permission_prompt_title, 1)
+        prompt_layout.addLayout(prompt_header)
+        self.permission_prompt_message = make_label(
+            "",
+            "body_small",
+            color=M3["on_surface_variant"],
+            parent=self.permission_prompt,
+            wrap=True,
+        )
+        self.permission_prompt_message.setObjectName("agentPermissionPromptMessage")
+        prompt_layout.addWidget(self.permission_prompt_message)
+        self.permission_prompt_options = QHBoxLayout()
+        self.permission_prompt_options.setContentsMargins(0, 0, 0, 0)
+        self.permission_prompt_options.setSpacing(6)
+        prompt_layout.addLayout(self.permission_prompt_options)
+        self.permission_prompt.hide()
+        input_layout.addWidget(self.permission_prompt)
+        self.input_field = _ChatInputEdit(self.composer_frame)
         self.input_field.setObjectName("agentInputField")
         input_font = make_font("body_medium")
         self.input_field.setFont(input_font)
         line_height = QFontMetrics(input_font).lineSpacing()
-        self.input_field.setFixedHeight(max(96, line_height * 4 + 22))
+        self.input_field.setFixedHeight(max(72, line_height * 3 + 16))
         self.input_field.returnPressed.connect(self._try_send)
         self.input_field.activated.connect(self._show_auxiliary_popup)
         self.input_field.dismissed.connect(self._hide_auxiliary_popup)
         self.input_field.textChanged.connect(self._on_input_text_changed)
-        composer_field.addWidget(self.input_field)
-        composer.addLayout(composer_field, 1)
-        self.send_button = QPushButton("send", self)
+        self.input_field.focusChanged.connect(self._on_input_focus_changed)
+        input_layout.addWidget(self.input_field)
+        toolbar = QHBoxLayout()
+        toolbar.setContentsMargins(10, 2, 8, 8)
+        toolbar.setSpacing(6)
+        self.permission_combo = MaterialComboBox(self.composer_frame, size="small")
+        self.permission_combo.setObjectName("agentPermissionModeCombo")
+        self.permission_combo.setMinimumWidth(150)
+        for mode, _label_key, _desc_key in _PERMISSION_MODES:
+            self.permission_combo.addItem("", mode)
+        default_index = self.permission_combo.findData("approve-reads")
+        if default_index >= 0:
+            self.permission_combo.setCurrentIndex(default_index)
+        self.permission_combo.currentIndexChanged.connect(
+            self._on_permission_mode_changed
+        )
+        toolbar.addWidget(self.permission_combo, 0, Qt.AlignmentFlag.AlignVCenter)
+        toolbar.addStretch(1)
+        self.send_button = QPushButton("send", self.composer_frame)
         self.send_button.setObjectName("agentSendButton")
         self.send_button.setProperty("variant", "primary")
-        self.send_button.setFont(icon_font(18))
-        self.send_button.setFixedSize(38, 36)
+        self.send_button.setProperty("action", "send")
+        self.send_button.setFont(icon_font(15))
+        self.send_button.setFixedSize(26, 26)
         self.send_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.send_button.clicked.connect(self._try_send)
-        composer.addWidget(self.send_button, 0, Qt.AlignmentFlag.AlignBottom)
-        layout.addLayout(composer)
+        self.send_button.clicked.connect(self._on_send_button_clicked)
+        toolbar.addWidget(self.send_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._composer_toolbar = toolbar
+        input_layout.addLayout(toolbar)
+        composer_field.addWidget(self.composer_frame)
+        layout.addLayout(composer_field)
         self.footer_label = make_label(
-            "", "body_small", color=M3["on_surface_variant"], parent=self, wrap=True
+            "",
+            "body_small",
+            color=M3["workspace_muted"],
+            parent=self,
+            object_name="workspaceFooterLabel",
+            wrap=True,
         )
         layout.addWidget(self.footer_label)
         self._build_auxiliary_popup()
@@ -426,6 +518,24 @@ class AgentDock(QFrame):
     def auxiliary_action(self) -> str:
         return self._auxiliary_action
 
+    @property
+    def permission_mode(self) -> str:
+        combo = getattr(self, "permission_combo", None)
+        if combo is not None:
+            data = combo.currentData()
+            if isinstance(data, str) and data:
+                return data
+        return self._permission_mode or "approve-reads"
+
+    def set_permission_mode(self, mode: str) -> None:
+        value = str(mode or "").strip().lower().replace("_", "-")
+        if value.startswith("--"):
+            value = value[2:]
+        index = self.permission_combo.findData(value)
+        if index < 0:
+            return
+        self.permission_combo.setCurrentIndex(index)
+
     def set_auxiliary_action(self, action: str) -> None:
         value = str(action or "")
         self._auxiliary_action = value if value in _AUXILIARY_BY_ACTION else ""
@@ -474,7 +584,25 @@ class AgentDock(QFrame):
             self._quick_prompt_keys = tuple(str(key) for key in quick_prompt_keys)
         for index, button in enumerate(self.quick_buttons):
             button.setVisible(index < len(self._quick_prompt_keys))
+        self.quick_row_host.setVisible(bool(self._quick_prompt_keys))
         self.retranslate()
+
+    def add_composer_tool(self, widget: QWidget) -> None:
+        """把外部持有的控件嵌入输入区工具栏，紧贴发送按钮左侧。
+
+        控件仍由调用方持有并填充数据，这里只负责挂载到 ``composer_frame``
+        的底部工具栏，保证与其他输入区控件同一行对齐。
+        """
+        toolbar = getattr(self, "_composer_toolbar", None)
+        if toolbar is None:
+            return
+        widget.setParent(self.composer_frame)
+        index = toolbar.indexOf(self.send_button)
+        if index < 0:
+            toolbar.addWidget(widget, 0, Qt.AlignmentFlag.AlignVCenter)
+        else:
+            toolbar.insertWidget(index, widget, 0, Qt.AlignmentFlag.AlignVCenter)
+        widget.show()
 
     def set_agent(self, agent_name: str) -> None:
         self._agent_name = str(agent_name or "")
@@ -507,6 +635,149 @@ class AgentDock(QFrame):
         self._stream_event = None
         self._feed_stick_bottom = True
         self._rebuild_feed()
+
+    def record_tool_call(self, group_id: str, tool: str) -> None:
+        """Append a tool call to the current turn's collapsible tool group."""
+        gid = str(group_id or "")
+        label = str(tool or "tool").strip() or "tool"
+        if not gid:
+            return
+        event = next(
+            (
+                item
+                for item in self._events
+                if isinstance(item, dict)
+                and item.get("type") == "tool_calls"
+                and str(item.get("id") or "") == gid
+            ),
+            None,
+        )
+        if event is None:
+            event = {
+                "type": "tool_calls",
+                "id": gid,
+                "tools": [],
+                "expanded": False,
+            }
+            self._events.append(event)
+        tools = event.get("tools")
+        if not isinstance(tools, list):
+            tools = []
+            event["tools"] = tools
+        tools.append({"label": label})
+        self._rebuild_feed()
+
+    def resolve_question(
+        self,
+        question_id: str,
+        selected: list[str],
+        *,
+        cancelled: bool = False,
+    ) -> bool:
+        """Close an inline question card and keep only the user's selected option(s)."""
+        qid = str(question_id or "")
+        if not qid:
+            return False
+        labels = [str(item) for item in (selected or []) if str(item).strip()]
+        updated = False
+        for event in self._events:
+            if (
+                isinstance(event, dict)
+                and event.get("type") == "question"
+                and str(event.get("id") or event.get("question_id") or "") == qid
+                and not event.get("resolved")
+            ):
+                event["resolved"] = True
+                event["cancelled"] = bool(cancelled)
+                event["selected"] = labels
+                event.pop("options", None)
+                updated = True
+        if updated:
+            self._rebuild_feed()
+        return updated
+
+    def set_permission_prompt(self, event: dict[str, Any] | None) -> None:
+        """Show the pending permission request in the composer input area."""
+        if not isinstance(event, dict):
+            self.clear_permission_prompt()
+            return
+        question_id = str(event.get("id") or event.get("question_id") or "")
+        if not question_id:
+            self.clear_permission_prompt()
+            return
+        self._permission_prompt_id = question_id
+        self.permission_prompt_title.setText(
+            str(event.get("title") or tr("workflow.agent.permission_title"))
+        )
+        message = str(event.get("text") or "")
+        self.permission_prompt_message.setText(message)
+        self.permission_prompt_message.setVisible(bool(message))
+        self._clear_permission_prompt_options()
+        options = event.get("options")
+        if isinstance(options, list):
+            for option in options:
+                if not isinstance(option, dict):
+                    continue
+                label = str(option.get("label") or option.get("id") or "")
+                option_id = str(option.get("id") or label)
+                if not label or not option_id:
+                    continue
+                button = make_button(
+                    label,
+                    "outlined",
+                    None,
+                    parent=self.permission_prompt,
+                    object_name=f"agentPermissionOption_{option_id}",
+                )
+                button.setProperty("compact", "true")
+                button.clicked.connect(
+                    lambda _checked=False, q=question_id, o=option_id: self.option_selected.emit(
+                        q, o
+                    )
+                )
+                self.permission_prompt_options.addWidget(button)
+                self.permission_prompt_buttons[option_id] = button
+        self.permission_prompt_options.addStretch(1)
+        self.permission_prompt.show()
+
+    def clear_permission_prompt(self, question_id: str = "") -> None:
+        target = str(question_id or "")
+        if target and target != self._permission_prompt_id:
+            return
+        self._permission_prompt_id = ""
+        self._clear_permission_prompt_options()
+        self.permission_prompt.hide()
+
+    def _clear_permission_prompt_options(self) -> None:
+        self.permission_prompt_buttons = {}
+        _clear_layout(self.permission_prompt_options)
+
+    def _sync_permission_prompt(self) -> None:
+        event = next(
+            (
+                item
+                for item in self._events
+                if isinstance(item, dict)
+                and item.get("type") == "question"
+                and (
+                    str(item.get("operation") or "") == "agent.permission"
+                    or str(item.get("kind") or "") == "permission"
+                )
+                and not item.get("resolved")
+            ),
+            None,
+        )
+        if event is None:
+            self.clear_permission_prompt()
+            return
+        question_id = str(event.get("id") or event.get("question_id") or "")
+        if (
+            question_id
+            and question_id == self._permission_prompt_id
+            and self.permission_prompt.isVisible()
+        ):
+            return
+        self.set_permission_prompt(event)
 
     def start_agent_output(self, agent_name: str = "") -> None:
         """Append a live agent output block and stream subsequent output into it."""
@@ -686,7 +957,6 @@ class AgentDock(QFrame):
         if self._busy:
             self._hide_auxiliary_popup()
         self._sync_composer()
-        self.stop_button.setEnabled(self._busy)
 
     # ── header / composer ─────────────────────────────────────────────────
     def _render_header(self) -> None:
@@ -702,19 +972,55 @@ class AgentDock(QFrame):
             "statusTagTone", _STATUS_TONES.get(self._status, "neutral")
         )
         repolish(self.status_chip)
-        self.output_button.setToolTip(tr("workflow.agent.toggle_output"))
-        self.output_button.setAccessibleName(tr("workflow.agent.toggle_output"))
-        self.stop_button.setToolTip(tr("workflow.agent.stop"))
-        self.stop_button.setAccessibleName(tr("workflow.agent.stop"))
-        self.stop_button.setEnabled(self._busy)
-        if self._status == "running":
-            self.stop_button.setVisible(True)
-        else:
-            self.stop_button.setVisible(self._busy)
 
     def _on_input_text_changed(self) -> None:
         self._sync_composer()
         self._hide_auxiliary_popup()
+
+    def _on_input_focus_changed(self, focused: bool) -> None:
+        if getattr(self, "composer_frame", None) is None:
+            return
+        self.composer_frame.setProperty("focused", "true" if focused else "false")
+        repolish(self.composer_frame)
+
+    def _refresh_permission_combo(self) -> None:
+        combo = getattr(self, "permission_combo", None)
+        if combo is None:
+            return
+        combo.blockSignals(True)
+        try:
+            for index, (mode, label_key, desc_key) in enumerate(_PERMISSION_MODES):
+                item_index = combo.findData(mode)
+                if item_index < 0:
+                    continue
+                combo.setItemText(item_index, tr(label_key))
+                combo.setItemData(
+                    item_index,
+                    tr(desc_key),
+                    Qt.ItemDataRole.ToolTipRole,
+                )
+            display_index = combo.findData(self.permission_mode)
+            if display_index >= 0:
+                combo.setCurrentIndex(display_index)
+        finally:
+            combo.blockSignals(False)
+        self._update_permission_combo_tooltip()
+
+    def _update_permission_combo_tooltip(self) -> None:
+        combo = getattr(self, "permission_combo", None)
+        if combo is None:
+            return
+        tooltip = tr("workflow.agent.permission_mode_tooltip")
+        combo.setToolTip(tooltip)
+        combo.setAccessibleName(tr("workflow.agent.permission_mode"))
+
+    def _on_permission_mode_changed(self, _index: int = -1) -> None:
+        mode = self.permission_mode
+        changed = mode != self._permission_mode
+        self._permission_mode = mode
+        self._update_permission_combo_tooltip()
+        if changed:
+            self.permission_mode_changed.emit(mode)
 
     def _render_auxiliary_tag(self) -> None:
         action = self._auxiliary_action
@@ -728,15 +1034,42 @@ class AgentDock(QFrame):
         self.auxiliary_tag.setAccessibleName(tr(title_key))
         self.auxiliary_tag.show()
 
+    def set_send_blocked(self, blocked: bool) -> None:
+        """Block sending while the conversation has no working project."""
+        self._send_blocked = bool(blocked)
+        self._sync_composer()
+
     def _sync_composer(self) -> None:
         has_content = bool(self.input_field.text().strip()) or bool(
             self._auxiliary_action
         )
-        self.send_button.setEnabled(has_content and not self._busy)
+        if self._send_blocked:
+            has_content = False
         self.input_field.setEnabled(not self._busy)
+        # Permission scope can be changed while a turn is running; the
+        # controller forwards the change to the active structured turn.
+        self.permission_combo.setEnabled(True)
         self.auxiliary_tag_remove.setEnabled(not self._busy)
-        self.send_button.setToolTip(tr("workflow.agent.send"))
-        self.send_button.setAccessibleName(tr("workflow.agent.send"))
+        if self._busy:
+            # Running: the send action becomes a stop action in place.
+            self.send_button.setText("stop")
+            self.send_button.setProperty("action", "stop")
+            self.send_button.setEnabled(True)
+            tooltip = tr("workflow.agent.stop")
+        else:
+            self.send_button.setText("send")
+            self.send_button.setProperty("action", "send")
+            self.send_button.setEnabled(has_content)
+            tooltip = tr("workflow.agent.send")
+        repolish(self.send_button)
+        self.send_button.setToolTip(tooltip)
+        self.send_button.setAccessibleName(tooltip)
+
+    def _on_send_button_clicked(self) -> None:
+        if self._busy:
+            self.stop_requested.emit()
+            return
+        self._try_send()
 
     def _show_auxiliary_popup(self) -> None:
         popup = self._aux_popup
@@ -776,14 +1109,15 @@ class AgentDock(QFrame):
             1,
             layout.sizeHint().height() if layout is not None else popup.sizeHint().height(),
         )
-        x = self.input_field.x()
+        origin = self.input_field.mapTo(self, QPoint(0, 0))
+        x = origin.x()
         if x + width > self.width() - 8:
             x = max(8, self.width() - width - 8)
-        y = self.input_field.y() - height - 10
+        y = origin.y() - height - 10
         if y < 8:
             y = min(
                 self.height() - height - 8,
-                self.input_field.y() + self.input_field.height() + 10,
+                origin.y() + self.input_field.height() + 10,
             )
         popup.setGeometry(x, max(8, y), width, height)
 
@@ -801,7 +1135,7 @@ class AgentDock(QFrame):
     def _try_send(self) -> None:
         typed = self.input_field.text().strip()
         action = self._auxiliary_action
-        if self._busy:
+        if self._busy or self._send_blocked:
             return
         message = typed
         prompt_key = _AUXILIARY_PROMPT_KEYS.get(action)
@@ -834,7 +1168,10 @@ class AgentDock(QFrame):
     def _scroll_feed_to_bottom(self) -> None:
         if not self._feed_stick_bottom:
             return
-        bar = self.scroll.verticalScrollBar()
+        try:
+            bar = self.scroll.verticalScrollBar()
+        except RuntimeError:
+            return  # 控件已销毁，忽略延迟回调
         if bar is None:
             return
         self._suppress_feed_scroll = True
@@ -875,7 +1212,7 @@ class AgentDock(QFrame):
                     align=Qt.AlignmentFlag.AlignCenter,
                 )
                 self.empty_label.setText(tr(self._empty_key))
-                self.feed_layout.addSpacing(40)
+                self.feed_layout.addSpacing(28)
                 self.feed_layout.addWidget(self.empty_label)
                 self.feed_layout.addStretch(1)
             else:
@@ -886,6 +1223,7 @@ class AgentDock(QFrame):
                 self.feed_layout.addStretch(1)
         finally:
             self._suppress_feed_scroll = False
+        self._sync_permission_prompt()
         self._feed_stick_bottom = sticky
         if sticky:
             QTimer.singleShot(0, self._scroll_feed_to_bottom)
@@ -900,6 +1238,8 @@ class AgentDock(QFrame):
             return self._build_agent_card(event)
         if kind == "question":
             return self._build_question_card(event)
+        if kind == "tool_calls":
+            return self._build_tool_calls_card(event)
         if kind == "gate":
             return self._build_gate_card(event)
         if kind == "stream":
@@ -913,26 +1253,29 @@ class AgentDock(QFrame):
     def _build_user_bubble(self, text: str) -> QWidget:
         row = QWidget(self.feed)
         layout = QHBoxLayout(row)
-        layout.setContentsMargins(44, 0, 0, 0)
+        layout.setContentsMargins(64, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addStretch(1)
         bubble = QFrame(row)
         bubble.setObjectName("agentUserBubble")
+        bubble.setMaximumWidth(620)
         bubble_layout = QVBoxLayout(bubble)
-        bubble_layout.setContentsMargins(12, 8, 12, 8)
+        bubble_layout.setContentsMargins(10, 7, 10, 7)
         label = make_label(text, "body_medium", parent=bubble, wrap=True)
         bubble_layout.addWidget(label)
-        layout.addWidget(bubble, 1)
+        layout.addWidget(bubble, 0)
         return row
 
     def _build_agent_card(self, event: dict[str, Any]) -> QWidget:
         card = QFrame(self.feed)
         card.setObjectName("agentMessageCard")
         outer = QHBoxLayout(card)
-        outer.setContentsMargins(10, 8, 10, 8)
+        outer.setContentsMargins(0, 2, 0, 2)
         outer.setSpacing(8)
         avatar = QLabel("smart_toy", card)
         avatar.setObjectName("agentMessageAvatar")
         avatar.setFont(icon_font(16))
-        avatar.setFixedSize(26, 26)
+        avatar.setFixedSize(22, 22)
         avatar.setAlignment(Qt.AlignmentFlag.AlignCenter)
         outer.addWidget(avatar, 0, Qt.AlignmentFlag.AlignTop)
         column = QVBoxLayout()
@@ -954,11 +1297,16 @@ class AgentDock(QFrame):
         meta.addWidget(time_label)
         meta.addStretch(1)
         column.addLayout(meta)
-        body = make_label(
-            str(event.get("text") or ""), "body_small", parent=card, wrap=True
-        )
+        body = make_label("", "body_small", parent=card, wrap=True)
         body.setObjectName("agentReplyText")
-        body.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        body.setTextFormat(Qt.TextFormat.RichText)
+        body.setText(render_markdown(str(event.get("text") or "")))
+        body.setOpenExternalLinks(False)
+        body.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+            | Qt.TextInteractionFlag.LinksAccessibleByMouse
+        )
+        body.linkActivated.connect(self.link_activated.emit)
         column.addWidget(body)
         actions = event.get("actions")
         if isinstance(actions, list) and actions:
@@ -967,17 +1315,32 @@ class AgentDock(QFrame):
         return card
 
     def _build_question_card(self, event: dict[str, Any]) -> QWidget:
+        if (
+            str(event.get("operation") or "") == "agent.permission"
+            or str(event.get("kind") or "") == "permission"
+        ):
+            return self._build_permission_card(event)
+        resolved = bool(event.get("resolved"))
+        cancelled = bool(event.get("cancelled"))
         card = QFrame(self.feed)
         card.setObjectName("agentQuestionCard")
+        card.setProperty("resolved", "true" if resolved else "false")
         layout = QVBoxLayout(card)
         layout.setContentsMargins(12, 10, 12, 10)
         layout.setSpacing(6)
         header = QHBoxLayout()
         header.setContentsMargins(0, 0, 0, 0)
         header.setSpacing(6)
-        icon = QLabel("help", card)
+        icon = QLabel(
+            "cancel" if cancelled else ("check_circle" if resolved else "help"), card
+        )
         icon.setFont(icon_font(18))
-        set_label_color(icon, M3["warning"])
+        if cancelled:
+            set_label_color(icon, M3["on_surface_variant"])
+        elif resolved:
+            set_label_color(icon, M3["success"])
+        else:
+            set_label_color(icon, M3["warning"])
         header.addWidget(icon)
         title = make_label(
             str(event.get("title") or tr("workflow.agent.question_title")),
@@ -987,6 +1350,36 @@ class AgentDock(QFrame):
         header.addWidget(title)
         header.addStretch(1)
         layout.addLayout(header)
+        if resolved:
+            selected = event.get("selected")
+            labels = (
+                [str(item) for item in selected if str(item).strip()]
+                if isinstance(selected, list)
+                else []
+            )
+            if cancelled:
+                layout.addWidget(
+                    make_label(
+                        tr("workflow.agent.question_cancelled"),
+                        "body_small",
+                        color=M3["on_surface_variant"],
+                        parent=card,
+                        wrap=True,
+                    )
+                )
+            for label in labels:
+                row = QHBoxLayout()
+                row.setContentsMargins(0, 0, 0, 0)
+                row.setSpacing(6)
+                check = QLabel("check", card)
+                check.setFont(icon_font(16))
+                set_label_color(check, M3["success"])
+                row.addWidget(check, 0, Qt.AlignmentFlag.AlignVCenter)
+                row.addWidget(
+                    make_label(label, "body_medium", parent=card, wrap=True), 1
+                )
+                layout.addLayout(row)
+            return card
         if event.get("text"):
             layout.addWidget(
                 make_label(str(event.get("text")), "body_small", parent=card, wrap=True)
@@ -1015,14 +1408,260 @@ class AgentDock(QFrame):
                 layout.addWidget(button)
         return card
 
+    def _build_permission_card(self, event: dict[str, Any]) -> QWidget:
+        resolved = bool(event.get("resolved"))
+        cancelled = bool(event.get("cancelled"))
+        expanded = bool(event.get("expanded"))
+        selected = event.get("selected")
+        labels = (
+            [str(item) for item in selected if str(item).strip()]
+            if isinstance(selected, list)
+            else []
+        )
+        title = str(event.get("title") or tr("workflow.agent.permission_title"))
+        if cancelled:
+            summary_text = f"{title} · {tr('workflow.agent.question_cancelled')}"
+        elif resolved:
+            summary_text = (
+                f"{title} · {', '.join(labels)}" if labels else title
+            )
+        else:
+            summary_text = f"{title} · {tr('workflow.agent.permission_waiting')}"
+        card = QFrame(self.feed)
+        card.setObjectName("agentPermissionCard")
+        card.setProperty("resolved", "true" if resolved else "false")
+        card.setProperty("expanded", "true" if expanded else "false")
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(2)
+        toggle = QPushButton(card)
+        toggle.setObjectName("agentPermissionToggle")
+        toggle.setProperty("variant", "ghost")
+        toggle.setProperty("compact", "true")
+        toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        toggle.setFixedHeight(28)
+        header = QHBoxLayout(toggle)
+        header.setContentsMargins(4, 0, 4, 0)
+        header.setSpacing(6)
+        icon = QLabel(
+            "cancel" if cancelled else ("check_circle" if resolved else "help"),
+            toggle,
+        )
+        icon.setFont(icon_font(16))
+        if cancelled:
+            set_label_color(icon, M3["on_surface_variant"])
+        elif resolved:
+            set_label_color(icon, M3["success"])
+        else:
+            set_label_color(icon, M3["warning"])
+        icon.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        header.addWidget(icon)
+        summary = make_label(
+            summary_text,
+            "body_small",
+            color=M3["on_surface_variant"],
+            parent=toggle,
+        )
+        summary.setWordWrap(False)
+        summary.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
+        summary.setToolTip(summary_text)
+        summary.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        header.addWidget(summary, 1)
+        chevron = QLabel("expand_less" if expanded else "expand_more", toggle)
+        chevron.setFont(icon_font(18))
+        set_label_color(chevron, M3["on_surface_variant"])
+        chevron.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        header.addWidget(chevron)
+        layout.addWidget(toggle)
+        detail_host = QWidget(card)
+        detail_host.setObjectName("agentPermissionDetails")
+        details = QVBoxLayout(detail_host)
+        details.setContentsMargins(26, 0, 4, 4)
+        details.setSpacing(2)
+        if event.get("text"):
+            details.addWidget(
+                make_label(
+                    str(event.get("text")),
+                    "body_small",
+                    color=M3["on_surface_variant"],
+                    parent=detail_host,
+                    wrap=True,
+                )
+            )
+        if resolved:
+            if cancelled:
+                details.addWidget(
+                    make_label(
+                        tr("workflow.agent.question_cancelled"),
+                        "body_small",
+                        color=M3["on_surface_variant"],
+                        parent=detail_host,
+                        wrap=True,
+                    )
+                )
+            for label in labels:
+                row = QHBoxLayout()
+                row.setContentsMargins(0, 0, 0, 0)
+                row.setSpacing(6)
+                check = QLabel("check", detail_host)
+                check.setFont(icon_font(16))
+                set_label_color(check, M3["success"])
+                row.addWidget(check, 0, Qt.AlignmentFlag.AlignVCenter)
+                row.addWidget(
+                    make_label(label, "body_medium", parent=detail_host, wrap=True),
+                    1,
+                )
+                details.addLayout(row)
+        else:
+            details.addWidget(
+                make_label(
+                    tr("workflow.agent.permission_choose_hint"),
+                    "body_small",
+                    color=M3["on_surface_variant"],
+                    parent=detail_host,
+                    wrap=True,
+                )
+            )
+        detail_host.setVisible(expanded)
+        layout.addWidget(detail_host)
+
+        def apply_state(value: bool) -> None:
+            event["expanded"] = bool(value)
+            detail_host.setVisible(bool(value))
+            chevron.setText("expand_less" if value else "expand_more")
+            card.setProperty("expanded", "true" if value else "false")
+            repolish(card)
+            tooltip = tr(
+                "workflow.agent.permission_collapse"
+                if value
+                else "workflow.agent.permission_expand"
+            )
+            toggle.setToolTip(tooltip)
+            toggle.setAccessibleName(tooltip)
+
+        def toggle_clicked(_checked: bool = False) -> None:
+            apply_state(not bool(event.get("expanded")))
+
+        apply_state(expanded)
+        toggle.clicked.connect(toggle_clicked)
+        return card
+
+    def _build_tool_calls_card(self, event: dict[str, Any]) -> QWidget:
+        raw_tools = event.get("tools") if isinstance(event.get("tools"), list) else []
+        labels: list[str] = []
+        for item in raw_tools:
+            if isinstance(item, dict):
+                label = str(item.get("label") or item.get("name") or "").strip()
+            else:
+                label = str(item or "").strip()
+            if label:
+                labels.append(label)
+        if len(labels) < 2:
+            return self._build_activity_row(
+                {
+                    "icon": "build",
+                    "text": tr(
+                        "workflow.agent.tool_call",
+                        tool=labels[0] if labels else "tool",
+                    ),
+                }
+            )
+        expanded = bool(event.get("expanded"))
+        card = QFrame(self.feed)
+        card.setObjectName("agentToolGroupCard")
+        card.setProperty("expanded", "true" if expanded else "false")
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(2)
+        toggle = QPushButton(card)
+        toggle.setObjectName("agentToolGroupToggle")
+        toggle.setProperty("variant", "ghost")
+        toggle.setProperty("compact", "true")
+        toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        toggle.setFixedHeight(28)
+        header = QHBoxLayout(toggle)
+        header.setContentsMargins(4, 0, 4, 0)
+        header.setSpacing(6)
+        icon = QLabel("build", toggle)
+        icon.setFont(icon_font(16))
+        set_label_color(icon, M3["on_surface_variant"])
+        icon.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        header.addWidget(icon)
+        summary = make_label(
+            tr("workflow.agent.tool_calls_summary", count=len(labels)),
+            "body_small",
+            color=M3["on_surface_variant"],
+            parent=toggle,
+        )
+        summary.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        header.addWidget(summary)
+        header.addStretch(1)
+        chevron = QLabel("expand_less" if expanded else "expand_more", toggle)
+        chevron.setFont(icon_font(18))
+        set_label_color(chevron, M3["on_surface_variant"])
+        chevron.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        header.addWidget(chevron)
+        layout.addWidget(toggle)
+        detail_host = QWidget(card)
+        detail_host.setObjectName("agentToolGroupDetails")
+        details = QVBoxLayout(detail_host)
+        details.setContentsMargins(26, 0, 4, 4)
+        details.setSpacing(2)
+        for label in labels:
+            item = QWidget(detail_host)
+            item.setObjectName("agentToolCallRow")
+            item_layout = QHBoxLayout(item)
+            item_layout.setContentsMargins(0, 0, 0, 0)
+            item_layout.setSpacing(6)
+            dot = QLabel("build", item)
+            dot.setFont(icon_font(14))
+            set_label_color(dot, M3["on_surface_variant"])
+            item_layout.addWidget(dot, 0, Qt.AlignmentFlag.AlignTop)
+            item_layout.addWidget(
+                make_label(
+                    tr("workflow.agent.tool_call", tool=label),
+                    "body_small",
+                    color=M3["on_surface_variant"],
+                    parent=item,
+                    wrap=True,
+                ),
+                1,
+            )
+            details.addWidget(item)
+        detail_host.setVisible(expanded)
+        layout.addWidget(detail_host)
+
+        def apply_state(value: bool) -> None:
+            event["expanded"] = bool(value)
+            detail_host.setVisible(bool(value))
+            chevron.setText("expand_less" if value else "expand_more")
+            card.setProperty("expanded", "true" if value else "false")
+            repolish(card)
+            tooltip = tr(
+                "workflow.agent.tool_calls_collapse"
+                if value
+                else "workflow.agent.tool_calls_expand"
+            )
+            toggle.setToolTip(tooltip)
+            toggle.setAccessibleName(tooltip)
+
+        def toggle_clicked(_checked: bool = False) -> None:
+            apply_state(not bool(event.get("expanded")))
+
+        apply_state(expanded)
+        toggle.clicked.connect(toggle_clicked)
+        return card
+
     def _build_gate_card(self, event: dict[str, Any]) -> QWidget:
         ok = bool(event.get("ok"))
         card = QFrame(self.feed)
         card.setObjectName("agentGateCard")
         card.setProperty("tone", "success" if ok else "error")
         layout = QVBoxLayout(card)
-        layout.setContentsMargins(10, 8, 10, 8)
-        layout.setSpacing(4)
+        layout.setContentsMargins(10, 6, 10, 6)
+        layout.setSpacing(3)
         header = QHBoxLayout()
         header.setContentsMargins(0, 0, 0, 0)
         header.setSpacing(6)
@@ -1052,12 +1691,12 @@ class AgentDock(QFrame):
         card = QFrame(self.feed)
         card.setObjectName("agentMessageCard")
         outer = QHBoxLayout(card)
-        outer.setContentsMargins(10, 8, 10, 8)
+        outer.setContentsMargins(0, 2, 0, 2)
         outer.setSpacing(8)
         avatar = QLabel("smart_toy", card)
         avatar.setObjectName("agentMessageAvatar")
         avatar.setFont(icon_font(16))
-        avatar.setFixedSize(26, 26)
+        avatar.setFixedSize(22, 22)
         avatar.setAlignment(Qt.AlignmentFlag.AlignCenter)
         outer.addWidget(avatar, 0, Qt.AlignmentFlag.AlignTop)
         column = QVBoxLayout()
@@ -1239,6 +1878,7 @@ class AgentDock(QFrame):
             button.setText(tr(key) if key else "")
         self.input_field.setPlaceholderText(tr(self._placeholder_key))
         self.input_field.setAccessibleName(tr(self._input_label_key))
+        self._refresh_permission_combo()
         self.auxiliary_tag_remove.setToolTip(tr("common.close"))
         self.auxiliary_tag_remove.setAccessibleName(tr("common.close"))
         self._render_auxiliary_tag()

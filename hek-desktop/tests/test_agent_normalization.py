@@ -25,7 +25,7 @@ def _wait(predicate, timeout: float = 3.0) -> bool:
         QApplication.processEvents()
         if predicate():
             return True
-        time.sleep(0.005)
+        time.sleep(0.001)
     QApplication.processEvents()
     return bool(predicate())
 
@@ -221,6 +221,7 @@ class AgentNormalizeDialogTests(unittest.TestCase):
     def test_request_dialog_renders_agent_normalize_findings_localized(self) -> None:
         from hek_desktop.components.desktop_requests import RequestDialog
 
+        set_language("en")
         dialog = RequestDialog()
         self.addCleanup(dialog.deleteLater)
         dialog.set_request(self._request())
@@ -230,11 +231,35 @@ class AgentNormalizeDialogTests(unittest.TestCase):
         self.assertIn("mcp-orchestrator", detail)
         self.assertIn(".mcp.json", detail)
         self.assertIn(".agents/skills", detail)
+        self.assertEqual(dialog.decline_button.text(), "Ignore")
+        self.assertIn("next HEK update", dialog.helper_label.text())
         self.assertTrue(dialog.confirm_button.isEnabled())
         set_language("zh-CN")
         self.assertEqual(dialog.windowTitle(), "确认 HEK Agent 配置归一化")
         self.assertIn("Agent：claude, codex", dialog.detail_label.text())
+        self.assertEqual(dialog.decline_button.text(), "忽略")
+        self.assertIn("下次 HEK 版本更新", dialog.helper_label.text())
         self.assertTrue(tr("desktop_request.completed_agent_normalize"))
+
+    def test_desktop_session_env_exposes_desktop_version(self) -> None:
+        from hek_desktop import __version__ as desktop_version
+        from hek_desktop.services.desktop_request_service import DesktopRequestService
+
+        class FakeRequests:
+            def create_desktop_session(self, root, *, kind="terminal", workspace_id=None):
+                return {
+                    "session_id": "ds-test",
+                    "env": {
+                        "HEK_DESKTOP_SESSION_ID": "ds-test",
+                        "HEK_DESKTOP_SESSION_TOKEN": "token",
+                    },
+                }
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "session"
+            root.mkdir()
+            session = DesktopRequestService(requests=FakeRequests()).create_session(root)
+            self.assertEqual(session["env"]["HEK_DESKTOP_VERSION"], desktop_version)
 
     def test_request_flow_confirms_agent_normalize_request(self) -> None:
         from hek_desktop.components.desktop_requests import RequestDialog

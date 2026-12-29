@@ -61,8 +61,8 @@ class ToolTag(QFrame):
         self.name = name
         self.status_text = status_text
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(8, 2, 8, 2)
-        layout.setSpacing(5)
+        layout.setContentsMargins(6, 2, 6, 2)
+        layout.setSpacing(4)
         self.icon_label = _IconLabel(tool_key, self)
         self.text_label = make_label(status_text, "label_medium", parent=self)
         self.text_label.setObjectName("envToolText")
@@ -89,7 +89,7 @@ class LoadingTag(QFrame):
         self.tool_key = tool_key
         self.name = name
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(8, 2, 8, 2)
+        layout.setContentsMargins(6, 2, 6, 2)
         layout.setSpacing(4)
         self.icon_label = _IconLabel(tool_key, self)
         self.spinner = RingSpinner(12, 2.0, self)

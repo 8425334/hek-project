@@ -232,7 +232,11 @@ def migration_required(root: Path) -> Diagnostic | None:
     return None
 
 
-def detect(root: Path | str) -> dict[str, Any]:
+def detect(
+    root: Path | str,
+    *,
+    adapter: OpenSpecAdapter | None = None,
+) -> dict[str, Any]:
     """Read-only project state classification and recommended action."""
     root = Path(root).resolve()
     inspection = inspect_project(root)
@@ -279,11 +283,11 @@ def detect(root: Path | str) -> dict[str, Any]:
         if recursion_guard and not recoverable_identity and state not in ("legacy", "relayout"):
             state = "legacy"
     stacks = detect_stacks(root) if root.is_dir() else {"detected": [], "evidence": [], "domains": {}}
-    adapter = OpenSpecAdapter()
+    probe_adapter = adapter or OpenSpecAdapter()
     prerequisites = {
         "git": {"available": is_git_repo(root) if root.is_dir() else False},
-        "node": adapter.probe_node().to_dict(),
-        "openspec": adapter.probe_openspec().to_dict(),
+        "node": probe_adapter.probe_node(use_cache=True).to_dict(),
+        "openspec": probe_adapter.probe_openspec(use_cache=True).to_dict(),
     }
     recommended = []
     if state == "fresh":
@@ -1387,7 +1391,7 @@ def handoff(
             "Use the onboarding state machine via MCP: call `hek_onboarding_state_show`; if a "
             "state file exists, advance allowed transitions (for example verifying -> ready) via `hek_onboarding_state_set` and finish at `ready` after "
             "`hek_project_check` returns ok; if no state file exists, continue without creating one. "
-            "When a user choice is needed in this Desktop terminal session, call `hek_ask_user` and poll `hek_desktop_request_status`; if it returns `desktop.channel-unavailable`, fall back to normal conversation. "
+            "When user input is needed in this Desktop session, use the active agent protocol's native question mechanism (ACP elicitation or Claude AskUserQuestion); do not use MCP tools for user communication. "
             "Never directly edit HEK-managed agent configuration files (MCP settings, hook settings, managed root entry content, managed Skill/schema files); agent configuration drift is discovered automatically by HEK MCP and confirmed by the user in HEK Desktop, inspect it read-only with `hek_agent_status`. "
             "Summary: report changed files and `hek_project_check` results."
         )
@@ -1413,7 +1417,7 @@ def handoff(
             "All `.hek/kit/**` entries in manifests are logical Core-hosted asset paths, not project files: never try to read `.hek/kit/**` from disk; read the engineering Skill only through HEK MCP (`hek_skill_read` or `hek://skill/engineering`). "
             "Never edit .hek/state/agent-onboarding.json manually. Before non-trivial code changes read the engineering "
             f"Skill via HEK MCP (resource {skill} or tool hek_skill_read) and follow it. "
-            "When a user choice is needed in this Desktop terminal session, call `hek_ask_user` and poll `hek_desktop_request_status`; if it returns `desktop.channel-unavailable`, fall back to normal conversation. "
+            "When user input is needed in this Desktop session, use the active agent protocol's native question mechanism (ACP elicitation or Claude AskUserQuestion); do not use MCP tools for user communication. "
             "Never directly edit HEK-managed agent configuration files (MCP settings, hook settings, managed root entry content, managed Skill/schema files); agent configuration drift is discovered automatically by HEK MCP and confirmed by the user in HEK Desktop, inspect it read-only with `hek_agent_status`."
         )
         instructions = [
@@ -1453,7 +1457,6 @@ def handoff(
                 "hek_onboarding_state_show",
                 "hek_onboarding_state_begin",
                 "hek_onboarding_state_set",
-                "hek_ask_user",
                 "hek_desktop_request_status",
                 "hek_agent_status",
                 "hek_gates_run",

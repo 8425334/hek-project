@@ -36,7 +36,7 @@ def _wait(predicate, timeout: float = 3.0) -> bool:
         QApplication.processEvents()
         if predicate():
             return True
-        time.sleep(0.005)
+        time.sleep(0.001)
     QApplication.processEvents()
     return bool(predicate())
 
@@ -726,7 +726,14 @@ class V2DesktopTests(unittest.TestCase):
         self.assertTrue(_wait(lambda: page.state == "ready"))
         self._row_for(page, workspace.workspace_id).enter_button.click()
         hub = window.project_hub_controller
-        self.assertTrue(_wait(lambda: hub.dialog is not None and hub.scope is not None))
+        self.assertTrue(
+            _wait(
+                lambda: hub.dialog is not None
+                and hub.scope is not None
+                and len(preflight.calls) >= 1
+                and not hub.page.status_spinner.spinning
+            )
+        )
         dialog = hub.dialog
         assert dialog is not None
         self.assertIs(dialog, window.workspace_chat_page)
@@ -742,6 +749,7 @@ class V2DesktopTests(unittest.TestCase):
         self.assertEqual(dialog.back_button.toolTip(), "Back")
         self.assertFalse(dialog.status_spinner.spinning)
         self.assertTrue(dialog.status_spinner.isHidden())
+        self.assertFalse(dialog.refresh_button.isHidden())
         dialog.back_button.click()
         self.assertTrue(
             _wait(
@@ -760,7 +768,6 @@ class V2DesktopTests(unittest.TestCase):
         workspace = self.service.create_workspace("PreflightSpinner", str(root))
         gate = threading.Event()
         started = threading.Event()
-        self.addCleanup(gate.set)
 
         def handler(_path, _workspace_id, _agent):
             started.set()
@@ -775,19 +782,185 @@ class V2DesktopTests(unittest.TestCase):
 
         preflight = FakePreflightService(handler=handler)
         window = self._make_window(preflight_service=preflight)
+        self.addCleanup(gate.set)
         page = window.workspace_list_page
         self.assertTrue(_wait(lambda: page.state == "ready"))
         self._row_for(page, workspace.workspace_id).enter_button.click()
         hub = window.project_hub_controller
         self.assertTrue(_wait(lambda: started.is_set()))
         self.assertEqual(window.navigator.current, PageKey.WORKSPACE_CHAT)
-        self.assertEqual(hub.page.status_label.text(), "Checking and updating HEK environment…")
+        self.assertIn("HEK 2.0.0", hub.page.status_label.text())
         self.assertTrue(hub.page.status_spinner.spinning)
         self.assertFalse(hub.page.status_spinner.isHidden())
+        self.assertTrue(hub.page.refresh_button.isHidden())
+        # HEK detection runs in the background and never disables the page or
+        # the chat composer while it is still waiting.
+        self.assertTrue(hub.page.chat_dock.isEnabled())
+        self.assertTrue(hub.page.chat_dock.input_field.isEnabled())
+        self.assertTrue(hub.page.new_conversation_button.isEnabled())
         gate.set()
         self.assertTrue(_wait(lambda: hub.scope is not None))
-        self.assertFalse(hub.page.status_spinner.spinning)
+        self.assertTrue(_wait(lambda: not hub.page.status_spinner.spinning))
         self.assertTrue(hub.page.status_spinner.isHidden())
+        self.assertFalse(hub.page.refresh_button.isHidden())
+        self.assertTrue(hub.page.chat_dock.isEnabled())
+        self.assertIn("HEK 2.0.0", hub.page.status_label.text())
+        hub.page.back_button.click()
+        self.assertTrue(_wait(lambda: hub.dialog is None))
+
+    def test_workspace_preflight_loads_once_until_manual_refresh(self) -> None:
+        from hek_desktop.navigation import PageKey
+
+        root = self.tmp_path / "preflight-cache"
+        (root / ".git").mkdir(parents=True)
+        (root / ".hek").mkdir()
+        (root / ".hek" / "VERSION").write_text("2.0.0", encoding="utf-8")
+        workspace = self.service.create_workspace("PreflightCache", str(root))
+        preflight = FakePreflightService()
+        window = self._make_window(preflight_service=preflight)
+        page = window.workspace_list_page
+        self.assertTrue(_wait(lambda: page.state == "ready"))
+        self._row_for(page, workspace.workspace_id).enter_button.click()
+        hub = window.project_hub_controller
+        self.assertTrue(
+            _wait(
+                lambda: hub.scope is not None
+                and len(preflight.calls) == 1
+                and not hub.page.status_spinner.spinning
+            )
+        )
+        self.assertEqual(len(preflight.calls), 1)
+
+        # Back to list and re-open the same workspace: reuse session cache.
+        hub.page.back_button.click()
+        self.assertTrue(
+            _wait(
+                lambda: hub.dialog is None
+                and window.navigator.current == PageKey.WORKSPACE_LIST
+                and page.state == "ready"
+            )
+        )
+        self._row_for(page, workspace.workspace_id).enter_button.click()
+        self.assertTrue(_wait(lambda: hub.scope is not None))
+        self.assertTrue(_wait(lambda: not hub.page.status_spinner.spinning))
+        self.assertEqual(len(preflight.calls), 1)
+
+        # Manual refresh forces HEK environment loading again.
+        hub.page.refresh_button.click()
+        self.assertTrue(
+            _wait(
+                lambda: len(preflight.calls) == 2
+                and not hub.page.status_spinner.spinning
+            )
+        )
+        self.assertFalse(hub.page.refresh_button.isHidden())
+        self.assertEqual(len(preflight.calls), 2)
+        hub.page.back_button.click()
+        self.assertTrue(_wait(lambda: hub.dialog is None))
+
+    def test_workspace_manual_refresh_keeps_page_interactive(self) -> None:
+        root = self.tmp_path / "preflight-refresh-bg"
+        (root / ".git").mkdir(parents=True)
+        (root / ".hek").mkdir()
+        (root / ".hek" / "VERSION").write_text("2.0.0", encoding="utf-8")
+        workspace = self.service.create_workspace("PreflightBg", str(root))
+        gate = threading.Event()
+        started = threading.Event()
+        calls = {"count": 0}
+
+        def handler(_path, _workspace_id, _agent):
+            calls["count"] += 1
+            if calls["count"] > 1:
+                started.set()
+                gate.wait(3.0)
+            return {
+                "status": "ok",
+                "updated": False,
+                "steps": [],
+                "errors": [],
+                "diagnostics": [],
+            }
+
+        preflight = FakePreflightService(handler=handler)
+        window = self._make_window(preflight_service=preflight)
+        self.addCleanup(gate.set)
+        page = window.workspace_list_page
+        self.assertTrue(_wait(lambda: page.state == "ready"))
+        self._row_for(page, workspace.workspace_id).enter_button.click()
+        hub = window.project_hub_controller
+        self.assertTrue(
+            _wait(
+                lambda: hub.scope is not None
+                and not hub.page.status_spinner.spinning
+            )
+        )
+        dialog = hub.page
+        self.assertTrue(dialog.chat_dock.isEnabled())
+        self.assertIn("HEK 2.0.0", dialog.status_label.text())
+
+        # Refresh runs the HEK environment check in the background while the
+        # workspace page, chat and selectors remain interactive.
+        dialog.refresh_button.click()
+        self.assertTrue(_wait(lambda: started.is_set()))
+        self.assertTrue(dialog.status_spinner.spinning)
+        self.assertTrue(dialog.refresh_button.isHidden())
+        self.assertTrue(dialog.chat_dock.isEnabled())
+        self.assertTrue(dialog.new_conversation_button.isEnabled())
+        self.assertTrue(dialog.project_combo.isEnabled() or dialog.project_combo.count() == 1)
+        self.assertIn("HEK 2.0.0", dialog.status_label.text())
+        gate.set()
+        self.assertTrue(_wait(lambda: not dialog.status_spinner.spinning))
+        self.assertTrue(dialog.chat_dock.isEnabled())
+        self.assertFalse(dialog.refresh_button.isHidden())
+        dialog.back_button.click()
+        self.assertTrue(_wait(lambda: hub.dialog is None))
+
+    def test_workspace_preflight_runs_projects_in_parallel_threads(self) -> None:
+        root = self.tmp_path / "preflight-multi"
+        for name in ("api", "web"):
+            project = root / name
+            (project / ".git").mkdir(parents=True)
+            (project / ".hek").mkdir()
+            (project / ".hek" / "VERSION").write_text("2.0.0", encoding="utf-8")
+        workspace = self.service.create_workspace("PreflightMulti", str(root))
+        lock = threading.Lock()
+        both = threading.Event()
+        state = {"count": 0}
+        threads: list[int] = []
+
+        def handler(_path, _workspace_id, _agent):
+            with lock:
+                state["count"] += 1
+                threads.append(threading.get_ident())
+                if state["count"] >= 2:
+                    both.set()
+            both.wait(2.0)
+            return {
+                "status": "ok",
+                "updated": False,
+                "steps": [],
+                "errors": [],
+                "diagnostics": [],
+            }
+
+        preflight = FakePreflightService(handler=handler)
+        window = self._make_window(preflight_service=preflight)
+        page = window.workspace_list_page
+        self.assertTrue(_wait(lambda: page.state == "ready"))
+        self._row_for(page, workspace.workspace_id).enter_button.click()
+        hub = window.project_hub_controller
+        self.assertTrue(
+            _wait(
+                lambda: len(preflight.calls) == 2
+                and hub.scope is not None
+                and not hub.page.status_spinner.spinning
+            )
+        )
+        self.assertEqual(len(threads), 2)
+        self.assertEqual(len(set(threads)), 2)
+        self.assertTrue(both.is_set())
+        # Page/chat remain responsive while the parallel HEK checks run.
+        self.assertTrue(hub.page.chat_dock.isEnabled())
         hub.page.back_button.click()
         self.assertTrue(_wait(lambda: hub.dialog is None))
 
@@ -825,7 +998,13 @@ class V2DesktopTests(unittest.TestCase):
         self.assertFalse(dialog.chat_dock.isEnabled())
         self.assertIsNone(hub.scope)
         dialog.refresh_button.click()
-        self.assertTrue(_wait(lambda: hub.scope is not None))
+        self.assertTrue(
+            _wait(
+                lambda: hub.scope is not None
+                and attempts["count"] == 2
+                and not dialog.status_spinner.spinning
+            )
+        )
         self.assertTrue(dialog.chat_dock.isEnabled())
         self.assertEqual(attempts["count"], 2)
         dialog.back_button.click()
@@ -906,7 +1085,13 @@ class V2DesktopTests(unittest.TestCase):
         self.assertTrue(_wait(lambda: page.state == "ready"))
         self._row_for(page, workspace.workspace_id).enter_button.click()
         hub = window.project_hub_controller
-        self.assertTrue(_wait(lambda: hub.dialog is not None and hub.scope is not None))
+        self.assertTrue(
+            _wait(
+                lambda: hub.dialog is not None
+                and hub.scope is not None
+                and hub._preflight_succeeded
+            )
+        )
         dialog = hub.dialog
         assert dialog is not None
         self.assertTrue(dialog.isVisible())
@@ -919,8 +1104,8 @@ class V2DesktopTests(unittest.TestCase):
         self.assertIsNotNone(dialog.chat_dock)
         self.assertTrue(dialog.chat_dock.input_field.isVisible())
         self.assertTrue(dialog.chat_dock.send_button.isVisible())
-        # Agent selector is UI-only: it lists managed agents and updates the
-        # dock header without touching backend/HEK agent policy.
+        # Agent selector lists managed agents and updates the dock header;
+        # controller wires agent_changed to the HEK policy/MCP transaction.
         self.assertEqual(dialog.agent_label.text(), "Agent")
         self.assertGreaterEqual(dialog.agent_combo.count(), 1)
         changed: list[str] = []
@@ -940,10 +1125,44 @@ class V2DesktopTests(unittest.TestCase):
         sidebar_right = dialog.sidebar.mapTo(dialog, QPoint(0, 0)).x() + dialog.sidebar.width()
         chat_origin = dialog.chat_dock.mapTo(dialog, QPoint(0, 0))
         settings_origin = dialog.settings_button.mapTo(dialog, QPoint(0, 0))
-        input_origin = dialog.chat_dock.input_field.mapTo(dialog, QPoint(0, 0))
+        dock = dialog.chat_dock
+        input_origin = dock.input_field.mapTo(dialog, QPoint(0, 0))
+        input_bottom = input_origin.y() + dock.input_field.height()
+        send_origin = dock.send_button.mapTo(dialog, QPoint(0, 0))
+        combo_origin = dock.permission_combo.mapTo(dialog, QPoint(0, 0))
+        self.assertIs(dock.send_button.parent(), dock.composer_frame)
+        self.assertIs(dock.permission_combo.parent(), dock.composer_frame)
+        self.assertGreaterEqual(send_origin.y(), input_bottom - 1)
+        self.assertGreaterEqual(combo_origin.y(), input_bottom - 1)
+        self.assertEqual(dock.permission_mode, "approve-reads")
+        self.assertEqual(
+            [
+                dock.permission_combo.itemData(index)
+                for index in range(dock.permission_combo.count())
+            ],
+            ["approve-all", "approve-reads", "deny-all"],
+        )
+        status_origin = dialog.status_label.mapTo(dialog, QPoint(0, 0))
+        refresh_origin = dialog.refresh_button.mapTo(dialog, QPoint(0, 0))
         self.assertGreaterEqual(chat_origin.x(), sidebar_right)
         self.assertGreaterEqual(settings_origin.x(), sidebar_right)
         self.assertLess(settings_origin.y(), chat_origin.y())
+        # Refresh sits directly to the right of the HEK version/status text with
+        # a compact icon size matching the status-row typography.
+        self.assertGreaterEqual(
+            refresh_origin.x(),
+            status_origin.x() + dialog.status_label.width(),
+        )
+        self.assertLessEqual(
+            abs(
+                (refresh_origin.y() + dialog.refresh_button.height() // 2)
+                - (status_origin.y() + dialog.status_label.height() // 2)
+            ),
+            2,
+        )
+        self.assertEqual(dialog.refresh_button.font().pixelSize(), 18)
+        self.assertEqual(dialog.refresh_button.width(), 28)
+        self.assertEqual(dialog.refresh_button.height(), 28)
         self.assertGreater(input_origin.y(), chat_origin.y() + dialog.chat_dock.height() // 2)
         self.assertEqual(
             [event.get("text") for event in dialog.chat_dock.events],
@@ -973,8 +1192,93 @@ class V2DesktopTests(unittest.TestCase):
         dialog.back_button.click()
         self.assertTrue(_wait(lambda: hub.dialog is None))
 
-    def test_workspace_chat_composer_multiline_scroll_and_auxiliary_actions(self) -> None:
+    def test_workspace_chat_delete_conversation_and_no_horizontal_scroll(self) -> None:
         from PySide6.QtCore import Qt
+
+        from hek_desktop.services.conversation_store import (
+            ConversationStore,
+            conversation_key,
+        )
+
+        root = self.tmp_path / "chat-delete"
+        (root / ".git").mkdir(parents=True)
+        (root / ".hek").mkdir()
+        (root / ".hek" / "VERSION").write_text("2.0.0", encoding="utf-8")
+        workspace = self.service.create_workspace("ChatDelete", str(root))
+        store = ConversationStore(self.tmp_path / "chat-delete-conversations")
+        key = conversation_key(workspace.workspace_id, root)
+        store.save(
+            key,
+            {
+                "version": 1,
+                "workspace_id": workspace.workspace_id,
+                "active_id": "conv-two",
+                "conversations": [
+                    {
+                        "id": "conv-one",
+                        "title": "A" * 200,
+                        "events": [{"type": "user", "text": "Hello"}],
+                    },
+                    {
+                        "id": "conv-two",
+                        "title": "Second chat",
+                        "events": [{"type": "user", "text": "Other topic"}],
+                    },
+                ],
+            },
+        )
+        window = self._make_window(conversation_store=store)
+        page = window.workspace_list_page
+        self.assertTrue(_wait(lambda: page.state == "ready"))
+        self._row_for(page, workspace.workspace_id).enter_button.click()
+        hub = window.project_hub_controller
+        self.assertTrue(_wait(lambda: hub.dialog is not None and hub.scope is not None))
+        dialog = hub.dialog
+        assert dialog is not None
+        QApplication.processEvents()
+        self.assertEqual(
+            dialog.conversation_list.horizontalScrollBarPolicy(),
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff,
+        )
+        self.assertEqual(dialog.conversation_list.horizontalScrollBar().maximum(), 0)
+        self.assertIsNotNone(dialog.conversation_delete_button("conv-one"))
+        self.assertIsNotNone(dialog.conversation_delete_button("conv-two"))
+        self.assertTrue(
+            dialog.conversation_delete_button("conv-one").toolTip()
+        )
+        # Clicking a row widget (not the delete button) selects the conversation.
+        item = dialog.conversation_list.item(0)
+        row_widget = dialog.conversation_list.itemWidget(item)
+        self.assertIsNotNone(row_widget)
+        assert row_widget is not None
+        from PySide6.QtTest import QTest
+
+        QTest.mouseClick(row_widget, Qt.MouseButton.LeftButton)
+        self.assertTrue(
+            _wait(lambda: dialog.current_conversation_id() == "conv-one")
+        )
+
+        # Delete inactive conversation: persisted and remains on current one.
+        dialog.conversation_delete_button("conv-one").click()
+        self.assertTrue(_wait(lambda: dialog.conversation_list.count() == 1))
+        saved = store.load(key)
+        self.assertEqual([item["id"] for item in saved["conversations"]], ["conv-two"])
+        self.assertEqual(saved["active_id"], "conv-two")
+
+        # Delete active/last conversation: creates a fresh empty conversation.
+        dialog.conversation_delete_button("conv-two").click()
+        self.assertTrue(_wait(lambda: dialog.conversation_list.count() == 1))
+        saved = store.load(key)
+        self.assertEqual(len(saved["conversations"]), 1)
+        self.assertNotEqual(saved["conversations"][0]["id"], "conv-two")
+        self.assertEqual(saved["active_id"], saved["conversations"][0]["id"])
+        self.assertEqual(dialog.chat_dock.events, [])
+        self.assertEqual(dialog.conversation_list.horizontalScrollBar().maximum(), 0)
+        dialog.back_button.click()
+        self.assertTrue(_wait(lambda: hub.dialog is None))
+
+    def test_workspace_chat_composer_multiline_scroll_and_auxiliary_actions(self) -> None:
+        from PySide6.QtCore import QPoint, Qt
         from PySide6.QtGui import QFontMetrics
         from PySide6.QtTest import QTest
 
@@ -1021,7 +1325,8 @@ class V2DesktopTests(unittest.TestCase):
         QApplication.processEvents()
         self.assertTrue(popup.isVisible())
         self.assertEqual(dock.auxiliary_title_label.text(), "Auxiliary actions")
-        self.assertLessEqual(popup.y() + popup.height(), input_field.y())
+        input_origin = input_field.mapTo(dock, QPoint(0, 0))
+        self.assertLessEqual(popup.y() + popup.height(), input_origin.y())
         self.assertGreaterEqual(popup.x(), 0)
         self.assertLessEqual(popup.x() + popup.width(), dock.width())
         self.assertEqual(
@@ -1059,6 +1364,56 @@ class V2DesktopTests(unittest.TestCase):
 
         dialog.back_button.click()
         self.assertTrue(_wait(lambda: hub.dialog is None))
+
+    def test_agent_dock_permission_mode_combo_embedded_below_input(self) -> None:
+        from PySide6.QtCore import QPoint, Qt
+
+        from hek_desktop.components.lifecycle import AgentDock
+
+        dock = AgentDock()
+        dock.resize(480, 520)
+        dock.show()
+        QApplication.processEvents()
+        QApplication.processEvents()
+        combo = dock.permission_combo
+        self.assertEqual(
+            [combo.itemData(index) for index in range(combo.count())],
+            ["approve-all", "approve-reads", "deny-all"],
+        )
+        self.assertEqual(combo.currentText(), "Approve reads")
+        self.assertEqual(combo.itemText(0), "Approve all")
+        self.assertEqual(combo.itemText(2), "Deny all")
+        self.assertEqual(dock.permission_mode, "approve-reads")
+        self.assertIn(
+            "--approve-reads",
+            str(combo.itemData(1, Qt.ItemDataRole.ToolTipRole)),
+        )
+        self.assertIn("acpx", combo.toolTip())
+        self.assertEqual(combo.accessibleName(), "Permission mode")
+        self.assertIs(dock.send_button.parent(), dock.composer_frame)
+        self.assertIs(combo.parent(), dock.composer_frame)
+        input_bottom = (
+            dock.input_field.mapTo(dock, QPoint(0, 0)).y()
+            + dock.input_field.height()
+        )
+        self.assertGreaterEqual(
+            dock.send_button.mapTo(dock, QPoint(0, 0)).y(), input_bottom - 1
+        )
+        self.assertGreaterEqual(
+            combo.mapTo(dock, QPoint(0, 0)).y(), input_bottom - 1
+        )
+
+        changed: list[str] = []
+        dock.permission_mode_changed.connect(changed.append)
+        dock.set_permission_mode("deny-all")
+        QApplication.processEvents()
+        self.assertEqual(dock.permission_mode, "deny-all")
+        self.assertEqual(changed, ["deny-all"])
+        dock.set_permission_mode("--approve-all")
+        QApplication.processEvents()
+        self.assertEqual(dock.permission_mode, "approve-all")
+        self.assertEqual(changed, ["deny-all", "approve-all"])
+        dock.close()
 
     def test_agent_dock_auxiliary_action_shows_tag_and_sends_prompt(self) -> None:
         from hek_desktop.components.lifecycle import AgentDock
@@ -1135,6 +1490,7 @@ class V2DesktopTests(unittest.TestCase):
             "hek_desktop.services.agent_runtime._driver_for",
             return_value=driver,
         ) as driver_for:
+            dock.set_permission_mode("deny-all")
             dock.input_field.setText("Explain the project layout")
             dock.send_button.click()
             self.assertTrue(
@@ -1157,19 +1513,8 @@ class V2DesktopTests(unittest.TestCase):
             )
             self.assertTrue(driver.requests)
             self.assertIn("Explain the project layout", driver.requests[0].prompt)
+            self.assertEqual(driver.requests[0].permission_mode, "deny-all")
             self.assertTrue(driver_for.called)
-        # The raw structured event output is available in the read-only viewer.
-        dock.output_button.click()
-        QApplication.processEvents()
-        output_dialog = hub.chat_controller.agent.output_dialog
-        self.assertIsNotNone(output_dialog)
-        assert output_dialog is not None
-        self.assertTrue(output_dialog.isVisible())
-        self.assertIn("working", output_dialog.panel.text())
-        output_dialog.close()
-        QApplication.processEvents()
-        self.assertFalse(output_dialog.isVisible())
-        self.assertIn("working", output_dialog.panel.text())
         saved = store.load(key)
         conversation = saved["conversations"][0]
         self.assertEqual(conversation["title"], "Explain the project layout")
@@ -1181,6 +1526,98 @@ class V2DesktopTests(unittest.TestCase):
             )
         )
         hub.chat_controller.agent.stop(silent=True)
+        dialog.back_button.click()
+        self.assertTrue(_wait(lambda: hub.dialog is None))
+
+    def test_workspace_chat_markdown_reader_panel_and_links(self) -> None:
+        from hek_desktop.services.conversation_store import (
+            ConversationStore,
+            conversation_key,
+        )
+
+        root = self.tmp_path / "chat-markdown"
+        (root / ".git").mkdir(parents=True)
+        (root / ".hek").mkdir()
+        (root / ".hek" / "VERSION").write_text("2.0.0", encoding="utf-8")
+        (root / "README.md").write_text(
+            "# Demo Project\n\nHello **workbench**.\n", encoding="utf-8"
+        )
+        (root / "docs").mkdir()
+        (root / "docs" / "guide.md").write_text(
+            "# Guide\n\nBack to [readme](../README.md).\n", encoding="utf-8"
+        )
+        workspace = self.service.create_workspace("ChatMarkdown", str(root))
+        store = ConversationStore(self.tmp_path / "chat-markdown-conversations")
+        key = conversation_key(workspace.workspace_id, root)
+        store.save(
+            key,
+            {
+                "version": 1,
+                "workspace_id": workspace.workspace_id,
+                "active_id": "conv-one",
+                "conversations": [
+                    {
+                        "id": "conv-one",
+                        "title": "First chat",
+                        "events": [
+                            {"type": "user", "text": "Hello"},
+                            {"type": "agent", "agent": "Claude Code", "text": "**Hi** there"},
+                        ],
+                    }
+                ],
+            },
+        )
+        window = self._make_window(conversation_store=store)
+        page = window.workspace_list_page
+        self.assertTrue(_wait(lambda: page.state == "ready"))
+        self._row_for(page, workspace.workspace_id).enter_button.click()
+        hub = window.project_hub_controller
+        self.assertTrue(
+            _wait(
+                lambda: hub.dialog is not None
+                and hub.scope is not None
+                and hub._preflight_succeeded
+            )
+        )
+        dialog = hub.dialog
+        assert dialog is not None
+        QApplication.processEvents()
+        # Conversation list exposes the last-message preview.
+        self.assertEqual(
+            dialog.conversation_history.conversations[0]["preview"], "**Hi** there"
+        )
+        # Markdown reader starts hidden and opens from the top-bar docs action.
+        self.assertFalse(dialog.is_markdown_panel_open())
+        self.assertFalse(dialog.markdown_panel.isVisible())
+        dialog.docs_button.click()
+        self.assertTrue(dialog.is_markdown_panel_open())
+        self.assertTrue(
+            _wait(
+                lambda: len(dialog.markdown_panel.files) == 2
+                and dialog.current_markdown_path() == "README.md"
+                and "Demo Project" in dialog.markdown_panel.view.toPlainText()
+            )
+        )
+        self.assertIn("workbench", dialog.markdown_panel.view.toPlainText())
+        # Selecting another file renders it; relative Markdown links navigate.
+        dialog.markdown_panel.file_list.setCurrentRow(1)
+        self.assertTrue(
+            _wait(
+                lambda: dialog.current_markdown_path() == "docs/guide.md"
+                and "Guide" in dialog.markdown_panel.view.toPlainText()
+            )
+        )
+        dialog.markdown_panel.view.link_clicked.emit("../README.md")
+        self.assertTrue(
+            _wait(
+                lambda: dialog.current_markdown_path() == "README.md"
+                and "Demo Project" in dialog.markdown_panel.view.toPlainText()
+            )
+        )
+        dialog.markdown_panel.close_button.click()
+        QApplication.processEvents()
+        self.assertFalse(dialog.is_markdown_panel_open())
+        self.assertFalse(dialog.markdown_panel.isVisible())
         dialog.back_button.click()
         self.assertTrue(_wait(lambda: hub.dialog is None))
 
@@ -3026,45 +3463,6 @@ class V2DesktopTests(unittest.TestCase):
         panel.set_header_visible(False)
         self.assertFalse(panel.title_label.isVisible())
         self.assertFalse(panel.subtitle_label.isVisible())
-
-    def test_agent_output_dialog_shows_output_and_hides_on_close(self) -> None:
-        from hek_desktop.components.lifecycle import AgentOutputDialog
-
-        dialog = AgentOutputDialog(
-            title="Claude Code · workspace",
-            subtitle="D:/repo",
-            window_title="Agent output · Claude Code",
-        )
-        self.addCleanup(dialog.deleteLater)
-        self.assertEqual(dialog.windowTitle(), "Agent output · Claude Code")
-        self.assertEqual(dialog.panel.title_label.text(), "Claude Code · workspace")
-        self.assertEqual(dialog.panel.subtitle_label.text(), "D:/repo")
-        dialog.panel.append_text("[tool] read_file\nworking")
-        dialog.show()
-        QApplication.processEvents()
-        self.assertTrue(dialog.isVisible())
-        dialog.close()
-        QApplication.processEvents()
-        self.assertFalse(dialog.isVisible())
-        # Closing hides the viewer but keeps the collected output.
-        self.assertEqual(dialog.panel.text(), "[tool] read_file\nworking")
-        dialog.show()
-        QApplication.processEvents()
-        self.assertTrue(dialog.isVisible())
-        dialog.panel.clear()
-        self.assertEqual(dialog.panel.text(), "")
-
-    def test_agent_dock_output_button_emits_output_toggle(self) -> None:
-        from hek_desktop.components.lifecycle import AgentDock
-
-        dock = AgentDock()
-        self.addCleanup(dock.close)
-        emitted: list[bool] = []
-        dock.output_toggle_requested.connect(lambda: emitted.append(True))
-        self.assertEqual(dock.output_button.toolTip(), "Show agent output")
-        self.assertEqual(dock.output_button.accessibleName(), "Show agent output")
-        dock.output_button.click()
-        self.assertEqual(emitted, [True])
 
     def test_upgrade_dialog_uses_read_only_output_panel(self) -> None:
         from hek_desktop.components.upgrade.dialog import UpgradeDialog

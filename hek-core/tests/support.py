@@ -24,6 +24,16 @@ def git_repo(path: Path, *, init: bool = True) -> Path:
     path.mkdir(parents=True, exist_ok=True)
     if init:
         run_git(path, "init", "-q")
+    config = path / ".git" / "config"
+    if config.is_file():
+        text = config.read_text(encoding="utf-8")
+        if "[user]" not in text:
+            config.write_text(
+                text.rstrip()
+                + "\n[user]\n\tname = HEK Test\n\temail = hek-test@example.com\n",
+                encoding="utf-8",
+            )
+            return path
     run_git(path, "config", "user.name", "HEK Test")
     run_git(path, "config", "user.email", "hek-test@example.com")
     return path

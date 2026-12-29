@@ -2,8 +2,8 @@
 
 Owns the structured agent driver turn (via Core ``agent_runtime``), streaming
 dock events, inline question/permission cards and session cleanup. No PTY is
-used to run the agent or scrape permissions; the output dialog is only a
-read-only viewer fed from structured events.
+used to run the agent or scrape permissions; structured output is shown inline
+in the dock feed.
 """
 
 from __future__ import annotations
@@ -11,13 +11,13 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import uuid
 from typing import Any, Callable
 
 from PySide6.QtCore import QObject, QTimer
 
 from ..components.desktop_requests.choice_dialog import ChoiceDialog
 from ..components.lifecycle.agent_dock import AgentDock
-from ..components.lifecycle.agent_output_dialog import AgentOutputDialog
 from ..i18n import tr
 from ..services import agent_runtime
 from ..services.agent_cli import AGENT_SPECS, agent_label
@@ -34,7 +34,6 @@ class AgentSessionController(QObject):
         session_kind: str = "workspace",
         persistent_session: bool = False,
         prompt_builder: Callable[[str], str] | None = None,
-        header_title_builder: Callable[[str], str] | None = None,
         activity_detail_provider: Callable[[], str] | None = None,
         on_turn_finished: Callable[[], None] | None = None,
         on_events_changed: Callable[[], None] | None = None,
@@ -47,18 +46,17 @@ class AgentSessionController(QObject):
         self._session_kind = str(session_kind or "workspace")
         self._persistent_session = bool(persistent_session)
         self._prompt_builder = prompt_builder
-        self._header_title_builder = header_title_builder
         self._activity_detail_provider = activity_detail_provider
         self._on_turn_finished = on_turn_finished
         self._on_events_changed = on_events_changed
         self._event_flusher = event_flusher
         self._root = ""
         self._workspace_id: str | None = None
+        self._selected_agent_id = ""
         self._session_id = ""
         self._session_env: dict[str, str] = {}
         self._busy = False
         self._turn: Any | None = None
-        self._output_dialog: AgentOutputDialog | None = None
         self._raw_output = ""
         self._stream_text = ""
         self._last_error = ""
@@ -66,9 +64,18 @@ class AgentSessionController(QObject):
         self._prompt_dialog: ChoiceDialog | None = None
         self._prompt_dialog_request_id = ""
         self._seen_prompts: set[str] = set()
+        self._tool_group_id = ""
         self._reply_received = False
-        self._seen_replies: set[str] = set()
         self._dock_status = "idle"
+        self._permission_mode = "approve-reads"
+        if dock is not None:
+            try:
+                self._permission_mode = str(
+                    getattr(dock, "permission_mode", self._permission_mode)
+                    or self._permission_mode
+                )
+            except Exception:  # noqa: BLE001 - widget may be gone
+                pass
         self._tick_count = 0
         self._poll_timer = QTimer(self)
         self._poll_timer.setInterval(80)
@@ -77,8 +84,8 @@ class AgentSessionController(QObject):
             dock.send_requested.connect(self.send)
             dock.quick_prompt_requested.connect(self.send)
             dock.stop_requested.connect(self.stop)
-            dock.output_toggle_requested.connect(self.toggle_output)
             dock.option_selected.connect(self.on_option)
+            dock.permission_mode_changed.connect(self.set_permission_mode)
 
     # ── properties / configuration ────────────────────────────────────────
     @property
@@ -102,22 +109,27 @@ class AgentSessionController(QObject):
         return self._seen_prompts
 
     @property
-    def output_dialog(self) -> AgentOutputDialog | None:
-        return self._output_dialog
-
-    @property
     def reply_received(self) -> bool:
         return self._reply_received
 
+    @property
+    def selected_agent_id(self) -> str:
+        return self._selected_agent_id
+
     def set_root(self, root: str, workspace_id: str | None = None) -> None:
-        self._root = str(root or "")
+        normalized = str(root or "")
+        if normalized != self._root:
+            self._selected_agent_id = ""
+        self._root = normalized
         self._workspace_id = workspace_id
+
+    def set_selected_agent(self, agent_id: str) -> None:
+        """Pin the agent used for turns; empty string restores policy detection."""
+        candidate = str(agent_id or "").strip().lower()
+        self._selected_agent_id = candidate if candidate in AGENT_SPECS else ""
 
     def set_prompt_builder(self, builder: Callable[[str], str] | None) -> None:
         self._prompt_builder = builder
-
-    def set_header_title_builder(self, builder: Callable[[str], str] | None) -> None:
-        self._header_title_builder = builder
 
     def set_on_events_changed(self, callback: Callable[[], None] | None) -> None:
         self._on_events_changed = callback
@@ -125,11 +137,40 @@ class AgentSessionController(QObject):
     def set_on_turn_finished(self, callback: Callable[[], None] | None) -> None:
         self._on_turn_finished = callback
 
+    def set_permission_mode(self, mode: str) -> None:
+        """Apply a permission-scope change to the active turn immediately."""
+        value = str(mode or "").strip().lower().replace("_", "-")
+        if value.startswith("--"):
+            value = value[2:]
+        if value not in ("approve-all", "approve-reads", "deny-all"):
+            value = "approve-reads"
+        changed = value != self._permission_mode
+        self._permission_mode = value
+        turn = self._turn
+        if turn is not None:
+            setter = getattr(turn, "set_permission_mode", None)
+            if callable(setter):
+                try:
+                    setter(value)
+                except Exception:  # noqa: BLE001 - turn may already be finished
+                    pass
+        if changed and self._busy:
+            label = tr(f"workflow.agent.permission_mode_{value.replace('-', '_')}")
+            self._append_event(
+                {
+                    "type": "activity",
+                    "icon": "tune",
+                    "text": tr("workflow.agent.permission_mode_changed", mode=label),
+                }
+            )
+
     def append_event(self, event: dict[str, Any]) -> None:
         self._append_event(event)
 
     # ── agent selection ───────────────────────────────────────────────────
     def agent_id(self) -> str:
+        if self._selected_agent_id in AGENT_SPECS:
+            return self._selected_agent_id
         value = ""
         policy = os.path.join(self._root, ".hek", "project", "agent-policy.yaml")
         try:
@@ -187,61 +228,11 @@ class AgentSessionController(QObject):
         except Exception:  # noqa: BLE001
             pass
 
-    # ── raw output viewer ─────────────────────────────────────────────────
-    def _header_title(self, agent_id: str) -> str:
-        label = agent_label(agent_id)
-        if self._header_title_builder is not None:
-            try:
-                return str(self._header_title_builder(label))
-            except Exception:  # noqa: BLE001
-                pass
-        return f"{label} · {tr('workflow.agent.title')}"
-
-    def _ensure_output_dialog(self, agent_id: str) -> AgentOutputDialog:
-        dialog = self._output_dialog
-        title = self._header_title(agent_id)
-        if dialog is None:
-            dialog = AgentOutputDialog(
-                self._parent,  # type: ignore[arg-type]
-                title=title,
-                subtitle=self._root,
-                window_title=tr(
-                    "workflow.agent.output_title", agent=agent_label(agent_id)
-                ),
-            )
-            try:
-                dialog.panel.set_text(self._raw_output)
-            except (RuntimeError, AttributeError):
-                pass
-            self._output_dialog = dialog
-        else:
-            dialog.panel.set_header(title, self._root)
-            dialog.setWindowTitle(
-                tr("workflow.agent.output_title", agent=agent_label(agent_id))
-            )
-        return dialog
-
-    def toggle_output(self) -> None:
-        dialog = self._output_dialog
-        if dialog is None:
-            dialog = self._ensure_output_dialog(self.agent_id())
-        if dialog.isVisible():
-            dialog.hide()
-        else:
-            dialog.show()
-            dialog.raise_()
-            dialog.activateWindow()
-
+    # ── raw output buffer ─────────────────────────────────────────────────
     def _feed_raw(self, text: str) -> None:
         if not text:
             return
         self._raw_output += text
-        dialog = self._output_dialog
-        if dialog is not None:
-            try:
-                dialog.panel.append_text(text)
-            except (RuntimeError, AttributeError):
-                pass
 
     def output_text(self) -> str:
         return self._raw_output
@@ -268,7 +259,6 @@ class AgentSessionController(QObject):
         self._questions.clear()
         self._seen_prompts.clear()
         self._reply_received = False
-        self._seen_replies.clear()
         return dict(self._session_env)
 
     def _ensure_session_env(self) -> dict[str, str]:
@@ -341,29 +331,36 @@ class AgentSessionController(QObject):
             self._end_session()
         session_env = self._ensure_session_env()
         self._reply_received = False
-        self._seen_replies.clear()
+        self._tool_group_id = f"tools-{uuid.uuid4().hex[:12]}"
         self._stream_text = ""
         self._raw_output = ""
         self._last_error = ""
-        if self._output_dialog is not None:
-            try:
-                self._output_dialog.panel.clear()
-            except (RuntimeError, AttributeError):
-                pass
         if dock is not None:
             dock.start_agent_output(agent_label(agent_id))
+        permission_mode = self._permission_mode or "approve-reads"
+        if dock is not None:
+            try:
+                permission_mode = str(
+                    getattr(dock, "permission_mode", permission_mode)
+                    or permission_mode
+                )
+            except Exception:  # noqa: BLE001 - widget may be gone
+                permission_mode = self._permission_mode or "approve-reads"
+        self._permission_mode = permission_mode
         turn = agent_runtime.create_agent_turn(
             root=self._root,
             agent_id=agent_id,
             prompt=prompt,
             session_id=self._session_id,
             session_env=session_env,
+            permission_mode=permission_mode,
             permission_handler=None,
             request_service=self._request_service,
         )
         self._turn = turn
         if not turn.start():
             self._turn = None
+            self._tool_group_id = ""
             if not self._persistent_session:
                 self._end_session()
             if dock is not None:
@@ -451,13 +448,16 @@ class AgentSessionController(QObject):
             self._feed_raw(f"\n[tool] {label}\n")
             if dock is not None:
                 try:
-                    dock.append_event(
-                        {
-                            "type": "activity",
-                            "icon": "build",
-                            "text": tr("workflow.agent.tool_call", tool=label),
-                        }
-                    )
+                    if self._tool_group_id:
+                        dock.record_tool_call(self._tool_group_id, label)
+                    else:
+                        dock.append_event(
+                            {
+                                "type": "activity",
+                                "icon": "build",
+                                "text": tr("workflow.agent.tool_call", tool=label),
+                            }
+                        )
                 except RuntimeError:
                     self._dock = None
             return
@@ -480,6 +480,7 @@ class AgentSessionController(QObject):
         error = str(payload.get("error") or "").strip()
         stop_reason = str(payload.get("stop_reason") or "")
         if stop_reason == "cancelled":
+            self._tool_group_id = ""
             self._busy = False
             self._dock_status = "idle"
             return
@@ -494,6 +495,7 @@ class AgentSessionController(QObject):
         self._apply_reply(result_text)
 
     def _finish_error(self, message: str) -> None:
+        self._tool_group_id = ""
         self._busy = False
         self._dock_status = "error"
         self._append_error(message)
@@ -604,6 +606,8 @@ class AgentSessionController(QObject):
                 "kind": kind,
                 "params": params,
                 "operation": operation,
+                "options": options,
+                "title": title,
             }
             if operation == "user.prompt" and kind in ("text", "form"):
                 self._open_choice_prompt(request_id, item)
@@ -618,6 +622,8 @@ class AgentSessionController(QObject):
                     "title": title,
                     "text": text,
                     "options": options,
+                    "operation": operation,
+                    "kind": kind,
                 }
             )
             self._dock_status = "waiting"
@@ -642,7 +648,7 @@ class AgentSessionController(QObject):
         dialog.open()
 
     def _answer_choice_prompt(self, request_id: str, result: dict[str, Any]) -> None:
-        self._questions.pop(request_id, None)
+        question = self._questions.pop(request_id, None) or {}
         service = self._request_service
         if service is not None:
             try:
@@ -650,15 +656,124 @@ class AgentSessionController(QObject):
             except Exception:  # noqa: BLE001
                 pass
         self._close_prompt_dialog(cancel=False)
-        self._append_event(
-            {
-                "type": "activity",
-                "icon": "done_all",
-                "text": tr("workflow.agent.question_answered"),
-                "detail": str(result.get("kind") or ""),
-            }
+        self._append_resolved_question(
+            request_id,
+            str(question.get("title") or tr("workflow.agent.question_title")),
+            self._choice_display_labels(question, result),
         )
         self._sync_after_answer()
+
+    def _choice_display_labels(
+        self, question: dict[str, Any], result: dict[str, Any]
+    ) -> list[str]:
+        kind = str(result.get("kind") or "")
+        if kind == "text":
+            text = str(result.get("text") or "").strip()
+            return [text] if text else []
+        if kind == "form":
+            values = (
+                result.get("values")
+                if isinstance(result.get("values"), dict)
+                else {}
+            )
+            params = (
+                question.get("params")
+                if isinstance(question.get("params"), dict)
+                else {}
+            )
+            fields = (
+                params.get("fields")
+                if isinstance(params.get("fields"), list)
+                else []
+            )
+            labels: list[str] = []
+            for field in fields:
+                if not isinstance(field, dict):
+                    continue
+                field_id = str(field.get("id") or "")
+                if field_id not in values:
+                    continue
+                name = str(field.get("label") or field_id)
+                value = values.get(field_id)
+                if isinstance(value, bool):
+                    text = (
+                        tr("workflow.agent.confirm_yes")
+                        if value
+                        else tr("workflow.agent.confirm_no")
+                    )
+                elif isinstance(value, list):
+                    option_labels = {
+                        str(option.get("id") or ""): str(
+                            option.get("label") or option.get("id") or ""
+                        )
+                        for option in (field.get("options") or [])
+                        if isinstance(option, dict)
+                    }
+                    text = ", ".join(
+                        option_labels.get(str(item), str(item)) for item in value
+                    )
+                else:
+                    text = str(value)
+                labels.append(f"{name}: {text}")
+            return labels
+        option_labels = {
+            str(option.get("id") or ""): str(
+                option.get("label") or option.get("id") or ""
+            )
+            for option in (question.get("options") or [])
+            if isinstance(option, dict)
+        }
+        if kind == "confirm":
+            return [
+                option_labels.get("confirm_yes", tr("workflow.agent.confirm_yes"))
+                if result.get("confirmed")
+                else option_labels.get("confirm_no", tr("workflow.agent.confirm_no"))
+            ]
+        selected = result.get("selected") if isinstance(result.get("selected"), list) else []
+        return [
+            option_labels.get(str(item), str(item))
+            for item in selected
+            if str(item)
+        ]
+
+    def _append_resolved_question(
+        self,
+        question_id: str,
+        title: str,
+        labels: list[str],
+        *,
+        cancelled: bool = False,
+    ) -> None:
+        self._append_event(
+            {
+                "type": "question",
+                "id": str(question_id or ""),
+                "title": str(title or tr("workflow.agent.question_title")),
+                "resolved": True,
+                "cancelled": bool(cancelled),
+                "selected": [str(item) for item in labels if str(item)],
+            }
+        )
+
+    def _resolve_question_card(
+        self,
+        question_id: str,
+        labels: list[str],
+        *,
+        cancelled: bool = False,
+    ) -> None:
+        dock = self._dock
+        if dock is None:
+            return
+        try:
+            updated = bool(
+                dock.resolve_question(question_id, labels, cancelled=cancelled)
+            )
+        except (RuntimeError, AttributeError):
+            self._dock = None
+            updated = False
+        if updated:
+            self._notify_events()
 
     def _cancel_choice_prompt(self, request_id: str) -> None:
         self._questions.pop(request_id, None)
@@ -687,6 +802,13 @@ class AgentSessionController(QObject):
             return
         operation = str(question.get("operation") or "user.prompt")
         kind = str(question.get("kind") or "confirm")
+        option_labels = {
+            str(option.get("id") or ""): str(
+                option.get("label") or option.get("id") or ""
+            )
+            for option in (question.get("options") or [])
+            if isinstance(option, dict)
+        }
         service = self._request_service
         if operation == "agent.permission":
             result: dict[str, Any] = {
@@ -719,53 +841,17 @@ class AgentSessionController(QObject):
                     )
                 except Exception:  # noqa: BLE001 - answer is best-effort
                     pass
-        self._append_event(
-            {
-                "type": "activity",
-                "icon": "done_all",
-                "text": tr("workflow.agent.question_answered"),
-                "detail": str(option_id),
-            }
-        )
+        selected_label = option_labels.get(str(option_id), str(option_id))
+        self._resolve_question_card(str(question_id), [selected_label])
         self._sync_after_answer()
 
-    # ── MCP-synced agent replies ──────────────────────────────────────────
-    def handle_event(self, event: dict[str, Any]) -> bool:
-        """Handle a project event; returns True when it was an agent reply."""
-        if not isinstance(event, dict) or event.get("type") != "agent.reply":
-            return False
-        raw_root = str(event.get("project_root") or "")
-        if not raw_root or not self._root:
-            return False
-        try:
-            event_root = os.path.normcase(os.path.realpath(raw_root))
-            active_root = os.path.normcase(os.path.realpath(self._root))
-        except OSError:
-            return False
-        if event_root != active_root:
-            return False
-        data = event.get("data")
-        if not isinstance(data, dict):
-            return False
-        session_id = str(data.get("session_id") or "")
-        if not session_id or session_id != self._session_id:
-            return False
-        reply_id = str(data.get("reply_id") or event.get("at") or "")
-        if reply_id and reply_id in self._seen_replies:
-            return False
-        text = str(data.get("text") or "").strip()
-        if not text:
-            return False
-        if reply_id:
-            self._seen_replies.add(reply_id)
-        self._apply_reply(text)
-        return True
-
+    # ── final answer ──────────────────────────────────────────────────────
     def _apply_reply(self, text: str) -> None:
         """Apply the final answer and mark the turn complete."""
         if self._reply_received:
             return
         self._reply_received = True
+        self._tool_group_id = ""
         self._busy = False
         self._dock_status = "done"
         self._cancel_turn()
@@ -810,6 +896,7 @@ class AgentSessionController(QObject):
     def stop(self, *, silent: bool = False) -> None:
         was_busy = self._busy or bool(self._session_id)
         self._cancel_turn()
+        self._tool_group_id = ""
         self._busy = False
         self._dock_status = "idle"
         self._end_session()
@@ -836,14 +923,6 @@ class AgentSessionController(QObject):
     def shutdown(self) -> None:
         self.stop(silent=True)
         self._poll_timer.stop()
-        dialog = self._output_dialog
-        if dialog is not None:
-            try:
-                dialog.hide()
-                dialog.deleteLater()
-            except RuntimeError:
-                pass
-        self._output_dialog = None
 
 
 __all__ = ["AgentSessionController"]

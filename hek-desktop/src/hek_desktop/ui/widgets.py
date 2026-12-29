@@ -2,8 +2,19 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QModelIndex, QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QPainter
+from PySide6.QtCore import (
+    QEasingCurve,
+    QEvent,
+    QModelIndex,
+    QParallelAnimationGroup,
+    QPoint,
+    QPropertyAnimation,
+    QRect,
+    QSize,
+    Qt,
+    QTimer,
+)
+from PySide6.QtGui import QColor, QGuiApplication, QPainter
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QComboBox,
@@ -46,7 +57,12 @@ class FitListWidget(QListWidget):
         QTimer.singleShot(0, self.fit_items)
 
     def fit_items(self) -> None:
-        for index in range(self.count()):
+        """控件销毁后忽略延迟触发的布局回调。"""
+        try:
+            count = self.count()
+        except RuntimeError:
+            return
+        for index in range(count):
             item = self.item(index)
             widget = self.itemWidget(item)
             if widget is None:
@@ -100,9 +116,57 @@ COMBO_SIZES: dict[str, dict[str, object]] = {
 }
 DEFAULT_COMBO_SIZE = "medium"
 
+# 弹层与触发控件之间的间距，以及离屏幕边缘的最小留白。
+POPUP_GAP = 4
+POPUP_SCREEN_MARGIN = 6
+POPUP_ANIM_MS = 150
+POPUP_SLIDE_PX = 6
+
+
+def compute_popup_geometry(
+    anchor: QRect,
+    popup_size: QSize,
+    available: QRect,
+    *,
+    gap: int = POPUP_GAP,
+) -> tuple[QRect, str]:
+    """计算弹层位置与展开方向（``down`` / ``up``）。
+
+    下方能完整放下，或下方剩余空间不少于上方时向下展开；否则翻转到控件
+    上方展开。高度取列表理想高度与可用空间中的较小值，宽度不小于触发控件
+    并夹在屏幕可用区域内，避免弹层越界。
+    """
+    margin = POPUP_SCREEN_MARGIN
+    width = max(
+        anchor.width(),
+        min(popup_size.width(), max(120, available.width() - margin * 2)),
+    )
+    width = min(width, max(120, available.width() - margin * 2))
+    max_height = max(80, available.height() - margin * 2)
+    desired_height = max(40, min(popup_size.height(), max_height))
+
+    space_below = available.bottom() - anchor.bottom() - gap
+    space_above = anchor.top() - available.top() - gap
+    if space_below >= desired_height or space_below >= space_above:
+        direction = "down"
+        height = max(40, min(desired_height, max(space_below, 40)))
+        y = anchor.bottom() + 1 + gap
+    else:
+        direction = "up"
+        height = max(40, min(desired_height, max(space_above, 40)))
+        y = anchor.top() - gap - height
+
+    y = max(available.top() + margin, min(y, available.bottom() - margin - height + 1))
+    x = max(available.left() + margin, min(anchor.left(), available.right() - margin - width + 1))
+    return QRect(x, y, width, height), direction
+
 
 class MaterialComboBox(QComboBox):
-    """QComboBox with a Material 3 popup list; supports large/medium/small sizes."""
+    """QComboBox with a Material 3 popup list; supports large/medium/small sizes.
+
+    The popup is a translucent floating layer: it opens downward by default,
+    flips upward when the screen below is too short, and fades/slides in.
+    """
 
     def __init__(
         self,
@@ -116,6 +180,8 @@ class MaterialComboBox(QComboBox):
         self._combo_size = DEFAULT_COMBO_SIZE
         self._font_role: str | None = None
         self._applying_font = False
+        self._popup_animation: QParallelAnimationGroup | None = None
+        self._popup_direction = "down"
         popup = QListView(self)
         popup.setFrameShape(QFrame.Shape.NoFrame)
         popup.setMouseTracking(True)
@@ -125,10 +191,21 @@ class MaterialComboBox(QComboBox):
         popup.setItemDelegate(self._delegate)
         self.setView(popup)
 
-        # The popup container is a top-level window; keep it transparent so
-        # only the rounded list view is visible.
+        # The popup container is a top-level window; keep it transparent and
+        # translucent so only the rounded, slightly see-through list shows.
+        # Windows (especially 10) only honors WA_TranslucentBackground on
+        # frameless windows, otherwise the rgba background composites against
+        # black and leaves dark/black edges around the rounded corners.
         container = popup.window()
+        container.setWindowFlags(
+            container.windowFlags()
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.NoDropShadowWindowHint
+        )
         container.setStyleSheet("QComboBoxPrivateContainer { background: transparent; border: none; }")
+        container.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        container.installEventFilter(self)
+        self._popup_container = container
         self.set_size(size, font_role=font_role)
 
     @property
@@ -161,6 +238,100 @@ class MaterialComboBox(QComboBox):
                 view.setFont(resolved)
         finally:
             self._applying_font = False
+
+    def eventFilter(self, watched: object, event: object) -> bool:  # noqa: N802 - Qt API
+        """拦截弹层显示/隐藏事件：显示时定位并启动动效，隐藏时清理动画。"""
+        if watched is self._popup_container:
+            event_type = getattr(event, "type", lambda: None)()
+            if event_type == QEvent.Type.Show:
+                self._prepare_popup()
+            elif event_type == QEvent.Type.Hide:
+                self._stop_popup_animation()
+        return super().eventFilter(watched, event)  # type: ignore[arg-type]
+
+    def popup_direction(self) -> str:
+        """最近一次展开方向：``down`` 向下、``up`` 向上。"""
+        return self._popup_direction
+
+    def _popup_content_size(self, view: QListView) -> QSize:
+        """按实际行数与文本宽度估算列表内容尺寸，避免弹层出现大片空白。"""
+        model = view.model()
+        row_count = model.rowCount() if model is not None else 0
+        # 容器会为上下滚动按钮预留空间，并叠加列表自身的内边距与边框，
+        # 行高之和要加上这部分高度才不会出现多余的滚动箭头。
+        content_height = 34
+        for index in range(row_count):
+            content_height += max(1, view.sizeHintForRow(index))
+        content_width = view.sizeHintForColumn(0) + 24 if row_count else self.width()
+        return QSize(max(content_width, 120), max(content_height, 40))
+
+    def _resolve_screen(self, anchor_rect: QRect) -> object:
+        """优先取下拉框所在屏幕，取不到时回退到主屏。"""
+        center = anchor_rect.center()
+        return QGuiApplication.screenAt(self.mapToGlobal(center)) or QGuiApplication.primaryScreen()
+
+    def _prepare_popup(self) -> None:
+        """按可用屏幕空间决定向上或向下展开，并播放淡入滑动动效。"""
+        container = self._popup_container
+        view = self.view()
+        anchor = QRect(self.mapToGlobal(QPoint(0, 0)), self.size())
+        screen = self._resolve_screen(anchor)
+        if screen is None:
+            return
+        popup_hint = self._popup_content_size(view)
+        popup_size = QSize(
+            max(self.width(), popup_hint.width()),
+            popup_hint.height(),
+        )
+        geometry, direction = compute_popup_geometry(
+            anchor, popup_size, screen.availableGeometry()
+        )
+        self._popup_direction = direction
+        offset = POPUP_SLIDE_PX if direction == "down" else -POPUP_SLIDE_PX
+        start_rect = geometry.translated(0, -offset)
+        container.setGeometry(start_rect)
+
+        self._stop_popup_animation()
+        group = QParallelAnimationGroup(container)
+        fade = QPropertyAnimation(container, b"windowOpacity", group)
+        fade.setDuration(POPUP_ANIM_MS)
+        fade.setStartValue(0.0)
+        fade.setEndValue(1.0)
+        fade.setEasingCurve(QEasingCurve.Type.OutCubic)
+        slide = QPropertyAnimation(container, b"pos", group)
+        slide.setDuration(POPUP_ANIM_MS)
+        slide.setStartValue(start_rect.topLeft())
+        slide.setEndValue(geometry.topLeft())
+        slide.setEasingCurve(QEasingCurve.Type.OutCubic)
+        group.addAnimation(fade)
+        group.addAnimation(slide)
+        group.finished.connect(self._on_popup_animation_finished)
+        self._popup_animation = group
+        group.start()
+
+    def _on_popup_animation_finished(self) -> None:
+        """动效结束后恢复完全不透明并释放引用。"""
+        try:
+            self._popup_container.setWindowOpacity(1.0)
+        except RuntimeError:
+            return
+        self._popup_animation = None
+
+    def _stop_popup_animation(self) -> None:
+        """停止进行中的弹层动效，避免隐藏或重开时残留半透明状态。"""
+        group = self._popup_animation
+        self._popup_animation = None
+        if group is not None:
+            try:
+                group.finished.disconnect(self._on_popup_animation_finished)
+            except (RuntimeError, TypeError):
+                pass
+            group.stop()
+            group.deleteLater()
+        try:
+            self._popup_container.setWindowOpacity(1.0)
+        except RuntimeError:
+            pass
 
     def changeEvent(self, event: object) -> None:  # noqa: N802 - Qt API
         super().changeEvent(event)  # type: ignore[arg-type]

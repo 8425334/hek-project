@@ -10,63 +10,73 @@ from __future__ import annotations
 
 # ── Material 3 light color scheme (blue seed) ─────────────────────────────
 LIGHT_M3: dict[str, str] = {
-    # Primary
+    # Primary：保留品牌蓝，收敛浅底为克制的中性浅蓝
     "primary": "#0061A4",
     "on_primary": "#FFFFFF",
-    "primary_container": "#D1E4FF",
-    "on_primary_container": "#001D36",
+    "primary_container": "#E7EDFD",
+    "on_primary_container": "#1D3F8A",
     "primary_hover": "#00558F",
     "primary_pressed": "#004A7D",
     # Secondary
-    "secondary": "#535F70",
+    "secondary": "#5A5A5A",
     "on_secondary": "#FFFFFF",
-    "secondary_container": "#D7E3F7",
-    "on_secondary_container": "#101C2B",
+    "secondary_container": "#E9E9E9",
+    "on_secondary_container": "#2C2C2C",
     # Tertiary
     "tertiary": "#6B5778",
     "on_tertiary": "#FFFFFF",
     "tertiary_container": "#F2DAFF",
     "on_tertiary_container": "#251431",
     # Error
-    "error": "#BA1A1A",
+    "error": "#B3261E",
     "on_error": "#FFFFFF",
-    "error_container": "#FFDAD6",
-    "on_error_container": "#410002",
-    "error_hover": "#A31717",
-    "error_pressed": "#8F1414",
-    # Neutral surfaces
-    "surface": "#F9F9FF",
-    "on_surface": "#1A1C1E",
-    "surface_variant": "#DFE2EB",
-    "on_surface_variant": "#43474E",
-    "surface_container_lowest": "#FFFFFF",
-    "surface_container_low": "#F3F3FA",
-    "surface_container": "#EDEDF4",
-    "surface_container_high": "#E7E8EE",
-    "surface_container_highest": "#E1E2E9",
-    "background": "#F3F3FA",
-    "on_background": "#1A1C1E",
-    # Outline
-    "outline": "#73777F",
-    "outline_variant": "#C3C7CF",
+    "error_container": "#FCEAE8",
+    "on_error_container": "#8C1D18",
+    "error_hover": "#9A2019",
+    "error_pressed": "#801A14",
+    # Neutral surfaces：去除紫蓝底，改为中性浅灰画布与灰白面板
+    "surface": "#F2F2F2",
+    "on_surface": "#2C2C2C",
+    "surface_variant": "#E4E4E4",
+    "on_surface_variant": "#636363",
+    "surface_container_lowest": "#FAFAFA",
+    "surface_container_low": "#F7F7F7",
+    "surface_container": "#EFEFEF",
+    "surface_container_high": "#E8E8E8",
+    "surface_container_highest": "#E0E0E0",
+    "background": "#F2F2F2",
+    "on_background": "#2C2C2C",
+    # Outline：细边框基线
+    "outline": "#C4C4C4",
+    "outline_variant": "#E2E2E2",
     # Inverse
     "inverse_surface": "#2F3033",
     "inverse_on_surface": "#F0F0F7",
     "inverse_primary": "#9ECAFF",
     "surface_tint": "#0061A4",
-    # Custom semantic roles (extensions to the M3 color scheme)
+    # Custom semantic roles（浅语义底 + 深语义字）
     "success": "#146C2E",
     "on_success": "#FFFFFF",
-    "success_container": "#C6F0D0",
-    "on_success_container": "#06391A",
+    "success_container": "#E6F4EA",
+    "on_success_container": "#146C2E",
     "warning": "#7A4B00",
     "on_warning": "#FFFFFF",
-    "warning_container": "#FFE0B2",
-    "on_warning_container": "#3B2500",
+    "warning_container": "#FDF3E0",
+    "on_warning_container": "#7A4B00",
     # Scrim / state layers
     "scrim": "#000000",
     "state_hover": "#141A1C1E",   # on-surface at 8% (AARRGGBB)
     "state_focus": "#1F1A1C1E",   # 12% via style sheets as needed
+    # 工作台语义色：与全局中性色阶保持一致
+    "workspace_canvas": "#F2F2F2",
+    "workspace_panel": "#FAFAFA",
+    "workspace_subtle": "#EEEEEE",
+    "workspace_border": "#E2E2E2",
+    "workspace_border_strong": "#C9C9C9",
+    "workspace_ink": "#2C2C2C",
+    "workspace_muted": "#6B6B6B",
+    "workspace_accent_soft": "#E7EDFD",
+    "workspace_accent_ink": "#2F5FC4",
 }
 
 # ── Material 3 dark color scheme (blue seed) ──────────────────────────────
@@ -74,14 +84,14 @@ DARK_M3: dict[str, str] = {
     # Primary
     "primary": "#A6C8FF",
     "on_primary": "#003259",
-    "primary_container": "#00497D",
+    "primary_container": "#1E3152",
     "on_primary_container": "#D1E4FF",
     "primary_hover": "#BCD6FF",
     "primary_pressed": "#D0E3FF",
     # Secondary
     "secondary": "#BCC7DB",
     "on_secondary": "#263141",
-    "secondary_container": "#3D4859",
+    "secondary_container": "#2C3037",
     "on_secondary_container": "#D7E3F7",
     # Tertiary
     "tertiary": "#D7BDE4",
@@ -91,25 +101,25 @@ DARK_M3: dict[str, str] = {
     # Error
     "error": "#FFB4AB",
     "on_error": "#690005",
-    "error_container": "#93000A",
+    "error_container": "#4A1815",
     "on_error_container": "#FFDAD6",
     "error_hover": "#FFC9C2",
     "error_pressed": "#FFDAD6",
-    # Neutral surfaces
-    "surface": "#0F1216",
-    "on_surface": "#E1E2E9",
-    "surface_variant": "#43474E",
-    "on_surface_variant": "#C3C7CF",
-    "surface_container_lowest": "#161A20",
-    "surface_container_low": "#1A1E25",
-    "surface_container": "#1E232B",
-    "surface_container_high": "#232932",
-    "surface_container_highest": "#29303A",
-    "background": "#0F1216",
-    "on_background": "#E1E2E9",
+    # Neutral surfaces：中性深灰层级
+    "surface": "#141517",
+    "on_surface": "#E6E8EC",
+    "surface_variant": "#353940",
+    "on_surface_variant": "#A0A6B0",
+    "surface_container_lowest": "#1B1D20",
+    "surface_container_low": "#202327",
+    "surface_container": "#262A30",
+    "surface_container_high": "#2C3037",
+    "surface_container_highest": "#333840",
+    "background": "#141517",
+    "on_background": "#E6E8EC",
     # Outline
-    "outline": "#8B919B",
-    "outline_variant": "#3A424D",
+    "outline": "#4A505A",
+    "outline_variant": "#343940",
     # Inverse
     "inverse_surface": "#E1E2E9",
     "inverse_on_surface": "#2F3033",
@@ -118,16 +128,26 @@ DARK_M3: dict[str, str] = {
     # Custom semantic roles
     "success": "#6DD58C",
     "on_success": "#00391A",
-    "success_container": "#0B5228",
+    "success_container": "#123A22",
     "on_success_container": "#C6F0D0",
     "warning": "#FFB960",
     "on_warning": "#422B00",
-    "warning_container": "#5E4000",
+    "warning_container": "#3D2B0D",
     "on_warning_container": "#FFE0B2",
     # Scrim / state layers
     "scrim": "#000000",
     "state_hover": "#14E1E2E9",
     "state_focus": "#1FE1E2E9",
+    # 工作台语义色：与全局中性深灰层级保持一致
+    "workspace_canvas": "#141517",
+    "workspace_panel": "#1B1D20",
+    "workspace_subtle": "#262A30",
+    "workspace_border": "#343940",
+    "workspace_border_strong": "#4A505A",
+    "workspace_ink": "#E6E8EC",
+    "workspace_muted": "#A0A6B0",
+    "workspace_accent_soft": "#1E3152",
+    "workspace_accent_ink": "#9EC2FF",
 }
 
 PALETTES: dict[str, dict[str, str]] = {"light": LIGHT_M3, "dark": DARK_M3}

@@ -18,10 +18,10 @@ class SettingsNav(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("settingsNavPanel")
-        self.setFixedWidth(190)
+        self.setFixedWidth(176)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 12, 12, 16)
-        layout.setSpacing(12)
+        layout.setContentsMargins(12, 10, 12, 12)
+        layout.setSpacing(8)
 
         title_row = QHBoxLayout()
         title_row.setContentsMargins(0, 0, 0, 0)
@@ -32,11 +32,11 @@ class SettingsNav(QWidget):
             self.back_requested.emit,
             parent=self,
             object_name="settingsBackButton",
-            icon_size=20,
+            icon_size=18,
         )
-        self.back_button.setFixedSize(32, 32)
+        self.back_button.setFixedSize(28, 28)
         title_row.addWidget(self.back_button, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.title_label = make_label(tr("settings.title"), "title_large", parent=self)
+        self.title_label = make_label(tr("settings.title"), "title_medium", parent=self)
         self.title_label.setObjectName("settingsNavTitle")
         title_row.addWidget(self.title_label, 1, Qt.AlignmentFlag.AlignVCenter)
         layout.addLayout(title_row)

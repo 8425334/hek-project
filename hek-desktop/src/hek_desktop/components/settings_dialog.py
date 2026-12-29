@@ -52,7 +52,7 @@ class SettingsDialog(QDialog):
         body.addWidget(self.nav)
         body.addWidget(self.content_stack, 1)
         root = QVBoxLayout(self)
-        root.setContentsMargins(24, 14, 24, 24)
+        root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
         root.addLayout(body, 1)
 

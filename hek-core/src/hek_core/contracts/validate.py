@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +32,7 @@ _TYPES: dict[str, tuple[type, ...]] = {
 }
 
 
+@lru_cache(maxsize=128)
 def load_schema(schema_id: str, directory: Path | None = None) -> dict[str, Any]:
     base = directory or schema_dir()
     path = base / f"{schema_id}.json"

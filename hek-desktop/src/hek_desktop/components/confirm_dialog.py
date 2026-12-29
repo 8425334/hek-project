@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QTimer, Signal
-from PySide6.QtWidgets import QCheckBox, QDialog, QHBoxLayout, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QDialog, QFrame, QHBoxLayout, QVBoxLayout, QWidget
 
 from ..i18n import language_manager, tr
 from ..theme import M3
@@ -43,12 +43,12 @@ class ConfirmDialog(QDialog):
         apply_style(self)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(24, 24, 24, 20)
-        root.setSpacing(12)
+        root.setContentsMargins(20, 18, 20, 16)
+        root.setSpacing(10)
 
-        self._heading_label = make_label("", "headline_small", parent=self)
+        self._heading_label = make_label("", "title_medium", parent=self)
         root.addWidget(self._heading_label)
-        self._message_label = make_label("", "body_medium", parent=self, wrap=True)
+        self._message_label = make_label("", "body_small", parent=self, wrap=True)
         root.addWidget(self._message_label)
         self.checkbox: QCheckBox | None = None
         if checkbox_key is not None:
@@ -58,7 +58,9 @@ class ConfirmDialog(QDialog):
         self.helper_label = make_label("", "body_small", parent=self, wrap=True)
         root.addWidget(self.helper_label)
 
-        root.addSpacing(8)
+        divider = QFrame(self)
+        divider.setObjectName("gatesDivider")
+        root.addWidget(divider)
         actions = QHBoxLayout()
         actions.setContentsMargins(0, 0, 0, 0)
         actions.setSpacing(8)

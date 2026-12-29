@@ -18,30 +18,30 @@ class WorkspaceRow(QFrame):
         super().__init__(parent)
         self.setObjectName("workspaceRow")
         self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
-        self.setFixedHeight(76)
+        self.setFixedHeight(64)
         self.workspace_id = workspace.workspace_id
         self._owner = workspace.owner
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(14, 10, 10, 10)
-        layout.setSpacing(12)
+        layout.setContentsMargins(16, 8, 12, 8)
+        layout.setSpacing(10)
 
         # Workspace icon tile.
         self.icon_label = QLabel("folder_open", self)
         self.icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.icon_label.setFixedSize(44, 44)
-        self.icon_label.setFont(icon_font(22))
+        self.icon_label.setFixedSize(32, 32)
+        self.icon_label.setFont(icon_font(18))
         self.icon_label.setObjectName("workspaceIcon")
         layout.addWidget(self.icon_label, 0, Qt.AlignmentFlag.AlignVCenter)
 
         texts = QVBoxLayout()
         texts.setContentsMargins(0, 0, 0, 0)
-        texts.setSpacing(5)
+        texts.setSpacing(3)
 
         title_row = QHBoxLayout()
         title_row.setContentsMargins(0, 0, 0, 0)
         title_row.setSpacing(8)
-        self.name_label = make_label(workspace.name, "title_medium", parent=self)
+        self.name_label = make_label(workspace.name, "title_small", parent=self)
         title_row.addWidget(self.name_label)
         self.owner_label = None
         if workspace.owner:
@@ -90,7 +90,7 @@ class WorkspaceRow(QFrame):
             parent=self,
             object_name="workspaceEnterButton",
         )
-        self.enter_button.setFixedWidth(88)
+        self.enter_button.setFixedSize(72, 28)
         layout.addWidget(self.enter_button, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.delete_button = make_icon_button(
@@ -100,8 +100,21 @@ class WorkspaceRow(QFrame):
             parent=self,
             object_name="workspaceDeleteButton",
             danger=True,
+            icon_size=16,
         )
+        self.delete_button.setFixedSize(28, 28)
+        self.delete_button.hide()
         layout.addWidget(self.delete_button, 0, Qt.AlignmentFlag.AlignVCenter)
+
+    def enterEvent(self, event: object) -> None:  # noqa: N802 - Qt API
+        """悬停项目行时显现删除操作，默认保持列表整洁。"""
+        self.delete_button.show()
+        super().enterEvent(event)  # type: ignore[arg-type]
+
+    def leaveEvent(self, event: object) -> None:  # noqa: N802 - Qt API
+        """指针离开后隐藏删除按钮。"""
+        self.delete_button.hide()
+        super().leaveEvent(event)  # type: ignore[arg-type]
 
     def retranslate(self) -> None:
         self.enter_button.setText(tr("list.enter"))

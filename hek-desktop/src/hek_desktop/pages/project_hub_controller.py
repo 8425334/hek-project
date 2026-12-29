@@ -1,21 +1,22 @@
-"""Controller for the workspace chat page and automatic HEK preflight.
+"""Controller for the workbench page and automatic HEK preflight.
 
-Selecting a workspace navigates to :class:`WorkspaceChatPage`. Before the chat
-is enabled, every project in the workspace scope is preflighted by
-:class:`PreflightService`: migrations, onboarding, kit upgrades, repairs and
-agent configuration normalization run automatically when needed. The chat is
-only bound/enabled after the preflight succeeds.
-
-Manual HEK maintenance/configuration dialogs were intentionally removed.
+The application opens directly into the workbench with no home page. On startup
+the last active workspace (or the first known workspace) is loaded, and every
+project in its scope is preflighted by :class:`PreflightService`. Conversations
+are global and grouped by working project; selecting a project in the chat
+composer activates its workspace scope and runs preflight on demand.
 """
 
 from __future__ import annotations
 
+import os
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QObject, Signal
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QFileDialog, QWidget
 
 from ..async_task import AsyncTaskSignals, submit
 from ..components.onboarding.wizard import OnboardingWizard
@@ -26,7 +27,12 @@ from ..services.onboarding_service import OnboardingService
 from ..services.preflight_service import PreflightService
 from ..services.scope_service import WorkspaceScope, WorkspaceScopeService
 from ..services.workspace_binding_service import WorkspaceBindingService
-from ..services.workspace_service import WorkspaceNotFound, WorkspaceService
+from ..services.workspace_service import (
+    NAME_MAX_LENGTH,
+    Workspace,
+    WorkspaceNotFound,
+    WorkspaceService,
+)
 from ..ui.project_events import ProjectEventHub
 from .request_flow import PendingRequestFlow
 from .workspace_chat_controller import WorkspaceChatController
@@ -34,11 +40,11 @@ from .workspace_chat_page import WorkspaceChatPage
 
 
 class ProjectHubController(QObject):
-    """Loads a workspace scope, runs auto preflight and owns workspace chat."""
+    """Loads workspace scopes, runs auto preflight and owns workbench chat."""
 
     status_message = Signal(str, int)
     settings_requested = Signal()
-    workspace_changed = Signal()
+    workspace_changed = Signal(str)
 
     def __init__(
         self,
@@ -52,6 +58,7 @@ class ProjectHubController(QObject):
         conversation_store: ConversationStore | None = None,
         preflight_service: PreflightService | None = None,
         workspace_page: WorkspaceChatPage | None = None,
+        directory_picker: Callable[[], str] | None = None,
     ) -> None:
         super().__init__(parent_widget)
         self._parent = parent_widget
@@ -59,8 +66,7 @@ class ProjectHubController(QObject):
             navigator = getattr(parent_widget, "navigator", None)
             workspace_page = WorkspaceChatPage(navigator, parent_widget)  # type: ignore[arg-type]
         self._page = workspace_page
-        self._page.refresh_requested.connect(self.reload)
-        self._page.project_changed.connect(self._on_project_changed)
+        self._page.refresh_requested.connect(self.refresh)
         self._page.settings_requested.connect(self.settings_requested.emit)
         self._workspace_service = workspace_service
         self._binding_service = workspace_binding_service or WorkspaceBindingService()
@@ -71,6 +77,7 @@ class ProjectHubController(QObject):
         self._desktop_request_service = desktop_request_service or DesktopRequestService()
         self._conversation_store = conversation_store
         self._preflight_service = preflight_service or PreflightService()
+        self.directory_picker = directory_picker
 
         self._chat: WorkspaceChatController | None = None
         self._scope: WorkspaceScope | None = None
@@ -79,7 +86,14 @@ class ProjectHubController(QObject):
         self._request_seq = 0
         self._wizard: OnboardingWizard | None = None
         self._last_preflight: dict[str, Any] = {}
+        self._preflight_cache: dict[str, dict[str, Any]] = {}
+        self._preflight_succeeded = False
+        self._request_force_preflight = False
+        self._runtime_started = False
 
+        self._scope_signals = AsyncTaskSignals(self)
+        self._scope_signals.finished.connect(self._on_scope_loaded)
+        self._scope_signals.failed.connect(self._on_scope_failed)
         self._load_signals = AsyncTaskSignals(self)
         self._load_signals.finished.connect(self._on_load_finished)
         self._load_signals.failed.connect(self._on_load_failed)
@@ -94,8 +108,8 @@ class ProjectHubController(QObject):
 
     @property
     def dialog(self) -> WorkspaceChatPage | None:
-        """Compatibility alias: active page while a workspace is open."""
-        return self._page if self._workspace_id else None
+        """Compatibility alias: the always-visible workbench page."""
+        return self._page
 
     @property
     def is_open(self) -> bool:
@@ -122,17 +136,48 @@ class ProjectHubController(QObject):
         return dict(self._last_preflight)
 
     # ── page lifecycle ────────────────────────────────────────────────────
+    def startup(self, initial_workspace_id: str = "") -> None:
+        """Open the workbench immediately and bind the initial workspace."""
+        if self._chat is None:
+            self._chat = WorkspaceChatController(
+                self._page,
+                self._page,
+                conversation_store=self._conversation_store,
+                desktop_request_service=self._desktop_request_service,
+            )
+            self._chat.status_message.connect(self.status_message.emit)
+            self._chat.agent_selected.connect(self._on_chat_agent_selected)
+            self._chat.project_requested.connect(self._on_chat_project_requested)
+            self._chat.project_browse_requested.connect(self._on_chat_browse_requested)
+            self._chat.active_project_changed.connect(self._on_active_project_changed)
+        self._refresh_project_options()
+        self._chat.show_active()
+        workspaces = self._safe_list_workspaces()
+        chosen = next(
+            (
+                item.workspace_id
+                for item in workspaces
+                if item.workspace_id == str(initial_workspace_id or "").strip()
+            ),
+            "",
+        )
+        if not chosen and workspaces:
+            chosen = workspaces[0].workspace_id
+        if chosen:
+            self.open(chosen)
+        else:
+            self._update_selected_status()
+
     def open(self, workspace_id: str) -> None:
         key = str(workspace_id or "").strip()
-        if not key:
+        if not key or self._workspace_id == key:
             return
-        if self._workspace_id == key:
-            return
-        self.close()
+        self.close_scope()
         self._workspace_id = key
         self._selected_path = ""
+        self._preflight_succeeded = False
+        self._runtime_started = False
         page = self._page
-        page.reset_state()
         self._events = ProjectEventHub(page, self._event_roots)
         self._events.subscribe(self._on_project_events)
         self._request_flow = PendingRequestFlow(
@@ -142,35 +187,15 @@ class ProjectHubController(QObject):
             self._on_desktop_request_completed,
             events=self._events,
         )
-        self._request_flow.onboarding_requested.connect(self._start_onboarding_from_request)
-        self._chat = WorkspaceChatController(
-            page,
-            page,
-            conversation_store=self._conversation_store,
-            desktop_request_service=self._desktop_request_service,
+        self._request_flow.onboarding_requested.connect(
+            self._start_onboarding_from_request
         )
         self._load_scope()
 
-    def close(self) -> None:
-        if (
-            not self._workspace_id
-            and self._chat is None
-            and self._request_flow is None
-            and self._events is None
-            and self._scope is None
-        ):
-            return
-        page = self._page
+    def close_scope(self) -> None:
+        """Stop workspace-scoped runtime without discarding global conversations."""
         self._workspace_id = ""
         self._request_seq += 1
-        if self._chat is not None:
-            try:
-                self._chat.close()
-            finally:
-                self._chat.setParent(None)
-                self._chat.deleteLater()
-                self._chat = None
-        self._close_child_dialogs()
         if self._request_flow is not None:
             self._request_flow.stop()
             self._request_flow.setParent(None)
@@ -183,7 +208,20 @@ class ProjectHubController(QObject):
         self._scope = None
         self._selected_path = ""
         self._last_preflight = {}
-        page.reset_state()
+        self._preflight_succeeded = False
+        self._runtime_started = False
+
+    def close(self) -> None:
+        self.close_scope()
+        self._close_child_dialogs()
+        if self._chat is not None:
+            try:
+                self._chat.close()
+            finally:
+                self._chat.setParent(None)
+                self._chat.deleteLater()
+                self._chat = None
+        self._page.reset_state()
 
     def _close_child_dialogs(self) -> None:
         wizard = self._wizard
@@ -197,25 +235,275 @@ class ProjectHubController(QObject):
             except RuntimeError:
                 pass
 
+    # ── project selection ─────────────────────────────────────────────────
+    def _safe_list_workspaces(self) -> list[Workspace]:
+        try:
+            return list(self._workspace_service.list_workspaces())
+        except Exception:  # noqa: BLE001 - never block the workbench on store errors
+            return list(getattr(self._scope, "projects", ()) or [])
+
+    def _all_project_options(self) -> list[dict[str, str]]:
+        options: list[dict[str, str]] = []
+        for item in self._safe_list_workspaces():
+            options.append(
+                {
+                    "name": item.name,
+                    "path": item.path,
+                    "workspace_id": item.workspace_id,
+                }
+            )
+        scope = self._scope
+        if scope is not None:
+            for project in scope.projects:
+                options.append(
+                    {
+                        "name": project.name,
+                        "path": project.path,
+                        "workspace_id": scope.workspace_id,
+                    }
+                )
+        return options
+
+    def _refresh_project_options(self) -> None:
+        if self._chat is not None:
+            self._chat.set_projects(self._all_project_options())
+
+    @staticmethod
+    def _normalize_path(path: str) -> str:
+        try:
+            return os.path.normcase(os.path.normpath(os.path.abspath(str(path))))
+        except (OSError, ValueError):
+            return os.path.normcase(str(path))
+
+    def _find_workspace_for_path(self, path: str) -> Workspace | None:
+        wanted = self._normalize_path(path)
+        for item in self._safe_list_workspaces():
+            if item.path and self._normalize_path(item.path) == wanted:
+                return item
+        return None
+
+    def _unique_workspace_name(self, base: str) -> str:
+        cleaned = (base or "project").strip() or "project"
+        cleaned = cleaned[:NAME_MAX_LENGTH]
+        existing = {
+            item.name.casefold() for item in self._safe_list_workspaces()
+        }
+        candidate = cleaned
+        suffix = 2
+        while candidate.casefold() in existing:
+            tail = f"-{suffix}"
+            candidate = f"{cleaned[: NAME_MAX_LENGTH - len(tail)]}{tail}"
+            suffix += 1
+        return candidate
+
+    def _pick_directory(self) -> str:
+        if self.directory_picker is not None:
+            return str(self.directory_picker() or "")
+        return QFileDialog.getExistingDirectory(
+            self._page, tr("list.select_title"), str(Path.home())
+        )
+
+    def _on_chat_browse_requested(self) -> None:
+        raw = self._pick_directory()
+        if not raw:
+            return
+        try:
+            resolved = str(Path(raw).expanduser().resolve())
+        except (OSError, ValueError):
+            self.status_message.emit(
+                tr("workspace.chat.project_create_failed", error=raw), 6000
+            )
+            return
+        if not Path(resolved).is_dir():
+            self.status_message.emit(
+                tr("workspace.chat.project_create_failed", error=resolved), 6000
+            )
+            return
+        target = self._find_workspace_for_path(resolved)
+        if target is None:
+            name = self._unique_workspace_name(Path(resolved).name or "project")
+            try:
+                target = self._workspace_service.create_workspace(name, resolved)
+            except Exception as exc:  # noqa: BLE001 - surface to status bar
+                self.status_message.emit(
+                    tr(
+                        "workspace.chat.project_create_failed",
+                        error=str(exc) or tr("common.unknown_error"),
+                    ),
+                    6000,
+                )
+                return
+            self._refresh_project_options()
+        self._on_chat_project_requested(target.path)
+
+    def _on_chat_project_requested(self, path: str) -> None:
+        target_path = str(path or "").strip()
+        if not target_path or self._chat is None:
+            return
+        workspace = self._find_workspace_for_path(target_path)
+        if workspace is not None:
+            self.open(workspace.workspace_id)
+            self.workspace_changed.emit(workspace.workspace_id)
+        name = (
+            workspace.name
+            if workspace is not None
+            else self._project_name_in_scope(target_path) or Path(target_path).name
+        )
+        workspace_id = (
+            workspace.workspace_id
+            if workspace is not None
+            else (self._workspace_id or "")
+        )
+        self._selected_path = target_path
+        self._chat.set_active_project(
+            target_path, name=name, workspace_id=workspace_id
+        )
+        self._update_selected_status()
+        self.status_message.emit(
+            tr("workspace.chat.project_selected", name=name or target_path), 4000
+        )
+
+    def _project_name_in_scope(self, path: str) -> str:
+        scope = self._scope
+        if scope is None:
+            return ""
+        normalized = self._normalize_path(path)
+        for project in scope.projects:
+            if self._normalize_path(project.path) == normalized:
+                return str(project.name or "")
+        return ""
+
+    def _on_active_project_changed(self, path: str) -> None:
+        self._update_selected_status()
+        if not path:
+            return
+        workspace = self._find_workspace_for_path(path)
+        if (
+            workspace is not None
+            and workspace.workspace_id
+            and workspace.workspace_id != self._workspace_id
+        ):
+            self.open(workspace.workspace_id)
+            self.workspace_changed.emit(workspace.workspace_id)
+
+    def _on_chat_agent_selected(self, _agent_id: str) -> None:
+        """Refresh HEK status/preflight after an agent selection transaction."""
+        self.refresh()
+
     # ── loading / auto preflight ──────────────────────────────────────────
+    def refresh(self) -> None:
+        """Manual refresh: force HEK preflight/environment loading again."""
+        clear = getattr(self._preflight_service, "clear_cache", None)
+        if callable(clear):
+            clear()
+        self._load_scope(force_preflight=True)
+
     def reload(self) -> None:
+        """Internal reload: reuse the session preflight cache when available."""
         self._load_scope()
 
-    def _load_scope(self) -> None:
-        dialog = self._page
-        if dialog is None or not self._workspace_id:
+    def _preflight_key(self, path: str) -> str:
+        return self._normalize_path(path)
+
+    def _load_scope(self, *, force_preflight: bool = False) -> None:
+        page = self._page
+        if page is None or not self._workspace_id:
             return
         self._request_seq += 1
         seq = self._request_seq
-        dialog.set_loading(tr("preflight.checking"))
+        self._request_force_preflight = bool(force_preflight)
+        background_refresh = self._scope is not None
+        if background_refresh:
+            page.set_refreshing(True)
+        else:
+            page.set_loading()
+        workspace_id = self._workspace_id
+        submit(
+            seq,
+            lambda: self._scope_service.load(workspace_id),
+            self._scope_signals,
+        )
+
+    def _on_scope_loaded(self, seq: int, payload: object) -> None:
+        page = self._page
+        if page is None or seq != self._request_seq or not self._workspace_id:
+            return
+        if not isinstance(payload, WorkspaceScope):
+            page.set_error(tr("detail.invalid_data"))
+            return
+        scope = payload
+        self._scope = scope
+        self._selected_path = (
+            self._chat.active_project_path() if self._chat is not None else ""
+        )
+        if not self._selected_path:
+            self._selected_path = (
+                scope.primary.path
+                if scope.primary is not None
+                else (scope.projects[0].path if scope.projects else "")
+            )
+        self._apply_scope_to_dialog(page)
+        self._refresh_project_options()
+        if self._chat is not None:
+            self._chat.bind(scope, "")
+        self._update_selected_status()
+        if not self._runtime_started:
+            if self._events is not None:
+                self._events.start()
+            if self._request_flow is not None:
+                self._request_flow.start()
+            self._runtime_started = True
+        self._start_preflight(
+            seq,
+            scope,
+            force_preflight=self._request_force_preflight,
+        )
+
+    def _on_scope_failed(self, seq: int, error: object) -> None:
+        page = self._page
+        if page is None or seq != self._request_seq:
+            return
+        if isinstance(error, WorkspaceNotFound):
+            message = tr("error.not_found_id", id=self._workspace_id)
+        else:
+            message = tr("hub.error", error=str(error) or tr("common.unknown_error"))
+        if self._scope is not None:
+            page.set_refreshing(False)
+            self.status_message.emit(message, 6000)
+            return
+        page.set_error(message)
+
+    def _start_preflight(
+        self,
+        seq: int,
+        scope: WorkspaceScope,
+        *,
+        force_preflight: bool,
+    ) -> None:
+        page = self._page
+        if page is None or seq != self._request_seq or not self._workspace_id:
+            return
+        page.set_refreshing(True)
         workspace_id = self._workspace_id
 
         def work() -> dict[str, Any]:
-            scope = self._scope_service.load(workspace_id)
             results: dict[str, dict[str, Any]] = {}
             errors: list[str] = []
             updated = False
-            for project in scope.projects:
+            projects = list(scope.projects)
+            pending: list[tuple[Any, str]] = []
+            for project in projects:
+                cache_key = self._preflight_key(project.path)
+                cached = (
+                    None if force_preflight else self._preflight_cache.get(cache_key)
+                )
+                if cached is not None:
+                    results[project.path] = dict(cached)
+                else:
+                    pending.append((project, cache_key))
+
+            def run_one(item: tuple[Any, str]) -> tuple[str, dict[str, Any]]:
+                project, cache_key = item
                 try:
                     outcome = self._preflight_service.run(
                         project.path,
@@ -235,7 +523,39 @@ class ProjectHubController(QObject):
                         "steps": [],
                         "errors": ["invalid preflight result"],
                     }
-                results[project.path] = dict(outcome)
+                return project.path, dict(outcome)
+
+            fresh_results: list[tuple[str, str, dict[str, Any]]] = []
+            if len(pending) <= 1:
+                if pending:
+                    path, outcome = run_one(pending[0])
+                    fresh_results.append((path, pending[0][1], outcome))
+            else:
+                workers = min(4, len(pending))
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    futures = [
+                        (item[1], pool.submit(run_one, item)) for item in pending
+                    ]
+                    for cache_key, future in futures:
+                        try:
+                            path, outcome = future.result()
+                        except Exception as exc:  # noqa: BLE001
+                            path = ""
+                            outcome = {
+                                "status": "error",
+                                "updated": False,
+                                "steps": [],
+                                "errors": [str(exc) or "preflight failed"],
+                            }
+                        if path:
+                            fresh_results.append((path, cache_key, outcome))
+            for path, cache_key, outcome in fresh_results:
+                results[path] = dict(outcome)
+                self._preflight_cache[cache_key] = dict(outcome)
+                updated = updated or bool(outcome.get("updated"))
+
+            for project in projects:
+                outcome = results.get(project.path) or {}
                 status = str(outcome.get("status") or "ok")
                 if status != "ok":
                     messages = outcome.get("errors")
@@ -245,11 +565,11 @@ class ProjectHubController(QObject):
                         else ""
                     ) or str(outcome.get("error_code") or "preflight failed")
                     errors.append(f"{Path(project.path).name}: {detail}")
-                updated = updated or bool(outcome.get("updated"))
+            new_scope = scope
             if updated and not errors:
-                scope = self._scope_service.load(workspace_id)
+                new_scope = self._scope_service.load(workspace_id)
             return {
-                "scope": scope,
+                "scope": new_scope,
                 "preflight": results,
                 "preflight_errors": errors,
                 "updated": updated,
@@ -258,13 +578,13 @@ class ProjectHubController(QObject):
         submit(seq, work, self._load_signals)
 
     def _on_load_finished(self, seq: int, payload: object) -> None:
-        dialog = self._page
-        if dialog is None or seq != self._request_seq:
+        page = self._page
+        if page is None or seq != self._request_seq:
             return
         if not isinstance(payload, dict) or not isinstance(
             payload.get("scope"), WorkspaceScope
         ):
-            dialog.set_error(tr("detail.invalid_data"))
+            page.set_error(tr("detail.invalid_data"))
             return
         scope: WorkspaceScope = payload["scope"]
         self._last_preflight = dict(payload.get("preflight") or {})
@@ -274,31 +594,29 @@ class ProjectHubController(QObject):
             if str(item).strip()
         ]
         if errors:
+            if self._preflight_succeeded:
+                page.set_refreshing(False)
+                self.status_message.emit(
+                    tr("preflight.failed", error="; ".join(errors)), 6000
+                )
+                return
             self._scope = None
-            dialog.set_error(tr("preflight.failed", error="; ".join(errors)))
+            page.set_error(tr("preflight.failed", error="; ".join(errors)))
             return
+        self._preflight_succeeded = True
         self._scope = scope
-        previous_path = self._selected_path or dialog.current_project_path()
-        if previous_path and scope.project_for_path(previous_path) is not None:
-            self._selected_path = previous_path
-        elif scope.primary is not None:
-            self._selected_path = scope.primary.path
-        elif scope.projects:
-            self._selected_path = scope.projects[0].path
-        else:
-            self._selected_path = ""
-        self._apply_scope_to_dialog(dialog)
-        self._update_selected_status()
+        self._selected_path = (
+            self._chat.active_project_path() if self._chat is not None else ""
+        )
+        self._apply_scope_to_dialog(page)
+        self._refresh_project_options()
         if self._chat is not None:
-            self._chat.bind(scope, self._selected_path)
-        if self._events is not None:
-            self._events.start()
-        if self._request_flow is not None:
-            self._request_flow.start()
+            self._chat.bind(scope, "")
+        self._update_selected_status()
         if bool(payload.get("updated")):
             self.status_message.emit(tr("preflight.updated"), 6000)
 
-    def _apply_scope_to_dialog(self, dialog: Any) -> None:
+    def _apply_scope_to_dialog(self, page: Any) -> None:
         scope = self._scope
         if scope is None:
             return
@@ -306,7 +624,7 @@ class ProjectHubController(QObject):
             {"name": project.name, "path": project.path, "hek_version": project.hek_version}
             for project in scope.projects
         ]
-        dialog.set_scope(
+        page.set_scope(
             workspace_name=scope.workspace.name,
             workspace_path=scope.workspace.path,
             projects=projects,
@@ -314,39 +632,46 @@ class ProjectHubController(QObject):
         )
 
     def _on_load_failed(self, seq: int, error: object) -> None:
-        dialog = self._page
-        if dialog is None or seq != self._request_seq:
+        page = self._page
+        if page is None or seq != self._request_seq:
             return
         if isinstance(error, WorkspaceNotFound):
             message = tr("error.not_found_id", id=self._workspace_id)
         else:
             message = tr("hub.error", error=str(error) or tr("common.unknown_error"))
-        dialog.set_error(message)
-
-    def _on_project_changed(self, path: str) -> None:
-        self._selected_path = str(path or "")
-        self._load_scope()
+        if self._scope is not None:
+            page.set_refreshing(False)
+            self.status_message.emit(message, 6000)
+            return
+        page.set_error(message)
 
     def _selected_project(self):
         scope = self._scope
         if scope is None:
             return None
-        path = self._selected_path
-        if not path and self._page is not None:
-            path = self._page.current_project_path()
+        path = (
+            self._chat.active_project_path()
+            if self._chat is not None
+            else self._selected_path
+        )
+        if not path:
+            path = self._selected_path or self._page.current_project_path()
         return scope.project_for_path(path)
 
     def _update_selected_status(self) -> None:
-        dialog = self._page
-        scope = self._scope
-        if dialog is None or scope is None:
-            return
+        page = self._page
         project = self._selected_project()
-        dialog.set_project_status(
+        path = (
+            self._chat.active_project_path()
+            if self._chat is not None
+            else self._selected_path
+        )
+        page.set_project_status(
             hek_version=project.hek_version if project is not None else None,
             upgrade_available=False,
             migration_required=False,
-            has_project=project is not None,
+            has_project=bool(path),
+            hint="" if path else tr("workspace.chat.select_project_hint"),
         )
 
     def _action_parent(self):
@@ -368,13 +693,6 @@ class ProjectHubController(QObject):
     def _on_project_events(self, events: list[dict[str, Any]]) -> None:
         if self._page is None:
             return
-        if self._chat is not None:
-            for event in events:
-                if isinstance(event, dict) and event.get("type") == "agent.reply":
-                    try:
-                        self._chat.agent.handle_event(event)
-                    except Exception:  # noqa: BLE001 - reply sync is best-effort
-                        pass
         if self._wizard is not None:
             return
         if any(

@@ -31,7 +31,6 @@ from ..navigation import Navigator, PageKey
 from ..pages.project_hub_controller import ProjectHubController
 from ..pages.settings_dialog_controller import SettingsDialogController
 from ..pages.workspace_chat_page import WorkspaceChatPage
-from ..pages.workspace_list_page import WorkspaceListPage
 from ..services.agent_language import (
     DEFAULT_AGENT_LANGUAGE,
     KEY_AGENT_LANGUAGE,
@@ -259,13 +258,6 @@ class MainWindow(QMainWindow):
         scope_service = WorkspaceScopeService(
             self._service, self._workspace_binding_service
         )
-        workspace_list = WorkspaceListPage(
-            self.navigator,
-            self._service,
-            workspace_binding_service=self._workspace_binding_service,
-        )
-        self.workspace_list_page = workspace_list
-        self.navigator.register(PageKey.WORKSPACE_LIST, workspace_list)
         workspace_chat = WorkspaceChatPage(self.navigator)
         self.workspace_chat_page = workspace_chat
         self.navigator.register(PageKey.WORKSPACE_CHAT, workspace_chat)
@@ -283,9 +275,7 @@ class MainWindow(QMainWindow):
         )
         self.project_hub_controller.status_message.connect(self._show_status)
         self.project_hub_controller.settings_requested.connect(self._open_settings)
-        self.project_hub_controller.workspace_changed.connect(workspace_list.refresh)
-        workspace_chat.back_requested.connect(self._back_to_workspace_list)
-        workspace_list.project_requested.connect(self._open_project_hub)
+        self.project_hub_controller.workspace_changed.connect(self._remember_workspace)
         self.settings_dialog_controller = SettingsDialogController(
             self,
             self._settings,
@@ -317,19 +307,14 @@ class MainWindow(QMainWindow):
             return
 
     def _startup_navigate(self) -> None:
-        # Always open the workspace chooser first; never jump straight into a
-        # previously opened workspace.
-        self.navigator.go(PageKey.WORKSPACE_LIST)
+        # The workbench is the only page: open it immediately and bind the last
+        # active workspace (or the first known project) without a home screen.
+        self.navigator.go(PageKey.WORKSPACE_CHAT)
+        self.project_hub_controller.startup(self._last_workspace_id)
 
     # ── navigator hooks ───────────────────────────────────────────────────
     def _on_navigated(self, key: PageKey, params: dict[str, Any]) -> None:
         del params
-        if (
-            key != PageKey.WORKSPACE_CHAT
-            and hasattr(self, "project_hub_controller")
-            and self.project_hub_controller.is_open
-        ):
-            self.project_hub_controller.close()
         self.setWindowTitle("")
         self._title_bar.set_title("")
         page = self.navigator.page(key)
@@ -340,19 +325,23 @@ class MainWindow(QMainWindow):
     def _show_status(self, message: str, timeout_ms: int) -> None:
         self.statusBar().showMessage(message, timeout_ms)
 
-    def _open_project_hub(self, workspace_id: str) -> None:
+    def _remember_workspace(self, workspace_id: str) -> None:
         key = str(workspace_id or "").strip()
         if not key:
             return
         self._last_workspace_id = key
         self._settings.setValue(KEY_LAST_WORKSPACE, key)
         self._settings.sync()
-        self.project_hub_controller.open(key)
-        self.navigator.go(PageKey.WORKSPACE_CHAT, workspace_id=key)
 
-    def _back_to_workspace_list(self) -> None:
-        self.project_hub_controller.close()
-        self.navigator.go(PageKey.WORKSPACE_LIST)
+    def open_workspace(self, workspace_id: str) -> None:
+        key = str(workspace_id or "").strip()
+        if not key:
+            return
+        self._remember_workspace(key)
+        self.project_hub_controller.open(key)
+
+    # Backward-compatible alias used by external activation/tests.
+    _open_project_hub = open_workspace
 
     def _open_settings(self) -> None:
         self.settings_dialog_controller.open()

@@ -35,6 +35,7 @@ onboarding.mcp-invalid: blocked | HEK MCP configuration is invalid | Fix the age
 # agent management normalization
 agent.drift-changed: blocked | Agent configuration drift changed after the request was generated | Refresh the drift findings and confirm the new normalization request in HEK Desktop
 agent.normalize-failed: blocked | Agent configuration normalization failed and was rolled back | Inspect diagnostics and retry from HEK Desktop
+agent.select-failed: blocked | Agent selection failed and was rolled back | Inspect diagnostics and select the agent again in HEK Desktop
 agent.unsupported: warning | Agent platform is not supported by HEK normalization | Use one of the managed agents: claude, codex, opencode, cursor, gemini
 
 # operation
