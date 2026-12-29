@@ -230,6 +230,7 @@ class MaterialComboBox(QComboBox):
     def _apply_visuals(self, font: object | None = None) -> None:
         spec = COMBO_SIZES.get(self._combo_size, COMBO_SIZES[DEFAULT_COMBO_SIZE])
         resolved = font if font is not None else make_font(self._font_role or str(spec["font_role"]))
+        self.setProperty("hekFontRole", self._font_role or str(spec["font_role"]))
         self._applying_font = True
         try:
             self.setFont(resolved)
@@ -388,9 +389,11 @@ class MaterialLineEdit(QLineEdit):
 
     def _apply_visuals(self) -> None:
         spec = INPUT_SIZES.get(self._input_size, INPUT_SIZES[DEFAULT_COMBO_SIZE])
+        role = str(spec["font_role"])
+        self.setProperty("hekFontRole", role)
         self._applying_font = True
         try:
-            self.setFont(make_font(str(spec["font_role"])))
+            self.setFont(make_font(role))
             self._refresh_icons()
         finally:
             self._applying_font = False

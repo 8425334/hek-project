@@ -15,8 +15,8 @@
 6. 不要手工编写或编辑 `.hek/state/agent-onboarding.json`。所有进度必须通过 MCP 工具 `hek_onboarding_state_begin` / `hek_onboarding_state_set` 写入，HEK GUI 依赖它正确识别接入状态并给出正确性引导。
 7. 每次只修复 `hek_project_check` 实际报告的问题；检查通过后不要做额外“优化”改动。
 8. 在 Desktop 启动的会话中需要用户确认、选择或输入时，使用当前 Agent 协议的原生提问能力（ACP elicitation 或 Claude `AskUserQuestion`）；不要通过 MCP 工具提问，也不要用普通提问替代初始化 apply 等受保护操作。
-9. 处理需求前通过 MCP `hek_workflow_profile` / `hek_requirement_overview` 查询当前流程档位（simple / standard / strict / legacy）、激活阶段、门禁最低 tier、反思要求与下一步动作，并读取 engineering Skill 的 `references/workflow-profiles.md`；不得自行选择或修改档位，档位选择与升级只能在 Desktop GUI 中完成。标准/严格档需在设计与 review 阶段写入 `reflection.v1` 结构化反思并绑定 `reviewed_digest`。
-10. 需求不存在时不得自行创建需求，也不要运行 `openspec new change` / `openspec-propose` 或写 `openspec/changes/**`、`governance.json`：先只读讨论澄清需求，再在 Desktop 启动的终端会话中调用 MCP `hek_requirement_propose` 提交结构化需求草案，由用户在 Desktop 创建页确认后才真正创建；读取 engineering Skill 的 `references/requirement-draft.md` 了解字段与规则。
+9. 处理需求前通过 MCP `hek_workflow_profile` / `hek_requirement_overview` 查询当前流程档位（simple / standard / strict / legacy）、激活阶段、门禁最低 tier、反思要求与下一步动作，并读取 engineering Skill 的 `references/workflow-profiles.md`；不得自行选择或修改档位，创建需求时必须在聊天中让用户明确选择档位，档位升级只能在 Desktop GUI 中完成。标准/严格档需在设计与 review 阶段写入 `reflection.v1` 结构化反思并绑定 `reviewed_digest`。
+10. 需求不存在时不得直接创建文件，也不要运行 `openspec new change` / `openspec-propose` 或写 `openspec/changes/**`、`governance.json`：先只读讨论澄清需求，再通过当前 Agent 原生提问让用户确认摘要并选择 workflow profile（simple / standard / strict），确认后在 Desktop 启动的会话中调用 MCP `hek_requirement_propose`（传 `confirm: true` 与用户选择的 `profile`）直接创建需求（Desktop 已无需求管理页面，不会再有 `requirement.draft` 待确认请求）；读取 engineering Skill 的 `references/requirement-draft.md` 了解字段与规则。
 11. 不要直接编辑 HEK 管理的 Agent 配置文件（`.mcp.json`、`.cursor/mcp.json`、`.gemini/settings.json`、`opencode.json`、`.codex/config.toml`、`.claude/settings.json`、受管理的根入口内容、受管理的 OpenSpec Skill/schema 文件）。Agent 配置漂移由 HEK MCP Server 自动发现并向 HEK Desktop 生成确认请求；可用 MCP 工具 `hek_agent_status` 只读查看状态，读取 engineering Skill 的 `references/agent-normalization.md`，不要绕过 Desktop 确认。
 
 ## 工程变更 Skill（engineering）与 OpenSpec 原生 Skill
@@ -28,6 +28,7 @@
 - 接入计划只把 7 个 `openspec-*` 原生 Skill 与 Claude `/opsx` 命令同步到所选 Agent 的项目级 Skill 目录（Claude Code 为 `.claude/skills/` 与 `.claude/commands/opsx/`）。项目内不要创建或复制 `.hek/kit/**`。
 - 执行任何写操作前，先确认 `hek_skill_read`（或 `hek://skill/engineering` 资源）可读取，并确认当前会话的可用 Skill 列表里确实出现 `openspec-*`。如果它们不可用（例如 OpenSpec 缺失、`openspec-*` Skill 未同步或 MCP 资产缺失），必须把结果上报为 `blocked` 并停止生命周期工作，不得跳过治理流程直接写代码。
 - `openspec/schemas/harness-engineering/` 与 `openspec/config.yaml` 由接入/升级/修复流程维护；如果 OpenSpec 侧看不到 `harness-engineering` schema，同样按缺失依赖处理并调用 `hek_repair_diagnose` 或提示用户在 Desktop 升级向导处理。
+- 需求创建完成后按 `references/workflow-profiles.md` 执行对应档位的 OpenSpec 产物与反思要求；不要再次调用 `hek_requirement_propose` 创建同一需求。
 - 变更过程同时遵守本文档的状态机、`hek_gates_run` 和项目内声明的 gates/测试命令；不要在项目里复制一份 Skill 或另建状态机。
 
 ## 状态机

@@ -42,14 +42,16 @@ INSTRUCTIONS = (
     "configuration files (.mcp.json, .cursor/mcp.json, .gemini/settings.json, opencode.json, "
     ".codex/config.toml, .claude/settings.json, managed root entry content, managed OpenSpec "
     "Skill/schema files); wait for the user to confirm normalization in Desktop. Before a "
-    "requirement exists, discuss and clarify intent read-only, then in a Desktop-launched "
-    "terminal session call hek_requirement_propose to submit a structured requirement draft "
-    "(manual CLI sessions return desktop.channel-unavailable). Agent communication "
+    "requirement exists, discuss and clarify intent read-only, ask the user to confirm the "
+    "summary and choose a workflow profile (simple/standard/strict) in chat, then call "
+    "hek_requirement_propose with confirm=true and that profile to create the requirement "
+    "directly (there is no Desktop requirement management page; manual CLI sessions return "
+    "desktop.channel-unavailable). Agent communication "
     "(permissions, user questions and final answers) uses the active agent protocol "
     "(ACP elicitation/session updates or Claude AskUserQuestion); use HEK MCP only for "
     "HEK governance tools. For queued Desktop requests, poll hek_desktop_request_status "
-    "or use hek_desktop_request_install when needed. HEK initialization/apply, requirement "
-    "creation and agent normalization apply remain Desktop GUI only."
+    "or use hek_desktop_request_install when needed. HEK initialization/apply and agent "
+    "normalization apply remain Desktop GUI only."
 )
 
 
@@ -169,11 +171,24 @@ def handle_mcp_message(message: Any) -> dict[str, Any] | None:
     return None if is_notification else response
 
 
+def _configure_stdio_utf8() -> None:
+    for stream in (sys.stdin, sys.stdout):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if not callable(reconfigure):
+            continue
+        try:
+            reconfigure(encoding="utf-8")
+        except (AttributeError, ValueError):
+            pass
+
+
 def serve_stdio(
     in_stream: TextIO | None = None,
     out_stream: TextIO | None = None,
 ) -> int:
     """Serve MCP over newline-delimited JSON until EOF."""
+    if in_stream is None or out_stream is None:
+        _configure_stdio_utf8()
     reader = in_stream or sys.stdin
     writer = out_stream or sys.stdout
     for raw_line in reader:

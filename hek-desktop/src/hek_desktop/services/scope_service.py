@@ -75,7 +75,9 @@ class WorkspaceScopeService:
 
     def load(self, workspace_id: str) -> WorkspaceScope:
         workspace = self._service.get_workspace(workspace_id)
-        projects = tuple(scan_projects(workspace.path))
+        projects = tuple(
+            scan_projects(workspace.path, include_uninitialized_root=True)
+        )
         binding: dict[str, Any] = {}
         try:
             binding = self._binding.sync_workspace(

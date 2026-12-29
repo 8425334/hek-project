@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
+import re
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
@@ -22,13 +23,31 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..theme import M3, icon_font, make_font
+from ..theme import M3, current_scale, icon_font, make_font
 
 _ICON_DIR = Path(__file__).resolve().parent.parent / "assets" / "icons"
 _CHEVRON_URL = (_ICON_DIR / "chevron_down.svg").as_posix()
 _CHECK_URL = (_ICON_DIR / "check.svg").as_posix()
 
+_FONT_SIZE_RULE = re.compile(r"(font-size:\s*)(\d+)(px)")
+
+
+def _scale_qss_font_sizes(qss: str) -> str:
+    """Scale fixed QSS font sizes with the active global font scale."""
+    scale = current_scale()
+    if abs(scale - 1.0) < 1e-6:
+        return qss
+    return _FONT_SIZE_RULE.sub(
+        lambda match: f"{match.group(1)}{max(1, int(round(int(match.group(2)) * scale)))}{match.group(3)}",
+        qss,
+    )
+
+
 def build_app_qss() -> str:
+    return _scale_qss_font_sizes(_build_app_qss_raw())
+
+
+def _build_app_qss_raw() -> str:
     return f"""
     QMainWindow, QDialog, QWidget#page {{ background: {M3['surface']}; }}
     QStackedWidget {{ background: transparent; }}
@@ -564,29 +583,34 @@ def build_app_qss() -> str:
     }}
     QListWidget::indicator:disabled {{ border-color: {M3['outline_variant']}; }}
     QListWidget#workspaceList::item {{ padding: 0px; margin: 0px; }}
-    QListWidget#conversationHistoryList {{
+    QTreeWidget#conversationHistoryList {{
         background: transparent;
         border: none;
         outline: none;
     }}
-    QListWidget#conversationHistoryList QScrollBar:horizontal {{
+    QTreeWidget#conversationHistoryList QScrollBar:horizontal {{
         height: 0px;
         max-height: 0px;
+    }}
+    QTreeWidget#conversationHistoryList::branch {{
+        background: transparent;
+        image: none;
+        border: none;
     }}
     QLabel#conversationTitleLabel {{
         color: {M3['on_surface']};
         padding: 0px;
     }}
-    QListWidget#conversationHistoryList::item {{
-        padding: 6px 10px;
+    QTreeWidget#conversationHistoryList::item {{
+        padding: 0px;
         margin: 1px 0px;
         border-radius: 6px;
         color: {M3['on_surface']};
     }}
-    QListWidget#conversationHistoryList::item:hover {{
+    QTreeWidget#conversationHistoryList::item:hover {{
         background: {M3['surface_container_high']};
     }}
-    QListWidget#conversationHistoryList::item:selected {{
+    QTreeWidget#conversationHistoryList::item:selected {{
         background: {M3['primary_container']};
         color: {M3['on_primary_container']};
     }}
@@ -634,6 +658,215 @@ def build_app_qss() -> str:
     }}
     {_dynamic_qss()}
     {_workspace_chat_qss()}
+    {_new_conversation_dialog_qss()}
+    """
+
+
+def _radio_indicator_url(color: str, *, checked: bool) -> str:
+    """生成主题色单选圆点 SVG 并写入临时目录，供 QSS image 引用。"""
+    import hashlib
+    import tempfile
+    from pathlib import Path
+
+    center = f'<circle cx="7" cy="7" r="3" fill="{color}"/>' if checked else ""
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" '
+        'viewBox="0 0 14 14">'
+        f'<circle cx="7" cy="7" r="5.75" fill="none" stroke="{color}" '
+        'stroke-width="1.5"/>'
+        f"{center}</svg>"
+    )
+    digest = hashlib.sha1(svg.encode("utf-8")).hexdigest()[:10]
+    state = "checked" if checked else "unchecked"
+    path = Path(tempfile.gettempdir()) / f"hek-radio-{state}-{digest}.svg"
+    try:
+        if not path.exists():
+            path.write_text(svg, encoding="utf-8")
+    except OSError:
+        return ""
+    return path.as_posix()
+
+
+def _new_conversation_dialog_qss() -> str:
+    """生成新建对话配置对话框的局部样式，沿用工作台中性色阶与细边框。"""
+    panel = M3["workspace_panel"]
+    border = M3["workspace_border"]
+    border_strong = M3["workspace_border_strong"]
+    ink = M3["workspace_ink"]
+    muted = M3["workspace_muted"]
+    accent_soft = M3["workspace_accent_soft"]
+    accent_ink = M3["workspace_accent_ink"]
+    subtle = M3["workspace_subtle"]
+    primary = M3["primary"]
+    primary_hover = M3["primary_hover"]
+    primary_disabled = M3["surface_container_highest"]
+    error = M3["error"]
+    warning = M3["warning"]
+    radio_unchecked = _radio_indicator_url(border_strong, checked=False)
+    radio_checked = _radio_indicator_url(accent_ink, checked=True)
+    radio_rules = ""
+    if radio_unchecked and radio_checked:
+        radio_rules = (
+            f'QRadioButton#newConversationRadio::indicator:unchecked {{ image: url("{radio_unchecked}"); }}\n'
+            f'QRadioButton#newConversationRadio::indicator:checked {{ image: url("{radio_checked}"); }}'
+        )
+    return f"""
+    QDialog#newConversationDialog {{
+        background: {panel};
+        border: 1px solid {border};
+        border-radius: 10px;
+    }}
+    QFrame#newConversationHeader,
+    QFrame#newConversationFooter {{
+        background: {panel};
+        border: none;
+    }}
+    QFrame#newConversationHeader {{
+        border-bottom: 1px solid {border};
+    }}
+    QFrame#newConversationFooter {{
+        border-top: 1px solid {border};
+    }}
+    QLabel#newConversationTitle {{
+        font-size: 15px;
+        font-weight: 600;
+        color: {ink};
+    }}
+    QScrollArea#newConversationScroll,
+    QFrame#newConversationContent {{
+        background: {panel};
+        border: none;
+    }}
+    QLabel#newConversationFieldLabel {{
+        font-size: 12px;
+        font-weight: 600;
+        color: {ink};
+    }}
+    QFrame#newConversationDivider {{
+        background: {border};
+        border: none;
+    }}
+    QFrame#newConversationStatusDot {{
+        background: {muted};
+        border: none;
+        border-radius: 3px;
+    }}
+    QFrame#newConversationStatusDot[statusTone="ready"] {{ background: {M3['success']}; }}
+    QFrame#newConversationStatusDot[statusTone="info"] {{ background: {accent_ink}; }}
+    QFrame#newConversationStatusDot[statusTone="warning"] {{ background: {warning}; }}
+    QFrame#newConversationStatusDot[statusTone="error"] {{ background: {error}; }}
+    QComboBox#newConversationProjectCombo {{
+        background: {panel};
+        border: 1px solid {border_strong};
+        border-radius: 6px;
+        padding: 5px 24px 5px 10px;
+        font-size: 12px;
+        color: {ink};
+    }}
+    QComboBox#newConversationProjectCombo:hover,
+    QComboBox#newConversationProjectCombo:focus {{ border-color: {primary}; }}
+    QComboBox#newConversationProjectCombo[needsProject="true"] {{
+        border: 1px solid {primary};
+        background: {accent_soft};
+        color: {accent_ink};
+    }}
+    QComboBox#newConversationProjectCombo::drop-down {{ width: 22px; }}
+    QPushButton#newConversationBrowseButton,
+    QPushButton#newConversationCancelButton {{
+        font-size: 12px;
+        padding: 4px 12px;
+    }}
+    QFrame#newConversationOptionList {{
+        background: {panel};
+        border: 1px solid {border};
+        border-radius: 6px;
+    }}
+    QFrame#newConversationOptionRow {{
+        background: {panel};
+        border: none;
+        border-bottom: 1px solid {border};
+    }}
+    QFrame#newConversationOptionRow[rowPosition="single"],
+    QFrame#newConversationOptionRow[rowPosition="last"] {{
+        border-bottom: none;
+    }}
+    QFrame#newConversationOptionRow[rowPosition="first"],
+    QFrame#newConversationOptionRow[rowPosition="single"] {{
+        border-top-left-radius: 6px;
+        border-top-right-radius: 6px;
+    }}
+    QFrame#newConversationOptionRow[rowPosition="last"],
+    QFrame#newConversationOptionRow[rowPosition="single"] {{
+        border-bottom-left-radius: 6px;
+        border-bottom-right-radius: 6px;
+    }}
+    QFrame#newConversationOptionRow:hover {{ background: {subtle}; }}
+    QFrame#newConversationOptionRow[selected="true"] {{ background: {accent_soft}; }}
+    QFrame#newConversationOptionRow[selected="true"]:hover {{ background: {accent_soft}; }}
+    QFrame#newConversationOptionRow:disabled {{ background: {panel}; }}
+    QFrame#newConversationOptionRow:disabled QLabel {{ color: {muted}; }}
+    QLabel#newConversationOptionName {{
+        color: {ink};
+        font-weight: 500;
+    }}
+    QFrame#newConversationOptionRow[selected="true"] QLabel#newConversationOptionName {{
+        color: {accent_ink};
+        font-weight: 600;
+    }}
+    QLabel#newConversationOptionDesc {{
+        color: {muted};
+    }}
+    QFrame#newConversationOptionRow[selected="true"] QLabel#newConversationOptionDesc {{
+        color: {muted};
+    }}
+    QRadioButton#newConversationRadio {{
+        spacing: 0px;
+        padding: 0px;
+        background: transparent;
+        border: none;
+    }}
+    QRadioButton#newConversationRadio::indicator {{
+        width: 14px;
+        height: 14px;
+        border: none;
+        background: transparent;
+        margin: 0px;
+    }}
+    {radio_rules}
+    QLabel#newConversationOptionTag {{
+        font-size: 10px;
+        color: {muted};
+        border: 1px solid {border};
+        border-radius: 4px;
+        padding: 1px 6px;
+    }}
+    QFrame#newConversationOptionRow[selected="true"] QLabel#newConversationOptionTag {{
+        color: {accent_ink};
+        border-color: {accent_ink};
+    }}
+    QPlainTextEdit#newConversationPromptEdit {{
+        background: {panel};
+        border: 1px solid {border_strong};
+        border-radius: 6px;
+        padding: 8px 10px;
+        font-size: 12px;
+        color: {ink};
+    }}
+    QPlainTextEdit#newConversationPromptEdit:focus {{ border-color: {primary}; }}
+    QPushButton#newConversationCreateButton {{
+        background: {primary};
+        color: {M3['on_primary']};
+        border: 1px solid {primary};
+        border-radius: 6px;
+        font-size: 12px;
+        font-weight: 600;
+    }}
+    QPushButton#newConversationCreateButton:hover {{ background: {primary_hover}; }}
+    QPushButton#newConversationCreateButton:disabled {{
+        background: {primary_disabled};
+        color: {muted};
+        border-color: {primary_disabled};
+    }}
     """
 
 
@@ -666,16 +899,21 @@ def _workspace_chat_qss() -> str:
         color: {M3['workspace_accent_ink']};
         border-color: {M3['primary']};
     }}
-    #workspaceChatPage QListWidget#conversationHistoryList::item {{
-        padding: 6px 8px;
+    #workspaceChatPage QTreeWidget#conversationHistoryList::branch {{
+        background: transparent;
+        image: none;
+        border: none;
+    }}
+    #workspaceChatPage QTreeWidget#conversationHistoryList::item {{
+        padding: 0px;
         margin: 1px 0px;
         border-radius: 6px;
         color: {M3['workspace_ink']};
     }}
-    #workspaceChatPage QListWidget#conversationHistoryList::item:hover {{
+    #workspaceChatPage QTreeWidget#conversationHistoryList::item:hover {{
         background: {M3['workspace_subtle']};
     }}
-    #workspaceChatPage QListWidget#conversationHistoryList::item:selected {{
+    #workspaceChatPage QTreeWidget#conversationHistoryList::item:selected {{
         background: {M3['workspace_accent_soft']};
         color: {M3['workspace_accent_ink']};
         font-weight: 600;
@@ -683,6 +921,14 @@ def _workspace_chat_qss() -> str:
     #workspaceChatPage QFrame#conversationGroupHeader {{
         background: transparent;
         border: none;
+    }}
+    #workspaceChatPage QLabel#conversationGroupIcon {{
+        color: {M3['workspace_muted']};
+        padding: 0px;
+    }}
+    #workspaceChatPage QLabel#conversationGroupChevron {{
+        color: {M3['workspace_muted']};
+        padding: 0px;
     }}
     #workspaceChatPage QLabel#conversationGroupName {{
         font-size: 11px;
@@ -692,10 +938,6 @@ def _workspace_chat_qss() -> str:
     }}
     #workspaceChatPage QLabel#conversationGroupCount {{
         font-size: 10px;
-        color: {M3['workspace_muted']};
-        padding: 0px;
-    }}
-    #workspaceChatPage QLabel#conversationGroupChevron {{
         color: {M3['workspace_muted']};
         padding: 0px;
     }}
@@ -1035,6 +1277,131 @@ def _workspace_chat_qss() -> str:
         font-size: 11px;
         color: {M3['workspace_muted']};
     }}
+    #workspaceChatPage QPushButton#workspacePanelToggle {{
+        background: transparent;
+        color: {M3['workspace_muted']};
+        border-radius: 6px;
+    }}
+    #workspaceChatPage QPushButton#workspacePanelToggle:hover {{
+        background: {M3['workspace_subtle']};
+        color: {M3['workspace_ink']};
+    }}
+    #workspaceChatPage QPushButton#workspacePanelToggle[active="true"] {{
+        background: {M3['workspace_accent_soft']};
+        color: {M3['workspace_accent_ink']};
+    }}
+    #workspaceChatPage QFrame#sessionWorkspacePanel {{
+        background: {M3['workspace_panel']};
+        border: 1px solid {M3['workspace_border']};
+        border-radius: 8px;
+    }}
+    #workspaceChatPage QLabel#sessionWorkspaceTitle {{
+        font-size: 12px;
+        font-weight: 600;
+        color: {M3['workspace_ink']};
+    }}
+    #workspaceChatPage QLabel#sessionWorkspacePendingTitle {{
+        font-size: 11px;
+        font-weight: 600;
+        color: {M3['warning']};
+    }}
+    #workspaceChatPage QFrame#sessionWorkspacePendingCard {{
+        background: {M3['warning_container']};
+        border: 1px solid {M3['warning']};
+        border-radius: 6px;
+    }}
+    #workspaceChatPage QPushButton[sessionTab="true"] {{
+        background: transparent;
+        border: none;
+        border-radius: 5px;
+        padding: 3px 4px;
+        font-size: 11px;
+        color: {M3['workspace_muted']};
+    }}
+    #workspaceChatPage QPushButton[sessionTab="true"]:hover {{
+        background: {M3['workspace_subtle']};
+        color: {M3['workspace_ink']};
+    }}
+    #workspaceChatPage QPushButton[sessionTab="true"]:checked {{
+        background: {M3['workspace_accent_soft']};
+        color: {M3['workspace_accent_ink']};
+        font-weight: 600;
+    }}
+    #workspaceChatPage QPushButton[sessionFilter="true"] {{
+        background: transparent;
+        border: none;
+        border-radius: 4px;
+        padding: 2px 6px;
+        font-size: 10px;
+        color: {M3['workspace_muted']};
+    }}
+    #workspaceChatPage QPushButton[sessionFilter="true"]:hover {{
+        background: {M3['workspace_subtle']};
+        color: {M3['workspace_ink']};
+    }}
+    #workspaceChatPage QPushButton[sessionFilter="true"]:checked {{
+        background: {M3['workspace_accent_soft']};
+        color: {M3['workspace_accent_ink']};
+        font-weight: 600;
+    }}
+    #workspaceChatPage QScrollArea#sessionWorkspaceScroll,
+    #workspaceChatPage QWidget#sessionWorkspaceContent {{
+        background: transparent;
+        border: none;
+    }}
+    #workspaceChatPage QFrame#sessionWorkspaceCard {{
+        background: {M3['workspace_panel']};
+        border: 1px solid {M3['workspace_border']};
+        border-radius: 6px;
+    }}
+    #workspaceChatPage QFrame#sessionWorkspaceCard[tone="error"] {{
+        border-color: {M3['error']};
+    }}
+    #workspaceChatPage QFrame#sessionWorkspaceRow {{
+        background: transparent;
+        border: none;
+    }}
+    #workspaceChatPage QLabel#sessionWorkspaceStreamText {{
+        color: {M3['workspace_ink']};
+    }}
+    #workspaceChatPage QLabel#sessionWorkspaceTag {{
+        font-size: 10px;
+        color: {M3['workspace_accent_ink']};
+        border: 1px solid {M3['workspace_border_strong']};
+        border-radius: 4px;
+        padding: 1px 6px;
+    }}
+    #workspaceChatPage QPushButton#sessionWorkspaceOption {{
+        text-align: left;
+        padding: 4px 10px;
+    }}
+    #workspaceChatPage QPushButton#sessionWorkspaceCollapseHeader {{
+        background: transparent;
+        border: none;
+        padding: 0px;
+        text-align: left;
+        font-size: 11px;
+    }}
+    #workspaceChatPage QPushButton#sessionWorkspaceCollapseHeader:hover {{
+        background: {M3['workspace_subtle']};
+        border-radius: 6px;
+    }}
+    #workspaceChatPage QPushButton#sessionWorkspaceCollapseToggle {{
+        background: transparent;
+        border: none;
+        padding: 0px;
+        color: {M3['workspace_muted']};
+        font-family: "Material Icons";
+    }}
+    #workspaceChatPage QPushButton#sessionWorkspaceCollapseToggle:hover {{
+        background: {M3['workspace_subtle']};
+        border-radius: 4px;
+        color: {M3['workspace_ink']};
+    }}
+    #workspaceChatPage QWidget#sessionWorkspaceCollapseBody {{
+        background: transparent;
+        border: none;
+    }}
     """
 
 
@@ -1256,6 +1623,7 @@ def make_button(
     button = QPushButton(text, parent)
     button.setProperty("variant", variant)
     button.setCursor(Qt.CursorShape.PointingHandCursor)
+    button.setProperty("hekFontRole", "label_large")
     button.setFont(make_font("label_large"))
     if object_name:
         button.setObjectName(object_name)
@@ -1339,6 +1707,7 @@ def make_label(
     align: Qt.AlignmentFlag | None = None,
 ) -> QLabel:
     label = QLabel(text, parent)
+    label.setProperty("hekFontRole", role)
     label.setFont(make_font(role))
     label.setProperty("labelRole", role)
     if color:
@@ -1361,6 +1730,7 @@ def make_card(parent: QWidget | None = None) -> QFrame:
 def make_notice(text: str = "", tone: str = "error", parent: QWidget | None = None) -> QLabel:
     label = QLabel(text, parent)
     label.setWordWrap(True)
+    label.setProperty("hekFontRole", "body_medium")
     label.setFont(make_font("body_medium"))
     label.setProperty("m3Notice", tone if tone in ("error", "info") else "info")
     return label

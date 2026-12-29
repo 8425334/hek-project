@@ -473,7 +473,7 @@ class RequirementServiceTests(unittest.TestCase):
             self.assertIn("--goal", create_adapter.calls[0])
             self.assertIn("goal text", create_adapter.calls[0])
 
-    def test_requirement_propose_mcp_tool_and_draft_queue(self) -> None:
+    def test_requirement_propose_mcp_tool_creates_requirement_from_desktop_chat(self) -> None:
         from hek_core.engine import desktop_requests as dr
 
         with tempfile.TemporaryDirectory() as directory, isolated_env():
@@ -481,7 +481,7 @@ class RequirementServiceTests(unittest.TestCase):
             adapter = _CreateAdapter()
             args = {
                 "path": str(api),
-                "change_id": "mcp-draft",
+                "change_id": "mcp-created",
                 "description": "draft from agent",
                 "summary": "agreed scope",
                 "profile": "standard",
@@ -492,40 +492,61 @@ class RequirementServiceTests(unittest.TestCase):
                 with patch.dict(os.environ, {}, clear=False):
                     os.environ.pop("HEK_DESKTOP_SESSION_ID", None)
                     os.environ.pop("HEK_DESKTOP_SESSION_TOKEN", None)
-                    denied = call_tool("hek_requirement_propose", args)
+                    denied = call_tool(
+                        "hek_requirement_propose", {**args, "confirm": True}
+                    )
                 self.assertEqual(denied["status"], "blocked")
                 self.assertEqual(denied["error_code"], "desktop.channel-unavailable")
-                session = dr.create_desktop_session(api, kind="requirement-draft")
+                session = dr.create_desktop_session(api, kind="workspace")
                 env = {
                     "HEK_DESKTOP_SESSION_ID": session["session_id"],
                     "HEK_DESKTOP_SESSION_TOKEN": session["token"],
                 }
                 with patch.dict(os.environ, env, clear=False):
-                    proposed = call_tool("hek_requirement_propose", args)
-                    self.assertEqual(proposed["status"], "ok", proposed.get("errors"))
-                    record = proposed["data"]
-                    self.assertEqual(record["operation"], "requirement.draft")
-                    self.assertEqual(record["status"], "pending")
-                    self.assertEqual(record["session_id"], session["session_id"])
-                    self.assertEqual(record["validation"]["mode"], "multi")
-                    duplicate = call_tool("hek_requirement_propose", args)
+                    unconfirmed = call_tool("hek_requirement_propose", args)
+                    self.assertEqual(unconfirmed["status"], "blocked")
+                    self.assertEqual(unconfirmed["error_code"], "confirmation.required")
+                    no_profile = call_tool(
+                        "hek_requirement_propose",
+                        {k: v for k, v in args.items() if k != "profile"}
+                        | {"confirm": True},
+                    )
+                    self.assertEqual(no_profile["status"], "blocked")
+                    self.assertEqual(
+                        no_profile["error_code"], "requirement.profile-required"
+                    )
+                    created = call_tool(
+                        "hek_requirement_propose", {**args, "confirm": True}
+                    )
+                    self.assertEqual(created["status"], "ok", created.get("errors"))
+                    payload = created["data"]
+                    self.assertEqual(created["operation"], "requirement.create")
+                    self.assertEqual(payload["requirement_id"], "mcp-created")
+                    self.assertEqual(payload["profile"], "standard")
+                    self.assertEqual(payload["validation"]["mode"], "multi")
+                    self.assertEqual(
+                        [item["change_id"] for item in payload["members"]],
+                        ["mcp-created-web"],
+                    )
+                    duplicate = call_tool(
+                        "hek_requirement_propose", {**args, "confirm": True}
+                    )
                     self.assertEqual(duplicate["status"], "blocked")
-                    self.assertEqual(duplicate["error_code"], "desktop.draft-busy")
-                self.assertFalse((api / "openspec" / "changes" / "mcp-draft").exists())
-                self.assertFalse((web / "openspec" / "changes" / "mcp-draft-web").exists())
-                pending = dr.list_requests(api, status="pending", session_id=session["session_id"])
-                self.assertEqual([item["request_id"] for item in pending], [record["request_id"]])
-                with self.assertRaises(dr.RequestError) as ctx:
-                    dr.decide_request(api, record["request_id"], "approved", result={})
-                self.assertEqual(ctx.exception.code, "request.result-invalid")
-                approved = dr.decide_request(
-                    api,
-                    record["request_id"],
-                    "approved",
-                    result={"requirement_id": "mcp-draft"},
-                )
-                self.assertEqual(approved["status"], "approved")
-                self.assertEqual(dr.list_requests(api, status="pending"), [])
+                    self.assertEqual(
+                        duplicate["error_code"], "requirement.draft-conflict"
+                    )
+            self.assertTrue((api / "openspec" / "changes" / "mcp-created").is_dir())
+            self.assertTrue(
+                (web / "openspec" / "changes" / "mcp-created-web").is_dir()
+            )
+            coordinator = (
+                api / "openspec" / "changes" / "mcp-created" / "governance.json"
+            )
+            self.assertTrue(coordinator.is_file())
+            governance = json.loads(coordinator.read_text(encoding="utf-8"))
+            self.assertEqual(governance["workflow"]["profile"], "standard")
+            # No obsolete Desktop requirement draft request is queued.
+            self.assertEqual(dr.list_requests(api, status="pending"), [])
 
     def test_requirement_api_and_mcp_tools(self) -> None:
         tool_names = {item["name"] for item in list_tools()}

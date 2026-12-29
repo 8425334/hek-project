@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..i18n import language_manager, tr
-from ..theme import M3
+from ..theme import M3, current_families, current_scale
 from ..ui.style import make_icon_button, make_label
 
 
@@ -36,6 +36,7 @@ class OutputLogView(QPlainTextEdit):
         self.setAccessibleName(tr("workflow.agent.output_log"))
 
         font = QFont()
+        cjk_fallback = [str(name) for name in current_families() if name != "sans-serif"]
         font.setFamilies(
             [
                 "Cascadia Mono",
@@ -43,14 +44,14 @@ class OutputLogView(QPlainTextEdit):
                 "Consolas",
                 "DejaVu Sans Mono",
                 "Courier New",
-                "MiSans",
+                *cjk_fallback,
                 "Segoe UI Symbol",
                 "Segoe UI Emoji",
                 "monospace",
             ]
         )
         font.setStyleHint(QFont.StyleHint.Monospace)
-        font.setPixelSize(13)
+        font.setPixelSize(max(1, int(round(13 * current_scale()))))
         font.setWeight(QFont.Weight.Medium)
         self.setFont(font)
 

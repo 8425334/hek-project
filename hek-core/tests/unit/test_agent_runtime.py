@@ -62,6 +62,24 @@ class _FakeResultMessage:
 _FakeResultMessage.__name__ = "ResultMessage"
 
 
+class _FakeToolResultBlock:
+    def __init__(self, tool_use_id: str, *, is_error: bool = False) -> None:
+        self.tool_use_id = tool_use_id
+        self.is_error = is_error
+
+
+_FakeToolResultBlock.__name__ = "ToolResultBlock"
+
+
+class _FakeUserMessage:
+    def __init__(self, content: list, session_id: str = "claude-session") -> None:
+        self.content = content
+        self.session_id = session_id
+
+
+_FakeUserMessage.__name__ = "UserMessage"
+
+
 class _FakePermissionResultAllow:
     def __init__(self, behavior: str = "allow", **kwargs: object) -> None:
         self.behavior = behavior
@@ -221,6 +239,43 @@ class AgentRuntimeDriverTests(unittest.TestCase):
         failed = asyncio.run(error_scenario())
         self.assertTrue(failed.is_error)
         self.assertIn("boom", failed.error)
+
+    def test_claude_driver_does_not_emit_tool_results_as_tool_calls(self) -> None:
+        async def query(*, prompt: str, options: object):
+            del prompt, options
+            yield _FakeAssistantMessage(
+                [_FakeToolUseBlock("Read", {"file_path": "README.md"})]
+            )
+            yield _FakeUserMessage(
+                [_FakeToolResultBlock("call_00e8814f000a4bafaf134478ad5d3bb6")]
+            )
+            yield _FakeResultMessage("done", subtype="completed")
+
+        sdk = SimpleNamespace(
+            query=query,
+            ClaudeAgentOptions=_FakeClaudeOptions,
+            PermissionResultAllow=_FakePermissionResultAllow,
+            PermissionResultDeny=_FakePermissionResultDeny,
+        )
+        driver = rt.ClaudeSdkDriver(sdk=sdk)
+
+        async def scenario():
+            events: list[rt.AgentEvent] = []
+
+            async def request_permission(request: rt.PermissionRequest):
+                return rt.PermissionDecision(option_id="allow_once", allowed=True)
+
+            result = await driver.run(
+                rt.TurnRequest(root=".", agent_id="claude", prompt="hello"),
+                emit=events.append,
+                request_permission=request_permission,
+            )
+            return result, events
+
+        result, events = asyncio.run(scenario())
+        self.assertFalse(result.is_error)
+        self.assertEqual([event.type for event in events], ["tool"])
+        self.assertEqual(events[0].name, "Read")
 
     def test_claude_driver_handles_builtin_ask_user_question(self) -> None:
         captured: dict[str, object] = {}

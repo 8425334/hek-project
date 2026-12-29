@@ -133,6 +133,15 @@ class PendingRequestFlow(QObject):
         self._roots = roots
         if not roots:
             return
+        cancel_drafts = getattr(
+            self._service, "cancel_legacy_requirement_drafts", None
+        )
+        if callable(cancel_drafts):
+            for root in roots:
+                try:
+                    cancel_drafts(root)
+                except Exception:  # noqa: BLE001 - cleanup is best-effort
+                    pass
         pending: list[dict[str, Any]] = []
         for root in roots:
             items = self._service.list_pending(root)

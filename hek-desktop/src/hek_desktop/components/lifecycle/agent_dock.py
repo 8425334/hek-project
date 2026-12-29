@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 
 from ...i18n import language_manager, tr
 from ...markdown_render import render_markdown
+from ...services.tool_call_filter import should_hide_tool_call, visible_tool_labels
 from ...theme import M3, icon_font, make_font
 from ...ui.spinner import RingSpinner
 from ...ui.style import (
@@ -640,7 +641,7 @@ class AgentDock(QFrame):
         """Append a tool call to the current turn's collapsible tool group."""
         gid = str(group_id or "")
         label = str(tool or "tool").strip() or "tool"
-        if not gid:
+        if not gid or should_hide_tool_call(label):
             return
         event = next(
             (
@@ -948,6 +949,23 @@ class AgentDock(QFrame):
                 repolish(label)
             except RuntimeError:
                 self._stream_status_label = None
+
+    def resume_live_output(self) -> None:
+        """Re-adopt a live stream event after loading stored messages."""
+        event = next(
+            (
+                item
+                for item in reversed(self._events)
+                if isinstance(item, dict)
+                and item.get("type") == "stream"
+                and item.get("live")
+            ),
+            None,
+        )
+        self._stream_event = event
+        if event is not None:
+            self._feed_stick_bottom = True
+            self._rebuild_feed()
 
     def set_draft(self, text: str) -> None:
         self.input_field.setText(str(text or ""))
@@ -1550,14 +1568,18 @@ class AgentDock(QFrame):
 
     def _build_tool_calls_card(self, event: dict[str, Any]) -> QWidget:
         raw_tools = event.get("tools") if isinstance(event.get("tools"), list) else []
-        labels: list[str] = []
-        for item in raw_tools:
-            if isinstance(item, dict):
-                label = str(item.get("label") or item.get("name") or "").strip()
-            else:
-                label = str(item or "").strip()
-            if label:
-                labels.append(label)
+        labels = visible_tool_labels(
+            [
+                item.get("label") or item.get("name")
+                if isinstance(item, dict)
+                else item
+                for item in raw_tools
+            ]
+        )
+        if not labels:
+            return self._build_activity_row(
+                {"icon": "build", "text": tr("workflow.agent.tool_calls_summary", count=0)}
+            )
         if len(labels) < 2:
             return self._build_activity_row(
                 {

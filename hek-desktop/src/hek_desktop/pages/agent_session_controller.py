@@ -22,6 +22,7 @@ from ..i18n import tr
 from ..services import agent_runtime
 from ..services.agent_cli import AGENT_SPECS, agent_label
 from ..services.desktop_request_service import DesktopRequestService
+from ..services.tool_call_filter import should_hide_tool_call
 
 
 class AgentSessionController(QObject):
@@ -81,11 +82,17 @@ class AgentSessionController(QObject):
         self._poll_timer.setInterval(80)
         self._poll_timer.timeout.connect(self._tick)
         if dock is not None:
-            dock.send_requested.connect(self.send)
-            dock.quick_prompt_requested.connect(self.send)
-            dock.stop_requested.connect(self.stop)
-            dock.option_selected.connect(self.on_option)
-            dock.permission_mode_changed.connect(self.set_permission_mode)
+            for signal_name, slot in (
+                ("send_requested", self.send),
+                ("quick_prompt_requested", self.send),
+                ("stop_requested", self.stop),
+                ("option_selected", self.on_option),
+                ("permission_mode_changed", self.set_permission_mode),
+            ):
+                signal = getattr(dock, signal_name, None)
+                connect = getattr(signal, "connect", None)
+                if callable(connect):
+                    connect(slot)
 
     # ── properties / configuration ────────────────────────────────────────
     @property
@@ -445,6 +452,8 @@ class AgentSessionController(QObject):
             return
         if kind == "tool":
             label = name or "tool"
+            if should_hide_tool_call(label):
+                return
             self._feed_raw(f"\n[tool] {label}\n")
             if dock is not None:
                 try:
@@ -462,8 +471,8 @@ class AgentSessionController(QObject):
                     self._dock = None
             return
         if kind == "status":
-            if text:
-                self._feed_raw(f"\n[status] {text}\n")
+            # Driver status hints (init / thinking_tokens / raw stream events)
+            # are implementation noise and never belong in the visible log.
             return
         if kind == "error":
             if text:

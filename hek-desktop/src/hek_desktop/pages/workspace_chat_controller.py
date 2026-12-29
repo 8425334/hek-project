@@ -15,11 +15,13 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QObject, Signal
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QFileDialog, QWidget
 
 from ..async_task import AsyncTaskSignals, submit
 from .workspace_chat_page import WorkspaceChatPage
+from ..components.lifecycle import NewConversationDialog
 from ..i18n import tr
+from ..services import agent_runtime
 from ..services.agent_cli import AGENT_LABELS, agent_label
 from ..services.agent_language import append_agent_language_instruction
 from ..services.agent_selection_service import AgentSelectionService
@@ -30,7 +32,9 @@ from ..services.markdown_service import (
     read_markdown_file,
     resolve_markdown_link,
 )
+from ..services.session_insight_service import SessionInsightService
 from .agent_session_controller import AgentSessionController
+from .conversation_runtime import ConversationDock
 
 
 def _now() -> str:
@@ -70,6 +74,16 @@ def _same_path(first: str, second: str) -> bool:
         return left == right
 
 
+def _path_key(path: str) -> str:
+    raw = str(path or "").strip()
+    if not raw:
+        return ""
+    try:
+        return os.path.normcase(os.path.normpath(raw))
+    except (OSError, ValueError):
+        return raw
+
+
 class WorkspaceChatController(QObject):
     """Owns global conversations, agent session lifecycle and persistence."""
 
@@ -78,6 +92,7 @@ class WorkspaceChatController(QObject):
     agent_selected = Signal(str)
     project_requested = Signal(str)
     project_browse_requested = Signal()
+    project_directory_selected = Signal(str)
     active_project_changed = Signal(str)
 
     def __init__(
@@ -104,21 +119,24 @@ class WorkspaceChatController(QObject):
         self._projects: list[dict[str, str]] = []
         self._selected_path = ""
         self._root = ""
+        self._pending_setup: dict[str, dict[str, str]] = {}
+        self._ready_paths: set[str] = set()
         self._state: dict[str, Any] = self._store.load(self._key)
         self._ensure_active_conversation()
         self._enrich_legacy_projects()
 
-        self._agent = AgentSessionController(
-            dialog,
-            self._dock,
-            desktop_request_service,
-            session_kind="workspace",
-            persistent_session=True,
-            prompt_builder=self._build_prompt,
-            activity_detail_provider=lambda: self._selected_path or self._workspace_path,
-            on_turn_finished=self._save_current,
-            on_events_changed=self._save_current,
-        )
+        self._request_service = desktop_request_service
+        self._insight_service = SessionInsightService()
+        self._insight_root = ""
+        self._sessions: dict[str, dict[str, Any]] = {}
+        self._ui_session_id = ""
+        self._syncing_ui = False
+        self._last_pending_ids: tuple[str, ...] = ()
+        self._agent: AgentSessionController | None = None
+
+        self._new_dialog = NewConversationDialog(parent_widget)
+        self._new_dialog.browse_requested.connect(self._on_new_dialog_browse)
+        self._new_dialog.create_requested.connect(self._create_conversation_with_config)
 
         dialog.new_conversation_requested.connect(self.new_conversation)
         dialog.conversation_selected.connect(self.select_conversation)
@@ -129,7 +147,17 @@ class WorkspaceChatController(QObject):
         dialog.markdown_refresh_requested.connect(self.refresh_markdown_files)
         dialog.markdown_file_requested.connect(self.open_markdown_file)
         dialog.markdown_link_requested.connect(self.open_markdown_link)
+        dialog.workspace_option_selected.connect(self._on_dock_option_selected)
+        dialog.workspace_refresh_requested.connect(self.refresh_session_insight)
         self._dock.auxiliary_action_requested.connect(self.on_auxiliary_action)
+        self._dock.send_requested.connect(self._on_dock_send_requested)
+        self._dock.quick_prompt_requested.connect(self._on_dock_send_requested)
+        self._dock.stop_requested.connect(self._on_dock_stop_requested)
+        self._dock.option_selected.connect(self._on_dock_option_selected)
+        self._dock.permission_mode_changed.connect(
+            self._on_dock_permission_mode_changed
+        )
+        self._agent = self._ensure_session(self.active_id)["controller"]
         self._agent_seq = 0
         self._selection_signals = AsyncTaskSignals(self)
         self._selection_signals.finished.connect(self._on_agent_selection_finished)
@@ -144,11 +172,15 @@ class WorkspaceChatController(QObject):
         self._markdown_doc_signals = AsyncTaskSignals(self)
         self._markdown_doc_signals.finished.connect(self._on_markdown_doc_finished)
         self._markdown_doc_signals.failed.connect(self._on_markdown_doc_failed)
+        self._insight_seq = 0
+        self._insight_signals = AsyncTaskSignals(self)
+        self._insight_signals.finished.connect(self._on_insight_finished)
+        self._insight_signals.failed.connect(self._on_insight_failed)
 
     # ── accessors ─────────────────────────────────────────────────────────
     @property
     def agent(self) -> AgentSessionController:
-        return self._agent
+        return self._agent  # type: ignore[return-value]
 
     @property
     def state(self) -> dict[str, Any]:
@@ -179,6 +211,290 @@ class WorkspaceChatController(QObject):
         if isinstance(conversation, dict) and conversation.get("project_name"):
             return str(conversation.get("project_name") or "")
         return Path(path).name if path else ""
+
+    # ── per-conversation sessions ─────────────────────────────────────────
+    def _ensure_session(self, conversation_id: str) -> dict[str, Any]:
+        """Return the persistent runtime for one conversation, creating it lazily."""
+        session = self._sessions.get(conversation_id)
+        if session is not None:
+            return session
+        conversation = self._conversation_by_id(conversation_id) or {}
+        root = str(conversation.get("project_path") or "")
+        raw_events = conversation.get("events")
+        events = (
+            [dict(item) for item in raw_events if isinstance(item, dict)]
+            if isinstance(raw_events, list)
+            else []
+        )
+        permission_mode = str(conversation.get("permission_mode") or "approve-reads")
+        dock = ConversationDock(
+            events,
+            agent_name="",
+            permission_mode=permission_mode,
+            on_change=lambda cid=conversation_id: self._on_session_runtime_changed(
+                cid
+            ),
+        )
+        controller = AgentSessionController(
+            self._dialog,
+            dock,
+            self._request_service,
+            session_kind="workspace",
+            persistent_session=True,
+            prompt_builder=lambda text, cid=conversation_id: self._build_prompt_for(
+                cid, text
+            ),
+            activity_detail_provider=lambda cid=conversation_id: self._activity_detail_for(
+                cid
+            ),
+            on_turn_finished=lambda cid=conversation_id: self._on_session_turn_finished(
+                cid
+            ),
+            on_events_changed=lambda cid=conversation_id: self._on_session_changed(cid),
+        )
+        controller.set_root(root, self._core_workspace_id)
+        session = {"dock": dock, "controller": controller, "agent_label": ""}
+        self._sessions[conversation_id] = session
+        return session
+
+    def _activity_detail_for(self, conversation_id: str) -> str:
+        conversation = self._conversation_by_id(conversation_id) or {}
+        path = str(conversation.get("project_path") or "")
+        name = str(conversation.get("project_name") or "")
+        return name or path or self._workspace_path
+
+    def _on_session_changed(self, conversation_id: str) -> None:
+        """Persist runtime events of one conversation (active or background)."""
+        if not self._bound or not self._key:
+            return
+        session = self._sessions.get(conversation_id)
+        conversation = self._conversation_by_id(conversation_id)
+        if session is None or conversation is None:
+            return
+        try:
+            events = session["dock"].snapshot_events()
+        except Exception:  # noqa: BLE001 - never let persistence break a turn
+            return
+        conversation["events"] = events
+        if not conversation.get("title"):
+            title = _conversation_title(events)
+            if title:
+                conversation["title"] = title
+                self._dialog.update_conversation_title(conversation_id, title)
+        preview = _conversation_preview(events)
+        if preview != str(conversation.get("preview") or ""):
+            conversation["preview"] = preview
+            self._dialog.update_conversation_preview(conversation_id, preview)
+        conversation["updated_at"] = _now()
+        self._persist_state()
+        if conversation_id == self.active_id:
+            self._refresh_workspace_panel()
+
+    def _on_session_turn_finished(self, conversation_id: str) -> None:
+        self._on_session_changed(conversation_id)
+        if conversation_id == self.active_id:
+            self.refresh_session_insight()
+
+    def _on_session_runtime_changed(self, conversation_id: str) -> None:
+        if not self._bound or conversation_id != self.active_id:
+            return
+        self._refresh_workspace_panel()
+
+    def _refresh_workspace_panel(self) -> None:
+        if not self._bound:
+            return
+        conversation_id = self.active_id
+        session = self._sessions.get(conversation_id)
+        conversation = self._active_conversation() or {}
+        if session is not None:
+            dock = session["dock"]
+            events = dock.snapshot_events()
+            busy = bool(dock.busy)
+            status = str(dock.status or "idle")
+            permission_mode = dock.permission_mode
+            agent_name = str(
+                session.get("agent_label")
+                or (agent_label(self._agent.agent_id()) if self._agent else "")
+            )
+        else:
+            raw_events = conversation.get("events")
+            events = (
+                [dict(item) for item in raw_events if isinstance(item, dict)]
+                if isinstance(raw_events, list)
+                else []
+            )
+            busy = False
+            status = "idle"
+            permission_mode = str(
+                conversation.get("permission_mode") or "approve-reads"
+            )
+            agent_name = ""
+        pending_ids = tuple(
+            str(event.get("id") or event.get("question_id") or "")
+            for event in events
+            if event.get("type") == "question"
+            and not event.get("resolved")
+            and not event.get("cancelled")
+        )
+        if any(pid and pid not in self._last_pending_ids for pid in pending_ids):
+            try:
+                self._dialog.show_workspace_panel()
+            except Exception:  # noqa: BLE001 - panel reveal is best-effort
+                pass
+        self._last_pending_ids = pending_ids
+        self._dialog.set_workspace_events(events, busy=busy, status=status)
+        self._dialog.set_workspace_context(
+            {
+                "workspace_name": self._workspace_name,
+                "workspace_path": self._workspace_path,
+                "project_name": self.active_project_name(),
+                "project_path": self.active_project_path(),
+                "agent_name": agent_name,
+                "permission_mode": permission_mode,
+                "status": status,
+                "busy": busy,
+                "conversation_title": str(conversation.get("title") or ""),
+            }
+        )
+
+    def refresh_session_insight(self) -> None:
+        if not self._bound:
+            return
+        root = self.active_project_path()
+        if not str(root or "").strip():
+            if self._insight_root:
+                self._insight_root = ""
+                self._dialog.set_workspace_insight(
+                    {"requirements": [], "gates": [], "errors": []}
+                )
+            return
+        if root != self._insight_root:
+            self._insight_root = root
+            self._dialog.set_workspace_insight(
+                {"requirements": [], "gates": [], "errors": []}
+            )
+        self._insight_seq += 1
+        seq = self._insight_seq
+        workspace_id = self._workspace_id
+        service = self._insight_service
+        submit(seq, lambda: service.load(root, workspace_id), self._insight_signals)
+
+    def _on_insight_finished(self, seq: int, payload: object) -> None:
+        if seq != self._insight_seq or not self._bound:
+            return
+        if not isinstance(payload, dict):
+            payload = {"requirements": [], "gates": [], "errors": []}
+        self._dialog.set_workspace_insight(payload)
+
+    def _on_insight_failed(self, seq: int, _error: object) -> None:
+        if seq != self._insight_seq or not self._bound:
+            return
+        self._dialog.set_workspace_insight(
+            {"requirements": [], "gates": [], "errors": []}
+        )
+
+    def _apply_active_permission_mode(
+        self, mode: str, *, update_dock: bool = True
+    ) -> None:
+        value = str(mode or "").strip().lower().replace("_", "-")
+        if value.startswith("--"):
+            value = value[2:]
+        if value not in ("approve-all", "approve-reads", "deny-all"):
+            value = "approve-reads"
+        conversation = self._active_conversation()
+        if isinstance(conversation, dict):
+            conversation["permission_mode"] = value
+        session = self._sessions.get(self.active_id)
+        if session is not None:
+            session["dock"].set_permission_mode(value)
+        if update_dock:
+            self._syncing_ui = True
+            try:
+                self._dock.set_permission_mode(value)
+            except Exception:  # noqa: BLE001 - dock may be shutting down
+                pass
+            finally:
+                self._syncing_ui = False
+        if self._agent is not None:
+            self._agent.set_permission_mode(value)
+        self._refresh_workspace_panel()
+
+    def _on_dock_send_requested(self, text: str) -> None:
+        if not self._bound or self._agent is None:
+            return
+        self._agent.send(str(text or ""))
+
+    def _on_dock_stop_requested(self) -> None:
+        if not self._bound or self._agent is None:
+            return
+        self._agent.stop()
+
+    def _on_dock_option_selected(self, question_id: str, option_id: str) -> None:
+        if not self._bound or self._agent is None:
+            return
+        self._agent.on_option(str(question_id or ""), str(option_id or ""))
+
+    def _on_dock_permission_mode_changed(self, mode: str) -> None:
+        if not self._bound or self._syncing_ui:
+            return
+        self._apply_active_permission_mode(mode, update_dock=False)
+
+    def _detach_ui_session(self) -> None:
+        previous = self._sessions.get(self._ui_session_id)
+        if previous is not None:
+            try:
+                previous["dock"].detach_ui()
+            except Exception:  # noqa: BLE001 - detached best-effort
+                pass
+        self._ui_session_id = ""
+
+    def agent_for_project(self, path: str) -> str:
+        """Return the pending Agent choice for ``path`` during preflight."""
+        key = _path_key(path)
+        if not key:
+            return ""
+        for entry in self._pending_setup.values():
+            if _path_key(str(entry.get("path") or "")) == key:
+                agent = str(entry.get("agent") or "").strip().lower()
+                if agent in AGENT_LABELS:
+                    return agent
+        return ""
+
+    def notify_project_ready(self, path: str) -> None:
+        """Mark a project preflight-ready and release its queued conversation."""
+        key = _path_key(path)
+        if not key:
+            return
+        self._ready_paths.add(key)
+        self._flush_pending_setup()
+
+    def notify_project_failed(self, path: str) -> None:
+        """Clear readiness after a failed preflight; keep pending input queued."""
+        key = _path_key(path)
+        if key:
+            self._ready_paths.discard(key)
+
+    def _flush_pending_setup(self) -> None:
+        """Apply Agent choice and initial message once the project is ready."""
+        if not self._bound:
+            return
+        active_id = self.active_id
+        entry = self._pending_setup.get(active_id)
+        if not entry:
+            return
+        path = str(entry.get("path") or "")
+        key = _path_key(path)
+        if not key or key not in self._ready_paths:
+            return
+        if not _same_path(self.active_project_path(), path):
+            return
+        self._pending_setup.pop(active_id, None)
+        agent_id = str(entry.get("agent") or "").strip().lower()
+        if agent_id in AGENT_LABELS:
+            self._apply_configured_agent(agent_id, path)
+        message = str(entry.get("message") or "")
+        if message and self.active_id == active_id:
+            self._agent.send(message)
 
     # ── binding ───────────────────────────────────────────────────────────
     def set_projects(self, projects: list[dict[str, str]]) -> None:
@@ -266,11 +582,17 @@ class WorkspaceChatController(QObject):
         conversation["workspace_id"] = str(workspace_id or "")
         self._selected_path = normalized
         self._root = normalized
-        self._agent.set_root(normalized, self._core_workspace_id)
+        if self._agent is not None:
+            self._agent.set_root(normalized, self._core_workspace_id)
+        session = self._sessions.get(self.active_id)
+        if session is not None:
+            session["controller"].set_root(normalized, self._core_workspace_id)
         self._sync_project_options()
         self._sync_dock_context()
         self._sync_dialog_conversations()
         self._persist_state()
+        self._refresh_workspace_panel()
+        self.refresh_session_insight()
         if self._dialog.is_markdown_panel_open():
             self.refresh_markdown_files()
         if emit_change:
@@ -285,7 +607,19 @@ class WorkspaceChatController(QObject):
         self._markdown_files_seq += 1
         self._markdown_doc_seq += 1
         self._save_current()
-        self._agent.shutdown()
+        for session in list(self._sessions.values()):
+            try:
+                session["dock"].detach_ui()
+            except Exception:  # noqa: BLE001 - cleanup best-effort
+                pass
+            try:
+                session["controller"].shutdown()
+            except Exception:  # noqa: BLE001 - cleanup best-effort
+                pass
+        self._sessions.clear()
+        self._ui_session_id = ""
+        self._agent = None
+        self._insight_seq += 1
         self._bound = False
 
     # ── conversations ─────────────────────────────────────────────────────
@@ -456,30 +790,46 @@ class WorkspaceChatController(QObject):
                 emit_change=False,
             )
             return
+        conversation_id = self.active_id
         path = self.active_project_path()
         self._selected_path = path
         self._root = path
-        self._agent.set_root(path, self._core_workspace_id)
+        session = self._ensure_session(conversation_id)
+        controller = session["controller"]
+        controller.set_root(path, self._core_workspace_id)
+        self._agent = controller
         self._sync_project_options()
         self._sync_dialog_conversations()
-        conversation = self._active_conversation()
-        events = conversation.get("events") if isinstance(conversation, dict) else []
-        self._dialog.set_conversation_events(
-            [dict(item) for item in events if isinstance(item, dict)]
-            if isinstance(events, list)
-            else []
-        )
+        if self._ui_session_id != conversation_id:
+            self._detach_ui_session()
+            self._dialog.workspace_panel.reset_expansion()
+            self._syncing_ui = True
+            try:
+                session["dock"].attach_ui(self._dialog.chat_dock)
+            finally:
+                self._syncing_ui = False
+            self._ui_session_id = conversation_id
         self._sync_dock_context()
+        self._refresh_workspace_panel()
+        if path:
+            self.refresh_session_insight()
         if path and self._dialog.is_markdown_panel_open():
             self.refresh_markdown_files()
 
     def _sync_dock_context(self) -> None:
-        self._agent.set_root(self._root, self._core_workspace_id)
-        agent_id = self._agent.agent_id()
+        if self._agent is not None:
+            self._agent.set_root(self._root, self._core_workspace_id)
+        agent_id = self._agent.agent_id() if self._agent is not None else "claude"
         label = agent_label(agent_id)
+        session = self._sessions.get(self.active_id)
+        if session is not None:
+            session["dock"].set_agent(label)
+            session["agent_label"] = label
         self._dock.set_agent(label)
         agent_options = list(AGENT_LABELS.items()) or [(agent_id, label)]
-        selected_agent = self._agent.selected_agent_id or agent_id
+        selected_agent = (
+            self._agent.selected_agent_id if self._agent is not None else ""
+        ) or agent_id
         self._dialog.set_agent_options(agent_options, selected_agent)
         project_name = self.active_project_name()
         context = project_name or (
@@ -496,28 +846,119 @@ class WorkspaceChatController(QObject):
         self.project_requested.emit(str(path))
 
     def new_conversation(self) -> None:
+        """Open the Agent configuration dialog before creating a conversation."""
         if not self._bound:
             return
-        current = self._active_conversation()
-        current_events = current.get("events") if isinstance(current, dict) else None
-        if (
-            current is not None
-            and not current_events
-            and not current.get("project_path")
-        ):
-            # Reuse an empty, unassigned conversation instead of piling up blanks.
-            self._sync_dialog_conversations()
-            self._sync_project_options()
+        self._prepare_new_dialog()
+        self._new_dialog.show()
+        self._new_dialog.raise_()
+        self._new_dialog.activateWindow()
+
+    def _prepare_new_dialog(self) -> None:
+        """Fill the dialog with known projects, runnable agents and defaults."""
+        self._new_dialog.set_projects(self._projects)
+        self._new_dialog.set_hek_version(getattr(self._dialog, "_hek_version", ""))
+        default_path = (
+            self.active_project_path()
+            or self._selected_path
+            or (self._projects[0]["path"] if self._projects else "")
+        )
+        self._new_dialog.set_project_path(default_path)
+        agents: list[dict[str, Any]] = []
+        for agent_id, label in AGENT_LABELS.items():
+            driver = str(
+                agent_runtime.agent_runtime_info(str(agent_id)).get("driver") or ""
+            )
+            if driver == "claude-sdk":
+                tag_key = "workspace.chat.new_agent_tag_sdk"
+            elif driver == "acp":
+                tag_key = "workspace.chat.new_agent_tag_acp"
+            else:
+                tag_key = "workspace.chat.new_agent_tag_config_only"
+            agents.append(
+                {
+                    "id": str(agent_id),
+                    "label": label,
+                    "tag_key": tag_key,
+                    "enabled": driver != "unsupported",
+                }
+            )
+        self._new_dialog.set_agents(agents)
+        self._new_dialog.select_agent(
+            self._agent.selected_agent_id or self._agent.agent_id()
+        )
+        self._new_dialog.set_permission_mode(self._dock.permission_mode)
+        self._new_dialog.prompt_edit.clear()
+        self._new_dialog.set_error("")
+        self._new_dialog.set_busy(False)
+
+    def _on_new_dialog_browse(self) -> None:
+        """Confirm a project directory picked for the new conversation."""
+        raw = QFileDialog.getExistingDirectory(
+            self._new_dialog, tr("workspace.chat.browse_project"), str(Path.home())
+        )
+        if not raw:
             return
+        try:
+            resolved = str(Path(raw).expanduser().resolve())
+        except (OSError, ValueError):
+            return
+        if Path(resolved).is_dir():
+            self._new_dialog.set_project_path(resolved)
+
+    def _is_known_project(self, path: str) -> bool:
+        return any(_same_path(item.get("path"), path) for item in self._projects)
+
+    def _apply_configured_agent(self, agent_id: str, root: str) -> None:
+        """Pin the chosen Agent and normalize its HEK MCP configuration."""
+        previous = self._agent.selected_agent_id or self._agent.agent_id()
+        self._agent.set_selected_agent(agent_id)
+        self._sync_dock_context()
+        if agent_id == previous or not root:
+            return
+        self._agent_seq += 1
+        seq = self._agent_seq
+
+        def work() -> dict[str, Any]:
+            return self._selection.select(
+                root, agent_id, expected_agent=previous or None
+            )
+
+        submit(seq, work, self._selection_signals)
+
+    def _create_conversation_with_config(self, config: dict[str, Any]) -> None:
+        """Create a conversation with the confirmed project, Agent and permission."""
+        if not self._bound or not isinstance(config, dict):
+            return
+        path = str(config.get("project_path") or "").strip()
+        if not path:
+            self._new_dialog.set_error(tr("workspace.chat.new_project_required"))
+            return
+        agent_id = str(config.get("agent_id") or "").strip().lower()
+        permission_mode = str(config.get("permission_mode") or "approve-reads")
+        message = str(config.get("initial_message") or "").strip()
         self._save_current()
-        self._agent.stop(silent=True)
         conversation = self._new_conversation_record()
+        conversation["project_path"] = path
+        conversation["project_name"] = self._project_name_for(path) or Path(path).name
+        conversation["workspace_id"] = self._workspace_id_for(path) or self._workspace_id
+        conversation["permission_mode"] = permission_mode
         self._conversations_list().insert(0, conversation)
         self._state["active_id"] = conversation["id"]
         self._show_active_conversation()
+        self._apply_active_permission_mode(permission_mode)
+        self._pending_setup[conversation["id"]] = {
+            "path": path,
+            "message": message,
+            "agent": agent_id if agent_id in AGENT_LABELS else "",
+        }
+        if not self._is_known_project(path):
+            self.project_directory_selected.emit(path)
         self._persist_state()
         self.conversations_changed.emit()
-        self.active_project_changed.emit("")
+        self.active_project_changed.emit(path)
+        self._new_dialog.accept()
+        self._flush_pending_setup()
 
     def select_conversation(self, conversation_id: str) -> None:
         if not self._bound or not conversation_id:
@@ -527,10 +968,10 @@ class WorkspaceChatController(QObject):
         if self._conversation_by_id(conversation_id) is None:
             return
         self._save_current()
-        self._agent.stop(silent=True)
         self._state["active_id"] = conversation_id
         self._show_active_conversation()
         self._persist_state()
+        self._flush_pending_setup()
         self.conversations_changed.emit()
         self.active_project_changed.emit(self.active_project_path())
 
@@ -548,10 +989,21 @@ class WorkspaceChatController(QObject):
         )
         if index is None:
             return
+        self._pending_setup.pop(conversation_id, None)
         was_active = conversation_id == self.active_id
         self._save_current()
-        if was_active:
-            self._agent.stop(silent=True)
+        deleted_session = self._sessions.pop(conversation_id, None)
+        if deleted_session is not None:
+            if self._ui_session_id == conversation_id:
+                try:
+                    deleted_session["dock"].detach_ui()
+                except Exception:  # noqa: BLE001 - cleanup best-effort
+                    pass
+                self._ui_session_id = ""
+            try:
+                deleted_session["controller"].shutdown()
+            except Exception:  # noqa: BLE001 - cleanup best-effort
+                pass
         items.pop(index)
         if not items:
             conversation = self._new_conversation_record()
@@ -718,31 +1170,18 @@ class WorkspaceChatController(QObject):
     def _save_current(self) -> None:
         if not self._bound or not self._key:
             return
-        conversation = self._active_conversation()
-        if conversation is None:
+        conversation_id = self.active_id
+        if not conversation_id:
             return
-        events = [dict(item) for item in self._dock.events if isinstance(item, dict)]
-        conversation["events"] = events
-        if not conversation.get("title"):
-            title = _conversation_title(events)
-            if title:
-                conversation["title"] = title
-                self._dialog.update_conversation_title(
-                    str(conversation.get("id") or ""), title
-                )
-        preview = _conversation_preview(events)
-        if preview != str(conversation.get("preview") or ""):
-            conversation["preview"] = preview
-            self._dialog.update_conversation_preview(
-                str(conversation.get("id") or ""), preview
-            )
-        conversation["updated_at"] = _now()
-        self._persist_state()
+        self._ensure_session(conversation_id)
+        self._on_session_changed(conversation_id)
 
     # ── prompt ────────────────────────────────────────────────────────────
-    def _transcript_text(self, current_text: str) -> str:
+    def _transcript_text(
+        self, current_text: str, events: list[dict[str, Any]] | None = None
+    ) -> str:
         lines: list[str] = []
-        for event in self._dock.events:
+        for event in events or []:
             if not isinstance(event, dict):
                 continue
             kind = event.get("type")
@@ -780,11 +1219,29 @@ class WorkspaceChatController(QObject):
         return tr("workspace.chat.title")
 
     def _build_prompt(self, text: str) -> str:
-        transcript = self._transcript_text(text)
+        return self._build_prompt_for(self.active_id, text)
+
+    def _build_prompt_for(self, conversation_id: str, text: str) -> str:
+        conversation = self._conversation_by_id(conversation_id) or {}
+        session = self._sessions.get(conversation_id)
+        if session is not None:
+            events = session["dock"].snapshot_events()
+        else:
+            raw_events = conversation.get("events")
+            events = (
+                [dict(item) for item in raw_events if isinstance(item, dict)]
+                if isinstance(raw_events, list)
+                else []
+            )
+        root = str(conversation.get("project_path") or self._root or "")
+        project_name = str(
+            conversation.get("project_name") or (Path(root).name if root else "")
+        )
+        transcript = self._transcript_text(text, events)
         lines = [
             "[HEK workbench chat] "
             f"workspace={self._workspace_name or '-'}; workspace_id={self._workspace_id or '-'}; "
-            f"project={self.active_project_name() or '-'}; root={self._root or '-'}; "
+            f"project={project_name or '-'}; root={root or '-'}; "
             f"projects: {self._project_context() or '-'}. ",
             (
                 "You are the engineering agent inside HEK Desktop for the selected "

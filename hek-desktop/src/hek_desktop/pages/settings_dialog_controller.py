@@ -14,7 +14,18 @@ from ..services.agent_language import (
     set_agent_language,
 )
 from ..services.gates_service import GatesService
-from ..theme import KEY_THEME, current_theme, set_theme
+from ..theme import (
+    KEY_FONT,
+    KEY_FONT_SCALE,
+    KEY_THEME,
+    current_theme,
+    font_manager,
+    normalize_font_mode,
+    normalize_font_scale_mode,
+    set_font_mode,
+    set_font_scale_mode,
+    set_theme,
+)
 from .gates_controller import GatesGlobalController
 
 
@@ -55,6 +66,8 @@ class SettingsDialogController(QObject):
         dialog.global_section.language_selected.connect(self._on_language_selected)
         dialog.global_section.agent_language_selected.connect(self._on_agent_language_selected)
         dialog.global_section.theme_selected.connect(self._on_theme_selected)
+        dialog.global_section.font_selected.connect(self._on_font_selected)
+        dialog.global_section.font_scale_selected.connect(self._on_font_scale_selected)
         dialog.nav.section_changed.connect(self._on_section_changed)
         self._gates_controller = GatesGlobalController(
             dialog, dialog.gates_section, self._gates_service
@@ -94,6 +107,10 @@ class SettingsDialogController(QObject):
         dialog.global_section.sync_language(current_language())
         dialog.global_section.sync_agent_language(current_agent_language())
         dialog.global_section.sync_theme(current_theme())
+        dialog.global_section.sync_font(normalize_font_mode(font_manager.mode))
+        dialog.global_section.sync_font_scale(
+            normalize_font_scale_mode(font_manager.scale_mode)
+        )
 
     def _on_language_selected(self, code: str) -> None:
         if not code or code == current_language():
@@ -116,6 +133,28 @@ class SettingsDialogController(QObject):
         self._settings.setValue(KEY_THEME, code)
         self._settings.sync()
         set_theme(code)
+
+    def _on_font_selected(self, code: str) -> None:
+        mode = normalize_font_mode(code)
+        if not mode or mode == font_manager.mode:
+            return
+        self._settings.setValue(KEY_FONT, mode)
+        self._settings.sync()
+        set_font_mode(mode)
+        dialog = self._dialog
+        if dialog is not None:
+            dialog.global_section.sync_font(mode)
+
+    def _on_font_scale_selected(self, code: str) -> None:
+        mode = normalize_font_scale_mode(code)
+        if not mode or mode == font_manager.scale_mode:
+            return
+        self._settings.setValue(KEY_FONT_SCALE, mode)
+        self._settings.sync()
+        set_font_scale_mode(mode)
+        dialog = self._dialog
+        if dialog is not None:
+            dialog.global_section.sync_font_scale(mode)
 
     def _on_section_changed(self, row: int) -> None:
         if row == 2 and self._gates_controller is not None:

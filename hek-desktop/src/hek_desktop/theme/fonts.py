@@ -7,6 +7,7 @@ from pathlib import Path
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QPalette
 from PySide6.QtWidgets import QApplication, QWidget
 
+from .font_manager import current_families, current_scale, font_manager
 from .tokens import M3, TYPOGRAPHY
 
 FONT_DIR = Path(__file__).resolve().parent.parent / "assets" / "fonts"
@@ -38,6 +39,8 @@ def register_fonts() -> None:
         path = FONT_DIR / filename
         if path.exists():
             QFontDatabase.addApplicationFont(str(path))
+    # Re-resolve auto mode now that bundled families are registered.
+    font_manager.apply(emit=False)
     app.setFont(make_font("body_medium"))
     apply_app_palette()
     _registered_for = id(app)
@@ -65,8 +68,8 @@ def apply_app_palette() -> None:
 def make_font(role: str = "body_medium") -> QFont:
     size, _line, weight = TYPOGRAPHY.get(role, TYPOGRAPHY["body_medium"])
     font = QFont()
-    font.setFamilies(FONT_FAMILIES)
-    font.setPixelSize(size)
+    font.setFamilies(list(current_families()))
+    font.setPixelSize(max(1, int(round(size * current_scale()))))
     font.setWeight(QFont.Weight(weight))
     if role.startswith("label"):
         font.setLetterSpacing(QFont.SpacingType.PercentageSpacing, 100.5)
@@ -74,6 +77,7 @@ def make_font(role: str = "body_medium") -> QFont:
 
 
 def apply_type(widget: QWidget, role: str = "body_medium") -> None:
+    widget.setProperty("hekFontRole", role)
     widget.setFont(make_font(role))
 
 

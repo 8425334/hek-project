@@ -1,9 +1,10 @@
-"""Conversation history sidebar for the workspace agent workbench.
+"""Conversation history tree for the workspace agent workbench.
 
-Renders the persisted conversation list grouped by working project, with
-project group headers, conversation title, last-message preview and
-hover/active delete affordance.  The component only emits intent signals and
-never touches persistence or agent sessions.
+Renders persisted conversations as a real two-level tree: top-level project
+nodes (with folder icon, count and expand/collapse) containing conversation
+child nodes (title, last-message preview and hover/active delete affordance).
+The component only emits intent signals and never touches persistence or agent
+sessions.
 """
 
 from __future__ import annotations
@@ -14,8 +15,9 @@ from PySide6.QtCore import QEvent, QSize, Qt, Signal
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
-    QListWidgetItem,
     QSizePolicy,
+    QTreeWidget,
+    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -23,22 +25,71 @@ from PySide6.QtWidgets import (
 from ...i18n import tr
 from ...theme import M3, icon_font, make_font
 from ...ui.style import make_button, make_icon_button, make_label, set_label_color
-from ...ui.widgets import FitListWidget
 
 _GROUP_ROLE = "group"
 
 
+class _ConversationTreeItem(QTreeWidgetItem):
+    """Tree item accepting the QListWidgetItem single-argument ``data(role)``."""
+
+    def data(self, column_or_role: int, role: int | None = None) -> Any:  # type: ignore[override]
+        if role is None:
+            return super().data(0, column_or_role)
+        return super().data(column_or_role, role)
+
+
+class _ConversationTreeWidget(QTreeWidget):
+    """QTreeWidget with a flat-row compatibility facade for existing callers."""
+
+    def visible_rows(self) -> list[QTreeWidgetItem]:
+        rows: list[QTreeWidgetItem] = []
+        for index in range(self.topLevelItemCount()):
+            parent = self.topLevelItem(index)
+            if parent is None:
+                continue
+            rows.append(parent)
+            if parent.isExpanded():
+                for child_index in range(parent.childCount()):
+                    child = parent.child(child_index)
+                    if child is not None:
+                        rows.append(child)
+        return rows
+
+    def count(self) -> int:
+        return len(self.visible_rows())
+
+    def item(self, index: int) -> QTreeWidgetItem | None:
+        rows = self.visible_rows()
+        return rows[index] if 0 <= index < len(rows) else None
+
+    def setCurrentRow(self, index: int) -> None:  # noqa: N802 - compat API
+        target = self.item(index)
+        if target is not None:
+            self.setCurrentItem(target)
+
+    def itemWidget(self, item: QTreeWidgetItem) -> QWidget | None:  # type: ignore[override]
+        return super().itemWidget(item, 0)
+
+    def setItemWidget(self, item: QTreeWidgetItem, widget: QWidget) -> None:  # type: ignore[override]
+        super().setItemWidget(item, 0, widget)
+
+
 class ConversationList(QFrame):
-    """Left sidebar with the new-conversation action and grouped history."""
+    """Left sidebar with the new-conversation action and project-grouped tree."""
 
     new_requested = Signal()
     conversation_selected = Signal(str)
     conversation_delete_requested = Signal(str)
+    collapsed_changed = Signal(bool)
+
+    _EXPANDED_WIDTH = 276
+    _COLLAPSED_WIDTH = 52
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("conversationSidebar")
-        self.setFixedWidth(276)
+        self.setFixedWidth(self._EXPANDED_WIDTH)
+        self._collapsed = False
         self._groups: list[dict[str, Any]] = []
         self._conversations: list[dict[str, Any]] = []
         self._active_conversation_id = ""
@@ -48,15 +99,33 @@ class ConversationList(QFrame):
         self._title_labels: dict[str, Any] = {}
         self._preview_labels: dict[str, Any] = {}
         self._row_widgets: dict[str, QWidget] = {}
+        self._row_items: dict[str, QTreeWidgetItem] = {}
+        self._group_items: dict[str, QTreeWidgetItem] = {}
         self._group_headers: dict[str, QWidget] = {}
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 12, 12, 12)
         layout.setSpacing(8)
 
-        header = QHBoxLayout()
+        header_host = QWidget(self)
+        header_host.setObjectName("conversationSidebarHeader")
+        header_host.setFixedHeight(28)
+        header = QHBoxLayout(header_host)
         header.setContentsMargins(2, 0, 2, 0)
-        header.setSpacing(6)
+        header.setSpacing(4)
+        self._header_layout = header
+        self.collapse_button = make_icon_button(
+            "chevron_left",
+            tr("workspace.chat.collapse_history"),
+            self._on_collapse_clicked,
+            parent=self,
+            object_name="conversationHistoryCollapseButton",
+            icon_size=18,
+        )
+        self.collapse_button.setFixedSize(26, 26)
+        header.addWidget(
+            self.collapse_button, 0, Qt.AlignmentFlag.AlignVCenter
+        )
         self.history_title_label = make_label(
             "",
             "label_medium",
@@ -81,22 +150,31 @@ class ConversationList(QFrame):
         header.addWidget(
             self.new_conversation_button, 0, Qt.AlignmentFlag.AlignVCenter
         )
-        layout.addLayout(header)
+        layout.addWidget(header_host)
 
-        self.list_widget = FitListWidget(self)
+        self.list_widget = _ConversationTreeWidget(self)
         self.list_widget.setObjectName("conversationHistoryList")
         self.list_widget.setFrameShape(QFrame.Shape.NoFrame)
+        self.list_widget.setHeaderHidden(True)
+        self.list_widget.setRootIsDecorated(False)
+        self.list_widget.setIndentation(0)
+        self.list_widget.setAnimated(True)
+        self.list_widget.setUniformRowHeights(False)
         self.list_widget.setHorizontalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         )
-        self.list_widget.setHorizontalScrollMode(
-            FitListWidget.ScrollMode.ScrollPerItem
+        self.list_widget.setVerticalScrollMode(
+            QTreeWidget.ScrollMode.ScrollPerItem
         )
-        self.list_widget.setTextElideMode(Qt.TextElideMode.ElideRight)
-        self.list_widget.setWordWrap(False)
-        self.list_widget.setResizeMode(FitListWidget.ResizeMode.Adjust)
+        self.list_widget.setSelectionMode(
+            QTreeWidget.SelectionMode.SingleSelection
+        )
         self.list_widget.currentItemChanged.connect(self._on_current_item_changed)
+        self.list_widget.itemExpanded.connect(self._on_group_expanded)
+        self.list_widget.itemCollapsed.connect(self._on_group_collapsed)
         layout.addWidget(self.list_widget, 1)
+        # Keeps the rail toggle pinned to the top when the tree is collapsed.
+        layout.addStretch(0)
         self.retranslate()
 
     # ── public API ────────────────────────────────────────────────────────
@@ -115,13 +193,51 @@ class ConversationList(QFrame):
             for group in self._groups
         ]
 
+    def is_collapsed(self) -> bool:
+        return self._collapsed
+
+    def set_collapsed(self, collapsed: bool) -> None:
+        """Collapse the whole history sidebar to a compact rail or expand it."""
+        value = bool(collapsed)
+        if value == self._collapsed:
+            return
+        self._collapsed = value
+        self.history_title_label.setVisible(not value)
+        self.new_conversation_button.setVisible(not value)
+        self.list_widget.setVisible(not value)
+        self.collapse_button.setText("chevron_right" if value else "chevron_left")
+        self.collapse_button.setToolTip(
+            tr(
+                "workspace.chat.expand_history"
+                if value
+                else "workspace.chat.collapse_history"
+            )
+        )
+        self.collapse_button.setAccessibleName(self.collapse_button.toolTip())
+        self._header_layout.setContentsMargins(
+            13 if value else 2, 0, 13 if value else 2, 0
+        )
+        self.setFixedWidth(
+            self._COLLAPSED_WIDTH if value else self._EXPANDED_WIDTH
+        )
+        self.collapsed_changed.emit(value)
+
+    def _on_collapse_clicked(self, _checked: bool = False) -> None:
+        self.set_collapsed(not self._collapsed)
+
     def group_header(self, key: str) -> QWidget | None:
         return self._group_headers.get(str(key))
+
+    def group_item(self, key: str) -> QTreeWidgetItem | None:
+        return self._group_items.get(str(key))
+
+    def row_item(self, conversation_id: str) -> QTreeWidgetItem | None:
+        return self._row_items.get(str(conversation_id))
 
     def current_conversation_id(self) -> str:
         item = self.list_widget.currentItem()
         if item is not None:
-            value = item.data(Qt.ItemDataRole.UserRole)
+            value = item.data(0, Qt.ItemDataRole.UserRole)
             if isinstance(value, str) and value:
                 return value
         return self._active_conversation_id
@@ -191,6 +307,8 @@ class ConversationList(QFrame):
         self._title_labels = {}
         self._preview_labels = {}
         self._row_widgets = {}
+        self._row_items = {}
+        self._group_items = {}
         self._group_headers = {}
         self._suppress_history_signal = True
         try:
@@ -213,18 +331,16 @@ class ConversationList(QFrame):
                 item["title"] = str(title or "")
                 break
         display = str(title or "") or self._conversation_title({"title": ""})
-        for index in range(self.list_widget.count()):
-            row = self.list_widget.item(index)
-            if row is not None and row.data(Qt.ItemDataRole.UserRole) == cid:
-                row.setToolTip(display)
-                widget = self.list_widget.itemWidget(row)
-                if widget is not None:
-                    widget.setToolTip(display)
-                label = self._title_labels.get(cid)
-                if label is not None:
-                    label.setText(display)
-                    label.setToolTip(display)
-                break
+        row = self._row_items.get(cid)
+        if row is not None:
+            row.setToolTip(0, display)
+            widget = self.list_widget.itemWidget(row)
+            if widget is not None:
+                widget.setToolTip(display)
+            label = self._title_labels.get(cid)
+            if label is not None:
+                label.setText(display)
+                label.setToolTip(display)
 
     def update_conversation_preview(
         self, conversation_id: str, preview: str
@@ -245,11 +361,9 @@ class ConversationList(QFrame):
             label.setText(value)
             label.setToolTip(value)
             label.setVisible(bool(value))
-        for index in range(self.list_widget.count()):
-            row = self.list_widget.item(index)
-            if row is not None and row.data(Qt.ItemDataRole.UserRole) == cid:
-                row.setSizeHint(QSize(0, 44 if value else 30))
-                break
+        row = self._row_items.get(cid)
+        if row is not None:
+            row.setSizeHint(0, QSize(0, 44 if value else 30))
 
     def set_enabled(self, enabled: bool) -> None:
         self.new_conversation_button.setEnabled(bool(enabled))
@@ -264,7 +378,10 @@ class ConversationList(QFrame):
         )
         if isinstance(group_key, str) and group_key:
             if event_type == QEvent.Type.MouseButtonPress:
-                self._toggle_group(group_key)
+                group_item = self._group_items.get(group_key)
+                if group_item is not None:
+                    group_item.setExpanded(not group_item.isExpanded())
+                    self._sync_group_chevron(group_key)
                 return True
         conversation_id = (
             getattr(watched, "property", lambda _name: None)("conversationId")
@@ -277,18 +394,21 @@ class ConversationList(QFrame):
             elif event_type == QEvent.Type.Leave:
                 self._set_conversation_delete_revealed(conversation_id, False)
             elif event_type == QEvent.Type.MouseButtonPress:
-                for index in range(self.list_widget.count()):
-                    item = self.list_widget.item(index)
-                    if (
-                        item is not None
-                        and item.data(Qt.ItemDataRole.UserRole) == conversation_id
-                    ):
-                        self.list_widget.setCurrentRow(index)
-                        break
+                row = self._row_items.get(conversation_id)
+                if row is not None:
+                    self.list_widget.setCurrentItem(row)
+                    return True
         return super().eventFilter(watched, event)  # type: ignore[arg-type]
 
     def retranslate(self, *_args: object) -> None:
         self.history_title_label.setText(tr("workspace.chat.history_title"))
+        collapse_key = (
+            "workspace.chat.expand_history"
+            if self._collapsed
+            else "workspace.chat.collapse_history"
+        )
+        self.collapse_button.setToolTip(tr(collapse_key))
+        self.collapse_button.setAccessibleName(tr(collapse_key))
         new_text = tr("workspace.chat.new")
         self.new_conversation_button.setText(new_text)
         self.new_conversation_button.setMinimumWidth(
@@ -307,120 +427,125 @@ class ConversationList(QFrame):
         self._title_labels = {}
         self._preview_labels = {}
         self._row_widgets = {}
+        self._row_items = {}
+        self._group_items = {}
         self._group_headers = {}
-        selected_row = -1
+        active_item: QTreeWidgetItem | None = None
         try:
             self.list_widget.clear()
             for group in self._groups:
                 group_key = str(group["key"] or "")
                 group_name = str(group["name"] or "")
-                header_row = QListWidgetItem()
-                header_row.setData(
+                group_row = _ConversationTreeItem()
+                group_row.setData(
+                    0,
                     Qt.ItemDataRole.UserRole,
                     {"kind": _GROUP_ROLE, "key": group_key},
                 )
-                header_row.setFlags(
-                    header_row.flags() & ~Qt.ItemFlag.ItemIsSelectable
+                group_row.setFlags(
+                    group_row.flags() & ~Qt.ItemFlag.ItemIsSelectable
                 )
-                header_row.setSizeHint(QSize(0, 28))
-                self.list_widget.addItem(header_row)
-                header_widget = self._build_group_header(
+                group_row.setSizeHint(0, QSize(0, 28))
+                group_row.setToolTip(0, group_name)
+                self.list_widget.addTopLevelItem(group_row)
+                group_header = self._build_group_header(
                     group_key, group_name, len(group["conversations"])
                 )
-                self.list_widget.setItemWidget(header_row, header_widget)
-                self._group_headers[group_key] = header_widget
-                if group_key and group_key in self._collapsed_groups:
-                    continue
+                self.list_widget.setItemWidget(group_row, group_header)
+                self._group_items[group_key] = group_row
+                self._group_headers[group_key] = group_header
                 for item in group["conversations"]:
                     conversation_id = str(item["id"])
                     display = self._conversation_title(item)
                     preview = str(item.get("preview") or "").strip()
-                    row = QListWidgetItem()
-                    row.setData(Qt.ItemDataRole.UserRole, conversation_id)
-                    row.setToolTip(str(item["title"]) or display)
-                    row.setSizeHint(QSize(0, 44 if preview else 30))
-                    self.list_widget.addItem(row)
-                    row_widget = QWidget(self.list_widget)
-                    row_widget.setObjectName("conversationRow")
-                    row_widget.setProperty("conversationId", conversation_id)
-                    row_widget.setToolTip(str(item["title"]) or display)
-                    row_widget.installEventFilter(self)
-                    row_layout = QHBoxLayout(row_widget)
-                    row_layout.setContentsMargins(0, 0, 0, 0)
-                    row_layout.setSpacing(2)
-                    text_column = QVBoxLayout()
-                    text_column.setContentsMargins(0, 0, 0, 0)
-                    text_column.setSpacing(0)
-                    title_label = make_label(display, "body_small", parent=row_widget)
-                    title_label.setObjectName("conversationTitleLabel")
-                    title_label.setWordWrap(False)
-                    title_label.setMinimumWidth(0)
-                    title_label.setSizePolicy(
-                        QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+                    row = _ConversationTreeItem(group_row)
+                    row.setData(0, Qt.ItemDataRole.UserRole, conversation_id)
+                    row.setToolTip(0, str(item["title"]) or display)
+                    row.setSizeHint(0, QSize(0, 44 if preview else 30))
+                    row_widget = self._build_conversation_row(
+                        conversation_id, display, preview
                     )
-                    title_label.setToolTip(str(item["title"]) or display)
-                    title_label.setAttribute(
-                        Qt.WidgetAttribute.WA_TransparentForMouseEvents, True
-                    )
-                    text_column.addWidget(title_label)
-                    preview_label = make_label(
-                        preview,
-                        "body_small",
-                        color=M3["workspace_muted"],
-                        parent=row_widget,
-                    )
-                    preview_label.setObjectName("conversationPreviewLabel")
-                    preview_label.setWordWrap(False)
-                    preview_label.setMinimumWidth(0)
-                    preview_label.setSizePolicy(
-                        QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
-                    )
-                    preview_label.setToolTip(preview)
-                    preview_label.setAttribute(
-                        Qt.WidgetAttribute.WA_TransparentForMouseEvents, True
-                    )
-                    preview_label.setVisible(bool(preview))
-                    text_column.addWidget(preview_label)
-                    row_layout.addLayout(text_column, 1)
-                    delete_button = make_icon_button(
-                        "delete",
-                        tr("workspace.chat.delete_conversation"),
-                        lambda _checked=False, cid=conversation_id: self.conversation_delete_requested.emit(
-                            str(cid)
-                        ),
-                        parent=row_widget,
-                        object_name=f"conversationDelete_{conversation_id}",
-                        danger=True,
-                        icon_size=16,
-                    )
-                    delete_button.setVisible(
-                        conversation_id == self._active_conversation_id
-                    )
-                    delete_button.setFixedSize(22, 22)
-                    row_layout.addWidget(delete_button, 0)
                     self.list_widget.setItemWidget(row, row_widget)
-                    self._delete_buttons[conversation_id] = delete_button
-                    self._title_labels[conversation_id] = title_label
-                    self._preview_labels[conversation_id] = preview_label
-                    self._row_widgets[conversation_id] = row_widget
-                    self._set_conversation_title_tone(
-                        conversation_id,
-                        conversation_id == self._active_conversation_id,
+                    self._delete_buttons[conversation_id] = (
+                        row_widget.findChild(QWidget, f"conversationDelete_{conversation_id}")
                     )
+                    self._row_items[conversation_id] = row
                     if conversation_id == self._active_conversation_id:
-                        selected_row = self.list_widget.count() - 1
-            if selected_row >= 0:
-                self.list_widget.setCurrentRow(selected_row)
+                        active_item = row
+                group_row.setExpanded(group_key not in self._collapsed_groups)
+            if active_item is not None:
+                self.list_widget.setCurrentItem(active_item)
         finally:
             self._suppress_history_signal = False
 
-    def _build_group_header(
-        self, key: str, name: str, count: int
+    def _build_conversation_row(
+        self, conversation_id: str, display: str, preview: str
     ) -> QWidget:
+        row_widget = QWidget(self.list_widget)
+        row_widget.setObjectName("conversationRow")
+        row_widget.setProperty("conversationId", conversation_id)
+        row_widget.setToolTip(display)
+        row_widget.installEventFilter(self)
+        row_layout = QHBoxLayout(row_widget)
+        # Child rows indent beneath their parent project row.
+        row_layout.setContentsMargins(22, 0, 0, 0)
+        row_layout.setSpacing(2)
+        text_column = QVBoxLayout()
+        text_column.setContentsMargins(0, 0, 0, 0)
+        text_column.setSpacing(0)
+        title_label = make_label(display, "body_small", parent=row_widget)
+        title_label.setObjectName("conversationTitleLabel")
+        title_label.setWordWrap(False)
+        title_label.setMinimumWidth(0)
+        title_label.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
+        title_label.setToolTip(display)
+        title_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        text_column.addWidget(title_label)
+        preview_label = make_label(
+            preview,
+            "body_small",
+            color=M3["workspace_muted"],
+            parent=row_widget,
+        )
+        preview_label.setObjectName("conversationPreviewLabel")
+        preview_label.setWordWrap(False)
+        preview_label.setMinimumWidth(0)
+        preview_label.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
+        preview_label.setToolTip(preview)
+        preview_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        preview_label.setVisible(bool(preview))
+        text_column.addWidget(preview_label)
+        row_layout.addLayout(text_column, 1)
+        delete_button = make_icon_button(
+            "delete",
+            tr("workspace.chat.delete_conversation"),
+            lambda _checked=False, cid=conversation_id: self.conversation_delete_requested.emit(
+                str(cid)
+            ),
+            parent=row_widget,
+            object_name=f"conversationDelete_{conversation_id}",
+            danger=True,
+            icon_size=16,
+        )
+        delete_button.setVisible(conversation_id == self._active_conversation_id)
+        delete_button.setFixedSize(22, 22)
+        row_layout.addWidget(delete_button, 0)
+        self._title_labels[conversation_id] = title_label
+        self._preview_labels[conversation_id] = preview_label
+        self._row_widgets[conversation_id] = row_widget
+        self._set_conversation_title_tone(
+            conversation_id, conversation_id == self._active_conversation_id
+        )
+        return row_widget
+
+    def _build_group_header(self, key: str, name: str, count: int) -> QWidget:
         widget = QWidget(self.list_widget)
         widget.setObjectName("conversationGroupHeader")
         widget.setProperty("groupKey", key)
-        widget.setProperty("collapsed", "true" if key in self._collapsed_groups else "false")
         widget.setToolTip(name)
         widget.installEventFilter(self)
         layout = QHBoxLayout(widget)
@@ -435,6 +560,15 @@ class ConversationList(QFrame):
         chevron.setFont(icon_font(14))
         chevron.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         layout.addWidget(chevron, 0)
+        folder = make_label(
+            "folder_open",
+            "label_small",
+            parent=widget,
+            object_name="conversationGroupIcon",
+        )
+        folder.setFont(icon_font(14))
+        folder.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        layout.addWidget(folder, 0)
         label = make_label(
             name,
             "label_medium",
@@ -458,12 +592,31 @@ class ConversationList(QFrame):
         layout.addWidget(count_label, 0)
         return widget
 
-    def _toggle_group(self, key: str) -> None:
-        if key in self._collapsed_groups:
-            self._collapsed_groups.discard(key)
-        else:
-            self._collapsed_groups.add(key)
-        self._render()
+    def _on_group_expanded(self, item: QTreeWidgetItem) -> None:
+        if self._suppress_history_signal:
+            return
+        value = item.data(0, Qt.ItemDataRole.UserRole)
+        if isinstance(value, dict) and value.get("kind") == _GROUP_ROLE:
+            self._collapsed_groups.discard(str(value.get("key") or ""))
+            self._sync_group_chevron(str(value.get("key") or ""))
+
+    def _on_group_collapsed(self, item: QTreeWidgetItem) -> None:
+        if self._suppress_history_signal:
+            return
+        value = item.data(0, Qt.ItemDataRole.UserRole)
+        if isinstance(value, dict) and value.get("kind") == _GROUP_ROLE:
+            self._collapsed_groups.add(str(value.get("key") or ""))
+            self._sync_group_chevron(str(value.get("key") or ""))
+
+    def _sync_group_chevron(self, key: str) -> None:
+        header = self._group_headers.get(str(key))
+        if header is None:
+            return
+        chevron = header.findChild(QWidget, "conversationGroupChevron")
+        if chevron is not None and hasattr(chevron, "setText"):
+            chevron.setText(
+                "chevron_right" if str(key) in self._collapsed_groups else "expand_more"
+            )
 
     def _conversation_title(self, item: dict[str, Any]) -> str:
         return str(item.get("title") or "") or tr("workspace.chat.untitled")
@@ -488,11 +641,13 @@ class ConversationList(QFrame):
             )
 
     def _on_current_item_changed(
-        self, current: QListWidgetItem | None, _previous: QListWidgetItem | None
+        self,
+        current: QTreeWidgetItem | None,
+        _previous: QTreeWidgetItem | None,
     ) -> None:
         if self._suppress_history_signal or current is None:
             return
-        value = current.data(Qt.ItemDataRole.UserRole)
+        value = current.data(0, Qt.ItemDataRole.UserRole)
         if not isinstance(value, str) or not value:
             return
         previous_id = self._active_conversation_id

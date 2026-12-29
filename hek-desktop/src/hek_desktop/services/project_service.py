@@ -1,9 +1,14 @@
-"""Read-only discovery of projects (Git repositories) inside a workspace directory.
+"""Read-only discovery of projects inside a workspace directory.
 
 In HEK terms a "project" (unit) is a Git repository.  For a single-repo
 workspace the workspace directory itself carries ``.git``; for a multi-repo
 workspace the direct child directories that carry ``.git`` are listed.
 Nested repositories are not scanned (workspace federation invariant I4).
+
+A workspace directory that is neither a Git repository nor a container of Git
+repositories can be requested as a single uninitialized project candidate
+(``include_uninitialized_root=True``) so automatic preflight can initialize it
+(including ``git init``) instead of silently skipping the workspace.
 """
 
 from __future__ import annotations
@@ -83,7 +88,9 @@ def _make_project(root: Path, relative_path: str) -> Project:
     )
 
 
-def scan_projects(workspace_path: str) -> list[Project]:
+def scan_projects(
+    workspace_path: str, *, include_uninitialized_root: bool = False
+) -> list[Project]:
     """Return the projects directly under ``workspace_path`` (sorted by name)."""
     raw = (workspace_path or "").strip()
     if not raw:
@@ -107,4 +114,8 @@ def scan_projects(workspace_path: str) -> list[Project]:
                 projects.append(_make_project(child, child.name))
         except OSError:
             continue
-    return projects
+    if projects or not include_uninitialized_root:
+        return projects
+    # No child repositories: the workspace directory itself is the working
+    # project, even before Git/HEK has been initialized there.
+    return [_make_project(root, ".")]

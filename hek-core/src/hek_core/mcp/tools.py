@@ -164,17 +164,54 @@ def _propose_requirement(arguments: dict[str, Any]) -> dict[str, Any]:
 
     raw_path = arguments.get("path") or arguments.get("project_root")
     if not isinstance(raw_path, str) or not raw_path:
-        return envelope_error("requirement.propose", "path is required")
+        return envelope_error("requirement.create", "path is required")
+    if arguments.get("confirm") is not True:
+        return envelope_error(
+            "requirement.create",
+            (
+                "Creating a requirement requires explicit user confirmation: confirm the "
+                "requirement summary and workflow profile with the user in chat, then call "
+                "hek_requirement_propose with confirm=true."
+            ),
+            error_code="confirmation.required",
+            status="blocked",
+            exit_code=2,
+        )
+    profile_raw = arguments.get("profile")
+    profile = str(profile_raw or "").strip().lower()
+    if profile not in ("simple", "standard", "strict"):
+        return envelope_error(
+            "requirement.create",
+            (
+                "profile is required: ask the user to choose simple, standard or strict in "
+                "the chat confirmation before creating the requirement."
+            ),
+            error_code="requirement.profile-required",
+            status="blocked",
+            exit_code=2,
+        )
+    try:
+        desktop_requests.validate_desktop_session(
+            Path(raw_path),
+            os.environ.get("HEK_DESKTOP_SESSION_ID"),
+            os.environ.get("HEK_DESKTOP_SESSION_TOKEN"),
+        )
+    except desktop_requests.RequestError as exc:
+        return _desktop_request_error("requirement.create", exc)
     draft_keys = (
         "change_id",
         "description",
         "goal",
         "summary",
-        "profile",
         "workspace_id",
         "member_paths",
     )
-    params = {key: arguments[key] for key in draft_keys if key in arguments and arguments[key] is not None}
+    params = {
+        key: arguments[key]
+        for key in draft_keys
+        if key in arguments and arguments[key] is not None
+    }
+    params["profile"] = profile
     validated = lifecycle_service.validate_requirement_draft(
         Path(raw_path),
         dict(params),
@@ -187,42 +224,57 @@ def _propose_requirement(arguments: dict[str, Any]) -> dict[str, Any]:
         if not messages:
             messages = [str(validated.get("error_code") or "requirement draft is blocked")]
         return envelope_error(
-            "requirement.propose",
+            "requirement.create",
             messages,
             error_code=str(validated.get("error_code") or "requirement.draft-invalid"),
             status="blocked",
             exit_code=2,
             data=validated,
         )
-    try:
-        record = desktop_requests.create_request(
-            Path(raw_path),
-            "requirement.draft",
-            params,
-            requester=str(arguments.get("requester") or "mcp-agent"),
-            session_id=os.environ.get("HEK_DESKTOP_SESSION_ID"),
-            session_token=os.environ.get("HEK_DESKTOP_SESSION_TOKEN"),
+    member_paths = params.get("member_paths")
+    created = lifecycle_service.create_requirement(
+        Path(raw_path),
+        str(params.get("change_id") or ""),
+        [str(item) for item in member_paths] if isinstance(member_paths, list) else [],
+        description=str(params.get("description") or ""),
+        goal=str(params.get("goal")) if isinstance(params.get("goal"), str) else None,
+        workspace_id=params.get("workspace_id")
+        if isinstance(params.get("workspace_id"), str)
+        else None,
+        profile=profile,
+    )
+    if created.get("status") != "ok":
+        messages = list(created.get("errors") or [])
+        if not messages:
+            code = str(created.get("error_code") or "requirement.create-failed")
+            messages = [code]
+        return envelope_error(
+            "requirement.create",
+            messages,
+            error_code=str(created.get("error_code") or "requirement.create-failed"),
+            status="blocked" if created.get("status") == "blocked" else "error",
+            exit_code=2,
+            data=created,
         )
-    except desktop_requests.RequestError as exc:
-        return _desktop_request_error("requirement.propose", exc)
-    except Exception as exc:  # noqa: BLE001
-        return _desktop_request_error("requirement.propose", exc)
     return envelope_ok(
-        "requirement.propose",
+        "requirement.create",
         {
-            **record,
+            **created,
+            "summary": params.get("summary"),
+            "profile": profile,
             "validation": {
                 "change_id": validated.get("change_id"),
                 "mode": validated.get("mode"),
                 "effective_schema": validated.get("effective_schema"),
-                "profile": validated.get("profile"),
+                "profile": profile,
                 "coordinator": validated.get("coordinator"),
                 "member_changes": validated.get("member_changes") or [],
             },
             "next": (
-                "Draft submitted to HEK Desktop for user confirmation. It is NOT created yet. "
-                "Ask the user to review and confirm the draft in the Desktop creation page, then "
-                "poll hek_desktop_request_status until status is approved, rejected or cancelled."
+                f"Requirement created with workflow profile '{profile}'. Do not create "
+                "another requirement for the same intent; continue with the engineering "
+                "Skill to query hek_workflow_profile and author the OpenSpec artifacts in "
+                "schema order."
             ),
         },
     )
@@ -369,11 +421,13 @@ _register(
 _register(
     "hek_requirement_propose",
     (
-        "Propose a structured requirement draft for user confirmation in HEK Desktop before a "
-        "requirement exists (no files are created and no OpenSpec change is scaffolded). Validates "
-        "the draft, then queues a session-bound 'requirement.draft' request for the active Desktop "
-        "session. Only available inside an active Desktop session; manual CLI sessions return "
-        "desktop.channel-unavailable. Never create requirements or run openspec new change yourself."
+        "Create a HEK requirement (single- or multi-project OpenSpec change with governance and "
+        "workflow profile pin) after the user confirms the requirement summary and workflow "
+        "profile in the Agent chat. There is no Desktop requirement management page: first ask "
+        "the user to confirm the scope and choose simple/standard/strict via the native agent "
+        "question tool, then call this tool with confirm=true and that profile. Only available "
+        "inside an active Desktop session; manual CLI sessions return desktop.channel-unavailable. "
+        "Never run openspec new change yourself before the requirement exists."
     ),
     {
         "path": _PATH,
@@ -385,12 +439,16 @@ _register(
         "goal": {"type": "string", "description": "Optional requirement goal (max 1000 chars)."},
         "summary": {
             "type": "string",
-            "description": "Confirmed discussion summary for handoff to the requirement agent (max 4000 chars).",
+            "description": "Confirmed discussion summary handed off to artifact authoring (max 4000 chars).",
         },
         "profile": {
             "type": "string",
             "enum": ["simple", "standard", "strict"],
-            "description": "Non-binding suggested workflow profile; the Desktop user selects the actual profile.",
+            "description": "Workflow profile chosen by the user in chat; asked before creation.",
+        },
+        "confirm": {
+            "type": "boolean",
+            "description": "Must be true after the user confirms the requirement summary and workflow profile in chat.",
         },
         "workspace_id": {"type": "string", "description": "Optional HEK workspace id."},
         "member_paths": {
@@ -398,9 +456,8 @@ _register(
             "items": {"type": "string"},
             "description": "Optional absolute paths of other participating projects (max 32).",
         },
-        "requester": {"type": "string", "description": "Requester label (default: mcp-agent)."},
     },
-    ["path", "change_id", "description", "summary"],
+    ["path", "change_id", "description", "summary", "profile", "confirm"],
     handler=_propose_requirement,
 )
 _register(

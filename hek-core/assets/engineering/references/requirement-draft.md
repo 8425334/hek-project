@@ -1,21 +1,25 @@
-# Requirement Draft (Pre-Creation Discussion)
+# Requirement Creation in Agent Chat
 
-Before a requirement exists, do not create it yourself. Requirement creation is a HEK Desktop user-confirmed operation: HEK Desktop hosts the requirement creation page, starts a Desktop-bound agent session for discussion, and only the user's confirmation writes `openspec/changes/<id>/` and `governance.json`.
+HEK Desktop has no requirement management page or draft confirmation dialog. Requirements are created directly from the active workspace Agent conversation, with the user confirming the summary and workflow profile in chat.
 
-## Rules before a requirement exists
+## Before a requirement exists
 
 - Discuss and clarify the user's intent first. Read the workspace and project files read-only; ask structured questions through the active agent protocol (ACP elicitation or Claude built-in questions).
-- Do **not** run `openspec new change`, `openspec-propose`, or any command that creates or modifies files under `openspec/changes/`, `.hek/project/`, or `.hek/state/`. Do not write `governance.json` or `.openspec.yaml`. Do not call removed MCP tools such as `hek_requirement_create`.
-- Do not choose or pin a workflow profile. You may suggest `simple`, `standard`, or `strict` in the draft, but the Desktop user selects and pins the actual profile.
-- When the intent is clear enough, call `hek_requirement_propose` once with a structured draft:
-  - `change_id`: ASCII slug (lowercase letters, digits, `.`, `_`, `-`; max 64; not `archive`; no `..`; no trailing `.`). Generate an ASCII slug even when the user speaks Chinese.
+- Do **not** run `openspec new change`, `openspec-propose`, or any command that creates or modifies files under `openspec/changes/`, `.hek/project/`, or `.hek/state/` before the requirement is created. Do not write `governance.json` or `.openspec.yaml`. Do not call removed MCP tools such as `hek_requirement_create`.
+- Do not choose or pin a workflow profile yourself. Explain the trade-offs briefly and ask the user to choose `simple`, `standard`, or `strict` via the native question tool.
+- Before calling the creation tool, present a concise summary for confirmation: `change_id`, description, goal, scope and acceptance criteria, participating projects (`member_paths`), and the user-selected workflow profile. Wait for the user to explicitly confirm.
+- Then call `hek_requirement_propose` once with:
+  - `path`: project root.
+  - `change_id`: ASCII slug (lowercase letters, digits, `.`, `_`, `-`; max 64; not `archive`; no `..`; no trailing `.`).
   - `description`: short requirement description (max 2000 chars).
   - `summary`: confirmed discussion summary handed off after creation (max 4000 chars).
-  - `goal` (optional, max 1000 chars), suggested `profile` (optional), `workspace_id` (optional), `member_paths` (optional absolute paths of other participating projects, max 32).
-- The tool is available only in a Desktop-launched terminal session. Manual CLI sessions get `desktop.channel-unavailable`; fall back to normal conversation and do not pretend a draft was submitted.
-- After a successful proposal the request is `pending` until the user acts in Desktop. It is not created. Poll `hek_desktop_request_status` if you need the outcome; observe the user's confirmation, rejection, or cancellation.
-- If the user edits or rejects the draft, continue clarifying; submit a new draft only after the previous request is no longer pending.
+  - `profile`: the workflow profile chosen by the user (`simple`, `standard`, or `strict`).
+  - `confirm: true` after the user confirmed the summary and profile.
+  - optional `goal` (max 1000 chars), `workspace_id`, `member_paths` (absolute paths of other participating projects, max 32).
+- The tool validates the structured draft and creates the requirement in one step (single-project change, or a multi-repo coordinator + linked member changes, with `governance.json` and the workflow profile pin). It only works inside an active Desktop-launched session; manual CLI sessions return `desktop.channel-unavailable`.
+- There is no Desktop `requirement.draft` request to poll. The result envelope is the creation outcome: on `ok` the requirement exists; on `blocked`/`error`, report the diagnostics to the user and adjust with them before retrying. Never silently change the user's profile or create the files yourself.
+- If the user edits or rejects the summary before confirmation, continue clarifying; do not call the tool until they confirm.
 
-## After Desktop confirms and creates the requirement
+## After the requirement is created
 
-Once the requirement exists (with its selected workflow profile pinned in `governance.json`), follow the normal engineering Skill and native OpenSpec lifecycle for that change: query the effective profile with `hek_workflow_profile`, then create the OpenSpec artifacts in schema order (`proposal`, `specs`, `design`, `tasks`) as required by the profile. Do not write artifacts before the requirement exists.
+Once the requirement exists (with the user-selected workflow profile pinned in `governance.json`), follow the normal engineering Skill and native OpenSpec lifecycle for that change: query the effective profile with `hek_workflow_profile`, then create the OpenSpec artifacts in schema order (`proposal`, `specs`, `design`, `tasks`) as required by the profile. Do not create a second requirement for the same intent and do not write artifacts before creation.

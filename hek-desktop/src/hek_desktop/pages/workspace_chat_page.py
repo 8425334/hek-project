@@ -38,6 +38,7 @@ from ..ui.style import (
 from ..ui.widgets import MaterialComboBox
 from ..components.lifecycle import AgentDock, ConversationList
 from ..components.markdown_reader import MarkdownReaderPanel
+from ..components.session_workspace import SessionWorkspacePanel
 from .base_page import Page
 
 BROWSE_PROJECT_VALUE = "__browse__"
@@ -58,6 +59,8 @@ class WorkspaceChatPage(Page):
     markdown_refresh_requested = Signal()
     markdown_file_requested = Signal(str)
     markdown_link_requested = Signal(str)
+    workspace_option_selected = Signal(str, str)
+    workspace_refresh_requested = Signal()
 
     def __init__(
         self, navigator: Navigator, parent: QWidget | None = None
@@ -82,6 +85,7 @@ class WorkspaceChatPage(Page):
         self._error = ""
         self._selecting_agent = False
         self._markdown_open = False
+        self._workspace_open = True
         self._selecting_project = False
 
         root = QHBoxLayout(self)
@@ -183,6 +187,16 @@ class WorkspaceChatPage(Page):
         config_layout = QHBoxLayout(self.config_bar)
         config_layout.setContentsMargins(0, 0, 0, 0)
         config_layout.setSpacing(4)
+        self.workspace_panel_button = make_icon_button(
+            "dashboard",
+            tr("session_workspace.title"),
+            self._on_workspace_toggle_clicked,
+            parent=self.config_bar,
+            object_name="workspacePanelToggle",
+            icon_size=18,
+        )
+        self.workspace_panel_button.setFixedSize(28, 28)
+        config_layout.addWidget(self.workspace_panel_button)
         self.docs_button = make_icon_button(
             "description",
             tr("workspace.chat.docs"),
@@ -223,6 +237,16 @@ class WorkspaceChatPage(Page):
         self.dock = self.chat_dock
         self.chat_dock.link_activated.connect(self.markdown_link_requested.emit)
         content_layout.addWidget(self.chat_dock, 1)
+
+        self.workspace_panel = SessionWorkspacePanel(content_host)
+        self.workspace_panel.option_selected.connect(
+            self.workspace_option_selected.emit
+        )
+        self.workspace_panel.refresh_requested.connect(
+            self.workspace_refresh_requested.emit
+        )
+        self.workspace_panel.close_requested.connect(self.hide_workspace_panel)
+        content_layout.addWidget(self.workspace_panel, 0)
 
         self.markdown_panel = MarkdownReaderPanel(content_host)
         self.markdown_panel.hide()
@@ -272,12 +296,14 @@ class WorkspaceChatPage(Page):
         root.addWidget(main_host, 1)
 
         apply_style(self)
+        self._set_workspace_active(True)
         self.retranslate()
 
     # ── public state ──────────────────────────────────────────────────────
     @property
     def action_buttons(self) -> dict[str, Any]:
         return {
+            "workspace": self.workspace_panel_button,
             "docs": self.docs_button,
             "settings": self.settings_button,
             "refresh": self.refresh_button,
@@ -405,6 +431,10 @@ class WorkspaceChatPage(Page):
         self.markdown_panel.hide()
         self.markdown_panel.clear()
         self._set_docs_active(False)
+        self._workspace_open = True
+        self.workspace_panel.clear()
+        self.workspace_panel.show()
+        self._set_workspace_active(True)
         self._set_loading_indicator(False)
         self.chat_dock.clear_events()
         self.chat_dock.set_busy(False)
@@ -568,12 +598,60 @@ class WorkspaceChatPage(Page):
     def set_conversation_status(self, status: str) -> None:
         self.chat_dock.set_status(status)
 
+    # ── session workspace panel ───────────────────────────────────────────
+    def is_workspace_panel_open(self) -> bool:
+        return bool(self._workspace_open)
+
+    def set_workspace_events(
+        self,
+        events: list[dict[str, Any]],
+        *,
+        busy: bool = False,
+        status: str = "idle",
+    ) -> None:
+        self.workspace_panel.set_events(events, busy=busy, status=status)
+
+    def set_workspace_context(self, context: dict[str, Any]) -> None:
+        self.workspace_panel.set_context(context)
+
+    def set_workspace_insight(self, insight: dict[str, Any]) -> None:
+        self.workspace_panel.set_insight(insight)
+
+    def show_workspace_panel(self) -> None:
+        self._workspace_open = True
+        if self._markdown_open:
+            self._markdown_open = False
+            self.markdown_panel.hide()
+            self._set_docs_active(False)
+        self.workspace_panel.show()
+        self._set_workspace_active(True)
+
+    def hide_workspace_panel(self) -> None:
+        self._workspace_open = False
+        self.workspace_panel.hide()
+        self._set_workspace_active(False)
+
+    def _set_workspace_active(self, active: bool) -> None:
+        self.workspace_panel_button.setProperty(
+            "active", "true" if active else "false"
+        )
+        repolish(self.workspace_panel_button)
+
+    def _on_workspace_toggle_clicked(self) -> None:
+        if self._workspace_open and self.workspace_panel.isVisible():
+            self.hide_workspace_panel()
+        else:
+            self.show_workspace_panel()
+
     # ── Markdown document reader ──────────────────────────────────────────
     def is_markdown_panel_open(self) -> bool:
         return bool(self._markdown_open)
 
     def show_markdown_panel(self) -> None:
         self._markdown_open = True
+        if self.workspace_panel.isVisible():
+            self.workspace_panel.hide()
+            self._set_workspace_active(False)
         self.markdown_panel.show()
         self._set_docs_active(True)
 
@@ -581,6 +659,9 @@ class WorkspaceChatPage(Page):
         self._markdown_open = False
         self.markdown_panel.hide()
         self._set_docs_active(False)
+        if self._workspace_open:
+            self.workspace_panel.show()
+            self._set_workspace_active(True)
 
     def set_markdown_files(self, files: list[dict[str, Any]]) -> None:
         self.markdown_panel.set_files(files)
@@ -716,6 +797,9 @@ class WorkspaceChatPage(Page):
         self.agent_combo.setToolTip(tr("workspace.chat.agent_label"))
         self.refresh_button.setToolTip(tr("hub.refresh"))
         self.refresh_button.setAccessibleName(tr("hub.refresh"))
+        self.workspace_panel.retranslate()
+        self.workspace_panel_button.setToolTip(tr("session_workspace.open"))
+        self.workspace_panel_button.setAccessibleName(tr("session_workspace.title"))
         self.docs_button.setToolTip(tr("workspace.chat.docs"))
         self.docs_button.setAccessibleName(tr("workspace.chat.docs"))
         self.settings_button.setText(tr("workspace.chat.settings"))

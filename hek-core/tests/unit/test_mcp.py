@@ -208,7 +208,7 @@ class McpToolTests(unittest.TestCase):
             data = entry["data"]
             self.assertEqual(data["skill"], "engineering")
             self.assertEqual(data["path"], "SKILL.md")
-            self.assertEqual(data["version"], "2.2.0")
+            self.assertEqual(data["version"], "2.2.1")
             self.assertEqual(set(data["files"]), set(engineering_skill_files()))
             self.assertIn("hek_skill_read", data["content"])
             reference = call_tool("hek_skill_read", {"path": "references/backend.md"})

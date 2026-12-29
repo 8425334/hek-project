@@ -153,6 +153,9 @@ class ProjectHubController(QObject):
             self._chat.agent_selected.connect(self._on_chat_agent_selected)
             self._chat.project_requested.connect(self._on_chat_project_requested)
             self._chat.project_browse_requested.connect(self._on_chat_browse_requested)
+            self._chat.project_directory_selected.connect(
+                self._on_chat_directory_selected
+            )
             self._chat.active_project_changed.connect(self._on_active_project_changed)
         self._refresh_project_options()
         self._chat.show_active()
@@ -318,8 +321,15 @@ class ProjectHubController(QObject):
 
     def _on_chat_browse_requested(self) -> None:
         raw = self._pick_directory()
-        if not raw:
-            return
+        if raw:
+            self._register_directory(raw)
+
+    def _on_chat_directory_selected(self, path: str) -> None:
+        """Register a directory selected inside the new-conversation dialog."""
+        self._register_directory(str(path or ""))
+
+    def _register_directory(self, raw: str) -> None:
+        """Resolve and register a working directory, then bind the active scope."""
         try:
             resolved = str(Path(raw).expanduser().resolve())
         except (OSError, ValueError):
@@ -491,6 +501,32 @@ class ProjectHubController(QObject):
             force_preflight=self._request_force_preflight,
         )
 
+    def _project_agent(self, path: str) -> str:
+        chat = self._chat
+        if chat is None:
+            return ""
+        getter = getattr(chat, "agent_for_project", None)
+        if callable(getter):
+            try:
+                return str(getter(path) or "")
+            except Exception:  # noqa: BLE001 - best-effort hint for preflight
+                return ""
+        return ""
+
+    def _publish_project_readiness(self, *, allow_ready: bool = True) -> None:
+        chat = self._chat
+        if chat is None:
+            return
+        notify_ready = getattr(chat, "notify_project_ready", None)
+        notify_failed = getattr(chat, "notify_project_failed", None)
+        for path, outcome in self._last_preflight.items():
+            status = str(outcome.get("status") or "ok") if isinstance(outcome, dict) else "error"
+            if status == "ok" and allow_ready:
+                if callable(notify_ready):
+                    notify_ready(str(path))
+            elif callable(notify_failed):
+                notify_failed(str(path))
+
     def _on_scope_failed(self, seq: int, error: object) -> None:
         page = self._page
         if page is None or seq != self._request_seq:
@@ -523,6 +559,10 @@ class ProjectHubController(QObject):
             errors: list[str] = []
             updated = False
             projects = list(scope.projects)
+            agents = {
+                project.path: self._project_agent(project.path)
+                for project in projects
+            }
             pending: list[tuple[Any, str]] = []
             for project in projects:
                 cache_key = self._preflight_key(project.path)
@@ -537,10 +577,13 @@ class ProjectHubController(QObject):
             def run_one(item: tuple[Any, str]) -> tuple[str, dict[str, Any]]:
                 project, cache_key = item
                 try:
-                    outcome = self._preflight_service.run(
-                        project.path,
-                        workspace_id=scope.workspace.workspace_id,
-                    )
+                    kwargs: dict[str, Any] = {
+                        "workspace_id": scope.workspace.workspace_id
+                    }
+                    agent = agents.get(project.path, "")
+                    if agent:
+                        kwargs["agent"] = agent
+                    outcome = self._preflight_service.run(project.path, **kwargs)
                 except Exception as exc:  # noqa: BLE001 - surface as preflight error
                     outcome = {
                         "status": "error",
@@ -626,6 +669,7 @@ class ProjectHubController(QObject):
             if str(item).strip()
         ]
         if errors:
+            self._publish_project_readiness(allow_ready=False)
             if self._preflight_succeeded:
                 page.set_refreshing(False)
                 self.status_message.emit(
@@ -644,6 +688,7 @@ class ProjectHubController(QObject):
         self._refresh_project_options()
         if self._chat is not None:
             self._chat.bind(scope, "")
+        self._publish_project_readiness()
         self._update_selected_status()
         if bool(payload.get("updated")):
             self.status_message.emit(tr("preflight.updated"), 6000)

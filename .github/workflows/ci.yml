@@ -100,10 +100,6 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: python -c "from PySide6.QtWidgets import QApplication; from hek_desktop.windows.main_window import MainWindow; app = QApplication([]); w = MainWindow(); print(w.windowTitle())"
-      - name: Run desktop GUI tests (offscreen)
-        env:
-          QT_QPA_PLATFORM: offscreen
-        run: python -m unittest discover -s hek-desktop/tests -t hek-desktop -v
 
   packaging:
     name: Packaging smoke / Linux

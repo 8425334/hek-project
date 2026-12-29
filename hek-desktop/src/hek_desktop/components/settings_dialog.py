@@ -60,6 +60,8 @@ class SettingsDialog(QDialog):
         self.language_combo = self.global_section.language_combo
         self.agent_language_combo = self.global_section.agent_language_combo
         self.theme_combo = self.global_section.theme_combo
+        self.font_combo = self.global_section.font_combo
+        self.font_scale_combo = self.global_section.font_scale_combo
         self.gates_panel = self.gates_section.panel
 
         self.nav.select_section(0)

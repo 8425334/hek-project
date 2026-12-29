@@ -51,7 +51,22 @@ from ..services.uninstall_service import UninstallService
 from ..services.upgrade_service import UpgradeService
 from ..services.workspace_service import WorkspaceService
 from ..components.window_title_bar import WindowTitleBar
-from ..theme import DEFAULT_THEME, KEY_THEME, app_icon, normalize_theme, register_fonts, set_theme
+from ..theme import (
+    DEFAULT_FONT_MODE,
+    DEFAULT_FONT_SCALE_MODE,
+    DEFAULT_THEME,
+    KEY_FONT,
+    KEY_FONT_SCALE,
+    KEY_THEME,
+    app_icon,
+    normalize_font_mode,
+    normalize_font_scale_mode,
+    normalize_theme,
+    register_fonts,
+    set_font_mode,
+    set_font_scale_mode,
+    set_theme,
+)
 from ..ui.style import apply_style
 
 KEY_LAST_WORKSPACE = "last_workspace_id"
@@ -130,6 +145,12 @@ class MainWindow(QMainWindow):
         set_language(normalize_language(str(stored_language or DEFAULT_LANGUAGE)))
         stored_theme = self._settings.value(KEY_THEME, DEFAULT_THEME)
         set_theme(normalize_theme(str(stored_theme or DEFAULT_THEME)))
+        stored_font = self._settings.value(KEY_FONT, DEFAULT_FONT_MODE)
+        set_font_mode(normalize_font_mode(str(stored_font or DEFAULT_FONT_MODE)))
+        stored_font_scale = self._settings.value(KEY_FONT_SCALE, DEFAULT_FONT_SCALE_MODE)
+        set_font_scale_mode(
+            normalize_font_scale_mode(str(stored_font_scale or DEFAULT_FONT_SCALE_MODE))
+        )
         stored_agent_language = self._settings.value(
             KEY_AGENT_LANGUAGE, DEFAULT_AGENT_LANGUAGE
         )

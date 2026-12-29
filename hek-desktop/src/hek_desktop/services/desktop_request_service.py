@@ -131,6 +131,41 @@ class DesktopRequestService:
             if isinstance(item, dict) and item.get("operation") == "agent.permission"
         ]
 
+    def cancel_legacy_requirement_drafts(self, project_root: str | Path) -> int:
+        """Cancel obsolete queued ``requirement.draft`` requests.
+
+        Requirements are now created directly from the Agent chat after the
+        user confirms summary/profile there; old queued drafts would otherwise
+        block the requesting agent forever because Desktop no longer has a
+        requirement management page to consume them.
+        """
+        root = Path(project_root)
+        try:
+            items = self._requests().list_requests(root, status="pending")
+        except Exception:  # noqa: BLE001 - cleanup is best-effort
+            return 0
+        cancelled = 0
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            if str(item.get("operation") or "") != "requirement.draft":
+                continue
+            request_id = str(item.get("request_id") or "")
+            if not request_id:
+                continue
+            try:
+                self._requests().decide_request(
+                    root,
+                    request_id,
+                    "cancelled",
+                    error="requirement creation moved to Agent chat confirmation",
+                    actor="desktop-gui",
+                )
+                cancelled += 1
+            except Exception:  # noqa: BLE001 - request may already be decided
+                pass
+        return cancelled
+
     def list_session_prompts(
         self,
         project_root: str | Path,

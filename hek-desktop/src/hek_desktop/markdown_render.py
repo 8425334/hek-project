@@ -184,6 +184,14 @@ def markdown_document_html(
     border = palette.get("workspace_border", palette.get("outline_variant", "#E2E2E2"))
     subtle = palette.get("workspace_subtle", palette.get("surface_container", "#EFEFEF"))
     accent = palette.get("primary", "#0061A4")
+    from .theme import current_families, current_scale
+
+    families = ", ".join(f'"{name}"' for name in current_families())
+    scale = current_scale()
+
+    def px(base: int) -> str:
+        return f"{max(1, int(round(base * scale)))}px"
+
     return f"""<!DOCTYPE html>
 <html>
 <head>
@@ -191,16 +199,16 @@ def markdown_document_html(
 <style>
 body {{
     color: {ink};
-    font-family: "MiSans", "Segoe UI", sans-serif;
-    font-size: 13px;
+    font-family: {families};
+    font-size: {px(13)};
     line-height: 1.55;
     margin: 0;
     padding: 0;
 }}
-h1 {{ font-size: 20px; font-weight: 600; margin: 4px 0 10px 0; }}
-h2 {{ font-size: 17px; font-weight: 600; margin: 16px 0 8px 0; }}
-h3 {{ font-size: 15px; font-weight: 600; margin: 14px 0 6px 0; }}
-h4, h5, h6 {{ font-size: 13px; font-weight: 600; margin: 12px 0 4px 0; }}
+h1 {{ font-size: {px(20)}; font-weight: 600; margin: 4px 0 10px 0; }}
+h2 {{ font-size: {px(17)}; font-weight: 600; margin: 16px 0 8px 0; }}
+h3 {{ font-size: {px(15)}; font-weight: 600; margin: 14px 0 6px 0; }}
+h4, h5, h6 {{ font-size: {px(13)}; font-weight: 600; margin: 12px 0 4px 0; }}
 p {{ margin: 0 0 8px 0; }}
 a {{ color: {accent}; text-decoration: none; }}
 ul, ol {{ margin: 0 0 8px 0; padding-left: 22px; }}
@@ -209,7 +217,7 @@ code {{
     background-color: {subtle};
     color: {ink};
     font-family: "Consolas", "Menlo", monospace;
-    font-size: 12px;
+    font-size: {px(12)};
     padding: 1px 4px;
 }}
 pre {{

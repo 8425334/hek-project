@@ -173,12 +173,40 @@ class PreflightService:
             return _result(status="error", errors=["invalid HEK detection result"])
         state = str(detection.get("state") or "")
         if state == "blocked" or detection.get("status") == "blocked":
-            return _result(
-                status="error",
-                errors=_payload_errors(detection, "project is blocked"),
-                diagnostics=list(detection.get("diagnostics") or []),
-                state=state,
-            )
+            if self._is_fresh_non_git(root, detection):
+                init_outcome = self._run_git_init(root)
+                if init_outcome.get("status") != "ok":
+                    return _result(
+                        status="error",
+                        steps=steps + list(init_outcome.get("steps") or []),
+                        errors=_payload_errors(init_outcome, "git init failed"),
+                        state=state,
+                    )
+                steps.extend(init_outcome.get("steps") or [])
+                updated = True
+                try:
+                    detection = self._onboarding.detect(root)
+                except Exception as exc:  # noqa: BLE001
+                    return _result(
+                        status="error",
+                        steps=steps,
+                        errors=[str(exc) or "HEK detection failed after git init"],
+                    )
+                if not isinstance(detection, dict):
+                    return _result(
+                        status="error",
+                        steps=steps,
+                        errors=["invalid HEK detection result"],
+                    )
+                state = str(detection.get("state") or "")
+            if state == "blocked" or detection.get("status") == "blocked":
+                return _result(
+                    status="error",
+                    steps=steps,
+                    errors=_payload_errors(detection, "project is blocked"),
+                    diagnostics=list(detection.get("diagnostics") or []),
+                    state=state,
+                )
         resolved_agent = self._resolve_agent(root, agent)
 
         if state in ("legacy", "relayout"):
@@ -316,6 +344,57 @@ class PreflightService:
             "project_facts": {"name": root.name or "project"},
         }
         return params
+
+    @staticmethod
+    def _is_fresh_non_git(root: Path, detection: dict[str, Any]) -> bool:
+        """True when the only blocker is a missing Git repository at ``root``.
+
+        Only standalone fresh directories are initialized automatically; a
+        directory inside an existing repository or a multi-repo container is
+        not modified.
+        """
+        diagnostics = [
+            item
+            for item in (detection.get("diagnostics") or [])
+            if isinstance(item, dict)
+            and str(item.get("level") or "blocked") == "blocked"
+        ]
+        codes = {str(item.get("code") or "") for item in diagnostics}
+        if not codes or codes != {"project.not-git-repo"}:
+            return False
+        try:
+            from hek_core.kernel.git import git_toplevel  # type: ignore[import-not-found]
+
+            if git_toplevel(root) is not None:
+                return False
+        except Exception:  # noqa: BLE001 - do not guess when git probing fails
+            return False
+        try:
+            for child in root.iterdir():
+                if child.name.startswith(".") or not child.is_dir():
+                    continue
+                if (child / ".git").exists():
+                    return False
+        except OSError:
+            return False
+        return True
+
+    @staticmethod
+    def _run_git_init(root: Path) -> dict[str, Any]:
+        """Initialize a Git repository for a brand-new standalone project."""
+        try:
+            from hek_core.kernel.git import run_git  # type: ignore[import-not-found]
+
+            result = run_git(root, "init")
+        except Exception as exc:  # noqa: BLE001
+            return {"status": "error", "errors": [str(exc)]}
+        if result.returncode != 0:
+            message = result.stderr.strip() or result.stdout.strip() or "git init failed"
+            return {"status": "error", "errors": [message]}
+        return {
+            "status": "ok",
+            "steps": [{"action": "git-init", "status": "ok"}],
+        }
 
     def _run_onboarding(
         self, root: Path, *, workspace_id: str, agent: str

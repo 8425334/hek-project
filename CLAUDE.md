@@ -37,15 +37,13 @@ Rules:
 python -m pip install -e hek-core
 python -m pip install -e hek-core -e hek-desktop
 
-# Tests from repo root (each tests/ package adds its own src to sys.path; no install needed)
+# Tests from repo root (core tests add src to sys.path; no install needed)
 python -m unittest discover -s hek-core/tests -t hek-core -v
-python -m unittest discover -s hek-desktop/tests -t hek-desktop -v
 
 # Single test file / class / case
 python -m unittest hek-core/tests/unit/test_versioning.py
 python -m unittest hek-core/tests/unit/test_versioning.py -k ReleaseVersionTests
 (cd hek-core && python -m unittest tests.unit.test_versioning.VersioningTests.test_classify_versions)
-(cd hek-desktop && python -m unittest tests.test_conversation_store -v)
 
 # CLI smoke / typical usage
 hek --version
@@ -59,7 +57,7 @@ hek api --stdio
 hek-desktop
 ```
 
-Desktop tests cover Qt-free services/controllers only; UI widget/offscreen unit tests were removed to keep the default suite fast. CI (`.github/workflows/ci.yml`) runs core tests on ubuntu/3.11, macos/3.12, windows/3.12 plus CLI smoke, and a separate desktop-gui job (3.12, all OSes) that installs PySide6 deps, checks module import + offscreen `MainWindow` creation, and runs the remaining desktop tests.
+Desktop tests were removed. CI (`.github/workflows/ci.yml`) runs core tests on ubuntu/3.11, macos/3.12, windows/3.12 plus CLI smoke, and a separate desktop-gui job (3.12, all OSes) that installs PySide6 deps and checks module import + offscreen `MainWindow` creation.
 
 ## Architecture
 

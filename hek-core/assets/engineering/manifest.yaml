@@ -1,5 +1,5 @@
 name: engineering
-version: 2.2.0
+version: 2.2.1
 entry: SKILL.md
 hosting: mcp
 resource: hek://skill/engineering

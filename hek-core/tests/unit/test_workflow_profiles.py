@@ -455,7 +455,9 @@ class WorkflowProfileLifecycleTests(unittest.TestCase):
             self.assertIn("hek_workflow_profile", tools)
             self.assertIn("hek_requirement_propose", tools)
             self.assertNotIn("hek_requirement_create", tools)
-            self.assertNotIn("profile", tools["hek_requirement_propose"]["inputSchema"].get("properties", {}).get("required", []))
+            required_fields = tools["hek_requirement_propose"]["inputSchema"].get("required", [])
+            self.assertIn("profile", required_fields)
+            self.assertIn("confirm", required_fields)
 
 
 if __name__ == "__main__":

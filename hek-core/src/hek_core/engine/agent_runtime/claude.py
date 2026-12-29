@@ -276,17 +276,9 @@ class ClaudeSdkDriver(AgentDriver):
                     if sid:
                         session_id = str(sid)
                 elif name == "UserMessage":
-                    for block in getattr(message, "content", ()) or ():
-                        if type(block).__name__ == "ToolResultBlock":
-                            emit(
-                                AgentEvent(
-                                    type="tool",
-                                    name=str(getattr(block, "tool_use_id", "") or ""),
-                                    data={
-                                        "is_error": bool(getattr(block, "is_error", False)),
-                                    },
-                                )
-                            )
+                    # Tool results are not tool calls; emitting them here only
+                    # produced bogus ``call_<id>`` tool entries in the UI.
+                    continue
                 elif name == "ResultMessage":
                     raw_result = getattr(message, "result", None)
                     if raw_result is not None:
