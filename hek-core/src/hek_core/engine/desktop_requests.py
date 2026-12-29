@@ -51,6 +51,7 @@ MAX_AGENT_REPLY_TEXT = 20000
 OPERATIONS = (
     "onboarding.install",
     "user.prompt",
+    "agent.permission",
     "requirement.draft",
     "agent.normalize",
 )
@@ -70,6 +71,10 @@ _FINGERPRINT_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 _AGENT_CODE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
 _AGENT_CATEGORY_RE = re.compile(r"^[a-z][a-z_]{0,39}$")
 USER_PROMPT_KINDS = ("confirm", "single", "multi")
+PERMISSION_OPTION_KINDS = ("", "allow_once", "allow_always", "reject_once", "reject_always")
+MAX_PERMISSION_TOOL_INPUT_BYTES = 16384
+MAX_PERMISSION_TOOL_NAME = 200
+SESSION_BOUND_PROMPT_OPERATIONS = ("user.prompt", "agent.permission")
 DRAFT_PROFILES = ("simple", "standard", "strict")
 MAX_DRAFT_DESCRIPTION = 2000
 MAX_DRAFT_SUMMARY = 4000
@@ -340,6 +345,114 @@ def _validate_user_prompt(root: Path, params: dict[str, Any]) -> dict[str, Any]:
     return cleaned
 
 
+def _validate_agent_permission(root: Path, params: dict[str, Any]) -> dict[str, Any]:
+    del root
+    allowed = {
+        "tool_name",
+        "tool_input",
+        "title",
+        "message",
+        "options",
+        "timeout_seconds",
+    }
+    unknown = sorted(set(params) - allowed)
+    if unknown:
+        raise RequestError(
+            "request.params-invalid", f"unknown parameter(s): {', '.join(unknown)}"
+        )
+    title = _bounded_text(params.get("title"), "title", MAX_PROMPT_TITLE, required=True)
+    message = _bounded_text(
+        params.get("message"), "message", MAX_PROMPT_MESSAGE, required=False
+    )
+    tool_name_raw = params.get("tool_name")
+    tool_name = ""
+    if tool_name_raw is not None:
+        tool_name = _bounded_text(
+            tool_name_raw, "tool_name", MAX_PERMISSION_TOOL_NAME, required=False
+        ) or ""
+    raw_input = params.get("tool_input")
+    tool_input: dict[str, Any] = {}
+    if raw_input is not None:
+        if not isinstance(raw_input, dict):
+            raise RequestError("request.params-invalid", "tool_input must be an object")
+        try:
+            encoded = json.dumps(raw_input, ensure_ascii=False, sort_keys=True)
+        except (TypeError, ValueError) as exc:
+            raise RequestError(
+                "request.params-invalid", f"tool_input is not JSON-serializable: {exc}"
+            ) from exc
+        if len(encoded.encode("utf-8")) > MAX_PERMISSION_TOOL_INPUT_BYTES:
+            raise RequestError("request.params-invalid", "tool_input is too large")
+        tool_input = json.loads(encoded)
+    raw_options = params.get("options")
+    if not isinstance(raw_options, list) or not raw_options:
+        raise RequestError("request.params-invalid", "options must be a non-empty list")
+    if len(raw_options) > 12:
+        raise RequestError("request.params-invalid", "options must contain at most 12 items")
+    options: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for index, item in enumerate(raw_options):
+        if not isinstance(item, dict):
+            raise RequestError("request.params-invalid", f"options[{index}] must be an object")
+        unknown_option = sorted(set(item) - {"id", "label", "description", "kind"})
+        if unknown_option:
+            raise RequestError(
+                "request.params-invalid",
+                f"options[{index}] has unknown field(s): {', '.join(unknown_option)}",
+            )
+        option_id = item.get("id")
+        if not isinstance(option_id, str) or not OPTION_ID_RE.match(option_id):
+            raise RequestError(
+                "request.params-invalid",
+                f"options[{index}].id must match {OPTION_ID_RE.pattern}",
+            )
+        if option_id in seen:
+            raise RequestError("request.params-invalid", f"duplicate option id: {option_id}")
+        label = _bounded_text(
+            item.get("label"), f"options[{index}].label", MAX_OPTION_LABEL, required=True
+        )
+        description = _bounded_text(
+            item.get("description"),
+            f"options[{index}].description",
+            MAX_OPTION_DESCRIPTION,
+            required=False,
+        )
+        kind = item.get("kind", "")
+        if not isinstance(kind, str) or kind not in PERMISSION_OPTION_KINDS:
+            raise RequestError("request.params-invalid", f"options[{index}].kind is invalid")
+        seen.add(option_id)
+        cleaned_option: dict[str, Any] = {
+            "id": option_id,
+            "label": str(label),
+            "description": description,
+        }
+        if kind:
+            cleaned_option["kind"] = kind
+        options.append(cleaned_option)
+    timeout_seconds = params.get("timeout_seconds", USER_PROMPT_DEFAULT_TIMEOUT_SECONDS)
+    if (
+        isinstance(timeout_seconds, bool)
+        or not isinstance(timeout_seconds, int)
+        or not (
+            USER_PROMPT_MIN_TIMEOUT_SECONDS
+            <= timeout_seconds
+            <= USER_PROMPT_MAX_TIMEOUT_SECONDS
+        )
+    ):
+        raise RequestError(
+            "request.params-invalid",
+            f"timeout_seconds must be an integer between {USER_PROMPT_MIN_TIMEOUT_SECONDS} and {USER_PROMPT_MAX_TIMEOUT_SECONDS}",
+        )
+    return {
+        "title": str(title),
+        "message": message,
+        "tool_name": tool_name,
+        "tool_input": tool_input,
+        "options": options,
+        "timeout_seconds": timeout_seconds,
+    }
+
+
 def _validate_requirement_draft(root: Path, params: dict[str, Any]) -> dict[str, Any]:
     from ..contracts import validate as validate_contract
 
@@ -531,6 +644,8 @@ def _validate_params(root: Path, operation: str, params: Any) -> dict[str, Any]:
         return _validate_onboarding_install(root, params)
     if operation == "user.prompt":
         return _validate_user_prompt(root, params)
+    if operation == "agent.permission":
+        return _validate_agent_permission(root, params)
     if operation == "requirement.draft":
         return _validate_requirement_draft(root, params)
     if operation == "agent.normalize":
@@ -685,7 +800,11 @@ def end_desktop_session(session_id: str, *, error: str = "desktop session ended"
         if root_path.is_dir():
             try:
                 for item in list_requests(root_path, status="pending", session_id=session_id):
-                    if item.get("operation") not in ("user.prompt", "requirement.draft"):
+                    if item.get("operation") not in (
+                        "user.prompt",
+                        "agent.permission",
+                        "requirement.draft",
+                    ):
                         continue
                     try:
                         decide_request(
@@ -778,6 +897,19 @@ def create_request(
                 "desktop.prompt-busy",
                 "this Desktop session already has a pending user prompt",
             )
+    elif operation == "agent.permission":
+        session = validate_desktop_session(root_path, session_id, session_token)
+        pending = [
+            item
+            for item in list_requests(root_path, status="pending")
+            if item.get("operation") == "agent.permission"
+            and item.get("session_id") == session.get("session_id")
+        ]
+        if pending:
+            raise RequestError(
+                "desktop.permission-busy",
+                "this Desktop session already has a pending permission request",
+            )
     elif operation == "requirement.draft":
         session = validate_desktop_session(root_path, session_id, session_token)
         pending = [
@@ -808,9 +940,11 @@ def create_request(
         "result": None,
         "error": None,
     }
-    if operation == "user.prompt" and session is not None:
+    if operation in SESSION_BOUND_PROMPT_OPERATIONS and session is not None:
         record["session_id"] = str(session.get("session_id") or session_id or "")
-        record["expires_at"] = _utc_after(int(cleaned.get("timeout_seconds") or USER_PROMPT_DEFAULT_TIMEOUT_SECONDS))
+        record["expires_at"] = _utc_after(
+            int(cleaned.get("timeout_seconds") or USER_PROMPT_DEFAULT_TIMEOUT_SECONDS)
+        )
     elif operation == "requirement.draft" and session is not None:
         record["session_id"] = str(session.get("session_id") or session_id or "")
     path_dir = requests_dir(root_path)
@@ -863,7 +997,11 @@ def list_requests(
             continue
         if operation is not None and record.get("operation") != operation:
             continue
-        if record.get("status") == "pending" and record.get("operation") == "user.prompt" and _is_expired(record):
+        if (
+            record.get("status") == "pending"
+            and record.get("operation") in SESSION_BOUND_PROMPT_OPERATIONS
+            and _is_expired(record)
+        ):
             try:
                 record = _transition(
                     root_path,
@@ -916,7 +1054,7 @@ def get_request(root: Path | str, request_id: str) -> dict[str, Any]:
     record = _load_request(root_path, request_id)
     if (
         record.get("status") == "pending"
-        and record.get("operation") == "user.prompt"
+        and record.get("operation") in SESSION_BOUND_PROMPT_OPERATIONS
         and _is_expired(record)
     ):
         try:
@@ -1027,6 +1165,31 @@ def _validate_user_prompt_result(record: dict[str, Any], result: Any) -> None:
         )
 
 
+def _validate_agent_permission_result(record: dict[str, Any], result: Any) -> None:
+    params = record.get("params") if isinstance(record.get("params"), dict) else {}
+    if not isinstance(result, dict) or result.get("kind") != "permission":
+        raise RequestError(
+            "request.result-invalid",
+            "agent.permission answer requires a permission result object",
+        )
+    selected = result.get("selected")
+    if not isinstance(selected, list) or len(selected) != 1 or not isinstance(selected[0], str):
+        raise RequestError(
+            "request.result-invalid",
+            "permission result requires exactly one selected option id",
+        )
+    valid_ids = {
+        str(item.get("id"))
+        for item in (params.get("options") if isinstance(params.get("options"), list) else [])
+        if isinstance(item, dict) and item.get("id")
+    }
+    if selected[0] not in valid_ids:
+        raise RequestError(
+            "request.result-invalid",
+            "selected contains an unknown permission option id",
+        )
+
+
 def decide_request(
     root: Path | str,
     request_id: str,
@@ -1040,7 +1203,7 @@ def decide_request(
     root_path = _norm_root(root)
     record = get_request(root_path, request_id)
     operation = str(record.get("operation") or "")
-    if operation == "user.prompt":
+    if operation in ("user.prompt", "agent.permission"):
         allowed_statuses = ("answered", "cancelled", "expired", "failed")
     elif operation == "requirement.draft":
         allowed_statuses = ("approved", "rejected", "failed", "cancelled")
@@ -1055,6 +1218,8 @@ def decide_request(
         raise RequestError("request.expired", f"request {request_id} has expired")
     if operation == "user.prompt" and status == "answered":
         _validate_user_prompt_result(record, result)
+    if operation == "agent.permission" and status == "answered":
+        _validate_agent_permission_result(record, result)
     if operation == "requirement.draft" and status == "approved":
         _validate_requirement_draft_result(result)
     if operation == "agent.normalize" and status == "approved":

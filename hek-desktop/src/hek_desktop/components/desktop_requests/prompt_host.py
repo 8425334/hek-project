@@ -76,28 +76,73 @@ class PromptHost(QObject):
     def poll(self) -> None:
         if not self._active or self._dialog is not None or not self._session_id:
             return
+        raw: list[Any] = []
+        lister = getattr(self._service, "list_session_prompts", None)
+        if callable(lister):
+            try:
+                raw = lister(
+                    self._root, session_id=self._session_id, status="pending"
+                )
+            except Exception:  # noqa: BLE001 - request lookup is best-effort
+                raw = []
+        else:
+            for method_name in ("list_user_prompts", "list_agent_permissions"):
+                method = getattr(self._service, method_name, None)
+                if not callable(method):
+                    continue
+                try:
+                    items = method(
+                        self._root, session_id=self._session_id, status="pending"
+                    )
+                except Exception:  # noqa: BLE001
+                    items = []
+                if isinstance(items, list):
+                    raw.extend(items)
         prompts: list[dict[str, Any]] = []
-        try:
-            raw = self._service.list_user_prompts(
-                self._root, session_id=self._session_id, status="pending"
-            )
-        except Exception:  # noqa: BLE001 - request lookup is best-effort
-            raw = []
         for item in raw if isinstance(raw, list) else []:
             if not isinstance(item, dict):
                 continue
-            if item.get("operation") != "user.prompt":
+            if item.get("operation") not in ("user.prompt", "agent.permission"):
                 continue
             if str(item.get("session_id") or "") != self._session_id:
                 continue
             prompts.append(dict(item))
         if not prompts:
             return
+        prompts.sort(
+            key=lambda item: (
+                str(item.get("created_at") or ""),
+                str(item.get("request_id") or ""),
+            )
+        )
         self._open(prompts[0])
+
+    @staticmethod
+    def _dialog_request(request: dict[str, Any]) -> dict[str, Any]:
+        if request.get("operation") != "agent.permission":
+            return dict(request)
+        params = request.get("params") if isinstance(request.get("params"), dict) else {}
+        options = params.get("options") if isinstance(params.get("options"), list) else []
+        display = dict(request)
+        display["params"] = {
+            "kind": "single",
+            "title": str(params.get("title") or ""),
+            "message": str(params.get("message") or ""),
+            "options": [
+                {
+                    "id": str(item.get("id") or ""),
+                    "label": str(item.get("label") or item.get("id") or ""),
+                    "description": str(item.get("description") or ""),
+                }
+                for item in options
+                if isinstance(item, dict) and item.get("id")
+            ],
+        }
+        return display
 
     def _open(self, request: dict[str, Any]) -> None:
         dialog = ChoiceDialog(self._parent_widget)
-        dialog.set_request(request)
+        dialog.set_request(self._dialog_request(request))
         dialog.answer_submitted.connect(self._on_answer)
         dialog.rejected.connect(self._on_rejected)
         dialog.finished.connect(lambda _result, d=dialog: self._on_dialog_finished(d))
@@ -140,7 +185,12 @@ class PromptHost(QObject):
         if dialog is None or request is None:
             return
         request_id = str(request.get("request_id") or "")
-        reply = self._service.answer_user_prompt(self._root, request_id, result)
+        if request.get("operation") == "agent.permission":
+            reply = self._service.answer_agent_permission(
+                self._root, request_id, result
+            )
+        else:
+            reply = self._service.answer_user_prompt(self._root, request_id, result)
         if isinstance(reply, dict) and reply.get("status") == "answered":
             dialog.accept()
             return
@@ -162,7 +212,12 @@ class PromptHost(QObject):
             return
         request_id = str(request.get("request_id") or "")
         try:
-            self._service.cancel_user_prompt(self._root, request_id)
+            if request.get("operation") == "agent.permission" and callable(
+                getattr(self._service, "cancel_agent_permission", None)
+            ):
+                self._service.cancel_agent_permission(self._root, request_id)
+            else:
+                self._service.cancel_user_prompt(self._root, request_id)
         except Exception:  # noqa: BLE001 - decision is best-effort
             pass
 
@@ -172,7 +227,12 @@ class PromptHost(QObject):
             return
         request_id = str(request.get("request_id") or "")
         try:
-            self._service.expire_user_prompt(self._root, request_id)
+            if request.get("operation") == "agent.permission" and callable(
+                getattr(self._service, "expire_agent_permission", None)
+            ):
+                self._service.expire_agent_permission(self._root, request_id)
+            else:
+                self._service.expire_user_prompt(self._root, request_id)
         except Exception:  # noqa: BLE001 - expiry is best-effort
             pass
         dialog = self._dialog

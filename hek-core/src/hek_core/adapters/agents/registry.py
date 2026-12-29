@@ -28,8 +28,10 @@ class AgentSpec:
     mcp_path: str | None = None
     hooks_mode: str = "unsupported"  # native | unsupported
     hooks_path: str | None = None
-    launch_mode: str = "prompt"  # prompt | opencode-run | desktop
+    launch_mode: str = "prompt"  # prompt | opencode-run | desktop (legacy launch recipes)
     probe_command: str | None = None
+    runtime: str = "unsupported"  # claude-sdk | acp | unsupported
+    runtime_argv: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -45,6 +47,12 @@ class AgentSpec:
             "launch": {
                 "mode": self.launch_mode,
                 "command": self.command,
+            },
+            "runtime": {
+                "driver": self.runtime,
+                "argv": list(self.runtime_argv) or (
+                    [self.command] if self.command else []
+                ),
             },
             "probe_command": self.probe_command or self.command,
         }
@@ -67,6 +75,7 @@ AGENTS: tuple[AgentSpec, ...] = (
         hooks_mode="native",
         hooks_path=".claude/settings.json",
         launch_mode="prompt",
+        runtime="claude-sdk",
     ),
     AgentSpec(
         "codex",
@@ -81,6 +90,7 @@ AGENTS: tuple[AgentSpec, ...] = (
         mcp_mode="toml-block",
         mcp_path=".codex/config.toml",
         launch_mode="prompt",
+        runtime="unsupported",
     ),
     AgentSpec(
         "opencode",
@@ -95,6 +105,8 @@ AGENTS: tuple[AgentSpec, ...] = (
         mcp_mode="json-mcp",
         mcp_path="opencode.json",
         launch_mode="opencode-run",
+        runtime="acp",
+        runtime_argv=("opencode", "acp"),
     ),
     AgentSpec(
         "cursor",
@@ -123,6 +135,8 @@ AGENTS: tuple[AgentSpec, ...] = (
         mcp_mode="json-mcpServers",
         mcp_path=".gemini/settings.json",
         launch_mode="prompt",
+        runtime="acp",
+        runtime_argv=("gemini", "--experimental-acp"),
     ),
     AgentSpec("workbuddy", "WorkBuddy", "manual", None, "AGENTS.md", None, None, ("work-buddy",)),
     AgentSpec(
@@ -183,6 +197,12 @@ def capabilities_for(spec: AgentSpec) -> dict[str, Any]:
         "mcp": mcp,
         "hooks": hooks,
         "launch": {"mode": spec.launch_mode, "command": spec.command},
+        "runtime": {
+            "driver": spec.runtime,
+            "argv": list(spec.runtime_argv) or (
+                [spec.command] if spec.command else []
+            ),
+        },
         "probe": {"command": spec.probe_command or spec.command},
     }
 

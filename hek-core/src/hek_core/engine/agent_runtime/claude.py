@@ -1,0 +1,214 @@
+"""Claude Code structured driver backed by the official ``claude-agent-sdk``.
+
+The SDK drives the Claude Code CLI over its structured stdio protocol and
+exposes a ``can_use_tool`` callback for permission prompts, so HEK Desktop no
+longer parses the interactive TUI or injects keystrokes into a PTY.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+from .base import AgentDriver, DriverUnavailable, EventEmitter, PermissionCallback
+from .models import (
+    AgentEvent,
+    PermissionRequest,
+    TurnRequest,
+    TurnResult,
+    default_permission_options,
+)
+
+
+def _safe_dict(value: Any) -> dict[str, Any]:
+    if isinstance(value, dict):
+        try:
+            # Ensure the payload is JSON-serializable before it reaches the queue.
+            import json
+
+            json.dumps(value, ensure_ascii=False, default=str)
+            return dict(value)
+        except (TypeError, ValueError):
+            return {"value": str(value)}
+    if value is None:
+        return {}
+    return {"value": str(value)}
+
+
+class ClaudeSdkDriver(AgentDriver):
+    id = "claude-sdk"
+
+    def __init__(self, *, sdk: Any | None = None, agent_id: str = "claude") -> None:
+        self._sdk = sdk
+        self._agent_id = agent_id
+
+    def _load_sdk(self) -> Any:
+        if self._sdk is not None:
+            return self._sdk
+        try:
+            import claude_agent_sdk  # type: ignore[import-not-found]
+        except Exception as exc:  # noqa: BLE001 - optional import boundary
+            raise DriverUnavailable(f"claude-agent-sdk is not installed: {exc}") from exc
+        self._sdk = claude_agent_sdk
+        return claude_agent_sdk
+
+    def available(self) -> bool:
+        try:
+            self._load_sdk()
+        except DriverUnavailable:
+            return False
+        return True
+
+    def info(self) -> dict[str, Any]:
+        return {"driver": self.id, "available": self.available(), "agent": self._agent_id}
+
+    async def run(
+        self,
+        request: TurnRequest,
+        *,
+        emit: EventEmitter,
+        request_permission: PermissionCallback,
+    ) -> TurnResult:
+        sdk = self._load_sdk()
+        agent_id = request.agent_id or self._agent_id
+
+        async def can_use_tool(
+            tool_name: str,
+            tool_input: dict[str, Any],
+            context: Any,
+        ) -> Any:
+            title = str(getattr(context, "title", "") or "").strip()
+            description = str(getattr(context, "description", "") or "").strip()
+            if not title:
+                title = f"Allow tool: {tool_name}"
+            permission = PermissionRequest(
+                tool_name=str(tool_name or ""),
+                title=title,
+                message=description,
+                input=_safe_dict(tool_input),
+                options=default_permission_options(),
+                agent=agent_id,
+            )
+            decision = await request_permission(permission)
+            if decision.allowed:
+                return sdk.PermissionResultAllow()
+            return sdk.PermissionResultDeny(
+                message=decision.message or "Denied by user in HEK Desktop"
+            )
+
+        env = dict(request.session_env)
+        options_kwargs: dict[str, Any] = {
+            "cwd": request.root,
+            "env": env,
+            "permission_mode": "default",
+            "can_use_tool": can_use_tool,
+            # Load the project's HEK MCP configuration (.mcp.json), root entry
+            # instructions (CLAUDE.md) and local CLI settings just like the CLI.
+            "setting_sources": ["user", "project", "local"],
+        }
+        if request.resume_session:
+            options_kwargs["resume"] = request.resume_session
+        if request.model:
+            options_kwargs["model"] = request.model
+        try:
+            options = sdk.ClaudeAgentOptions(**options_kwargs)
+        except Exception as exc:  # noqa: BLE001 - surface SDK construction errors
+            return TurnResult(is_error=True, error=str(exc) or "cannot configure Claude SDK")
+
+        final_text = ""
+        result_text: str | None = None
+        is_error = False
+        error = ""
+        session_id = ""
+        stop_reason = ""
+        message_parts: list[str] = []
+        try:
+            async for message in sdk.query(prompt=request.prompt, options=options):
+                name = type(message).__name__
+                if name == "AssistantMessage":
+                    for block in getattr(message, "content", ()) or ():
+                        block_name = type(block).__name__
+                        if block_name == "TextBlock":
+                            text = str(getattr(block, "text", "") or "")
+                            if text:
+                                message_parts.append(text)
+                                emit(
+                                    AgentEvent(
+                                        type="message",
+                                        text=text,
+                                        name=agent_id,
+                                    )
+                                )
+                        elif block_name == "ToolUseBlock":
+                            tool_name = str(getattr(block, "name", "") or "")
+                            emit(
+                                AgentEvent(
+                                    type="tool",
+                                    name=tool_name,
+                                    text=tool_name,
+                                    data={"input": _safe_dict(getattr(block, "input", None))},
+                                )
+                            )
+                        elif block_name == "ThinkingBlock":
+                            emit(AgentEvent(type="status", text="thinking", name=agent_id))
+                    sid = getattr(message, "session_id", None)
+                    if sid:
+                        session_id = str(sid)
+                elif name == "UserMessage":
+                    for block in getattr(message, "content", ()) or ():
+                        if type(block).__name__ == "ToolResultBlock":
+                            emit(
+                                AgentEvent(
+                                    type="tool",
+                                    name=str(getattr(block, "tool_use_id", "") or ""),
+                                    data={
+                                        "is_error": bool(getattr(block, "is_error", False)),
+                                    },
+                                )
+                            )
+                elif name == "ResultMessage":
+                    raw_result = getattr(message, "result", None)
+                    if raw_result is not None:
+                        result_text = str(raw_result)
+                    is_error = bool(getattr(message, "is_error", False))
+                    stop_reason = str(
+                        getattr(message, "stop_reason", None)
+                        or getattr(message, "subtype", "")
+                        or ""
+                    )
+                    if is_error:
+                        errors = getattr(message, "errors", None) or []
+                        error = "; ".join(str(item) for item in errors if item) or (
+                            str(getattr(message, "subtype", "") or "")
+                            or "Claude turn failed"
+                        )
+                    sid = getattr(message, "session_id", None)
+                    if sid:
+                        session_id = str(sid)
+                elif name in ("StreamEvent", "SystemMessage"):
+                    subtype = str(getattr(message, "subtype", "") or "")
+                    if subtype:
+                        emit(AgentEvent(type="status", text=subtype, name=agent_id))
+            if result_text is not None and result_text.strip():
+                final_text = result_text.strip()
+            elif message_parts:
+                final_text = "\n".join(part.strip() for part in message_parts if part.strip()).strip()
+            return TurnResult(
+                text=final_text,
+                is_error=is_error,
+                error=error,
+                session_id=session_id,
+                stop_reason=stop_reason,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - turn error is structured data
+            return TurnResult(
+                text=final_text,
+                is_error=True,
+                error=str(exc) or type(exc).__name__,
+                session_id=session_id,
+            )
+
+
+__all__ = ["ClaudeSdkDriver"]

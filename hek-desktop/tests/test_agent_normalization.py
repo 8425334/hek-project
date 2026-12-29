@@ -35,10 +35,9 @@ class AgentDescriptorDesktopTests(unittest.TestCase):
         from hek_desktop.services.agent_cli import (
             AGENT_LABELS,
             AGENT_SPECS,
-            agent_argv,
-            agent_command,
             agent_label,
         )
+        from hek_desktop.services.agent_runtime import agent_runtime_info
         from hek_desktop.services.environment_service import OPTIONAL_AGENT_TOOLS
         from hek_desktop.services.onboarding_service import OnboardingService
 
@@ -51,11 +50,11 @@ class AgentDescriptorDesktopTests(unittest.TestCase):
             expected,
         )
         self.assertEqual(agent_label("claude"), "Claude Code")
-        self.assertEqual(agent_command("opencode"), "opencode")
-        self.assertEqual(agent_argv("opencode", "hello", "/repo"), ["opencode", "run", "hello"])
-        self.assertEqual(agent_argv("cursor", "hello", "/repo"), ["cursor", "hello"])
-        self.assertEqual(agent_argv("claude", "hello", "/repo"), ["claude", "hello"])
-        self.assertIsNone(agent_argv("workbuddy", "hello", "/repo"))
+        self.assertEqual(agent_runtime_info("claude")["driver"], "claude-sdk")
+        self.assertEqual(agent_runtime_info("opencode")["driver"], "acp")
+        self.assertEqual(agent_runtime_info("gemini")["driver"], "acp")
+        self.assertEqual(agent_runtime_info("codex")["driver"], "unsupported")
+        self.assertEqual(agent_runtime_info("workbuddy")["driver"], "unsupported")
 
 
 class DesktopRequestServiceAgentNormalizeTests(unittest.TestCase):

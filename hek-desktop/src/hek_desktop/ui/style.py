@@ -170,6 +170,14 @@ def build_app_qss() -> str:
     QPushButton#agentAuxActionCard:pressed {{
         background: {M3['secondary_container']};
     }}
+    QFrame#agentAuxTag {{
+        background: {M3['primary_container']};
+        border: 1px solid {M3['primary']};
+        border-radius: 10px;
+    }}
+    QLabel#agentAuxTagText {{
+        color: {M3['on_primary_container']};
+    }}
     QPlainTextEdit#agentInputField {{
         background: {M3['surface']};
         color: {M3['on_surface']};

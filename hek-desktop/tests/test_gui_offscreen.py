@@ -300,6 +300,54 @@ class FakeSessionFactory:
         return session
 
 
+class FakeAgentDriver:
+    """Structured driver stand-in that waits for an explicit finish signal."""
+
+    id = "fake-structured"
+
+    def __init__(
+        self,
+        *,
+        text: str = "Done.",
+        finish: bool = False,
+        permission_request: object | None = None,
+    ) -> None:
+        self.text = text
+        self.requests: list[object] = []
+        self.events: list[object] = []
+        self.finish_event = threading.Event()
+        if finish:
+            self.finish_event.set()
+        self.permission_request = permission_request
+        self.cancelled = False
+
+    def finish(self, text: str | None = None) -> None:
+        if text is not None:
+            self.text = text
+        self.finish_event.set()
+
+    async def run(self, request, *, emit, request_permission):
+        import asyncio
+
+        from hek_core.engine.agent_runtime import AgentEvent, TurnResult
+
+        self.requests.append(request)
+        emit(AgentEvent(type="message", text="working", name=request.agent_id))
+        if self.permission_request is not None:
+            decision = await request_permission(self.permission_request)
+            emit(
+                AgentEvent(
+                    type="status",
+                    text=f"permission={'allow' if decision.allowed else 'deny'}",
+                )
+            )
+        while not self.finish_event.is_set():
+            await asyncio.sleep(0.01)
+            if self.cancelled:
+                return TurnResult(stop_reason="cancelled")
+        return TurnResult(text=self.text, session_id="agent-session")
+
+
 class FakeDesktopRequestService:
     """Deterministic stand-in for the Desktop request queue/executor."""
 
@@ -391,11 +439,78 @@ class FakeDesktopRequestService:
             if self._norm_root(item.get("project_root") or "") == target
             and (not session_id or item.get("session_id") == session_id)
             and (status is None or item.get("status") == status)
+            and item.get("operation") == "user.prompt"
         ]
+
+    def list_agent_permissions(self, project_root, *, session_id="", status="pending"):
+        target = self._norm_root(project_root)
+        return [
+            dict(item)
+            for item in self.user_prompts
+            if self._norm_root(item.get("project_root") or "") == target
+            and (not session_id or item.get("session_id") == session_id)
+            and (status is None or item.get("status") == status)
+            and item.get("operation") == "agent.permission"
+        ]
+
+    def list_session_prompts(self, project_root, *, session_id="", status="pending"):
+        return sorted(
+            self.list_user_prompts(project_root, session_id=session_id, status=status)
+            + self.list_agent_permissions(
+                project_root, session_id=session_id, status=status
+            ),
+            key=lambda item: (
+                str(item.get("created_at") or ""),
+                str(item.get("request_id") or ""),
+            ),
+        )
+
+    def answer_agent_permission(self, project_root, request_id, result):
+        if isinstance(result, str):
+            normalized = {"kind": "permission", "selected": [result]}
+        elif isinstance(result, dict) and result.get("kind") == "permission":
+            normalized = dict(result)
+        elif isinstance(result, dict) and isinstance(result.get("selected"), list):
+            normalized = {
+                "kind": "permission",
+                "selected": [str(item) for item in result["selected"]],
+            }
+        else:
+            normalized = {"kind": "permission", "selected": []}
+        prompt = self._find_prompt(str(request_id))
+        if prompt is None or prompt.get("status") != "pending":
+            return {
+                "status": "error",
+                "error_code": "request.not-pending",
+                "errors": ["not pending"],
+            }
+        prompt["status"] = "answered"
+        prompt["result"] = normalized
+        prompt["decided_by"] = "desktop-gui"
+        self.calls.append(
+            (
+                "answer_agent_permission",
+                self._norm_root(project_root),
+                str(request_id),
+                normalized,
+            )
+        )
+        return dict(prompt)
+
+    def cancel_agent_permission(
+        self, project_root, request_id, *, error="permission cancelled by user in HEK Desktop"
+    ):
+        return self.cancel_user_prompt(project_root, request_id, error=error)
+
+    def expire_agent_permission(
+        self, project_root, request_id, *, error="permission expired before user answered"
+    ):
+        return self.expire_user_prompt(project_root, request_id, error=error)
 
     def queue_user_prompt(self, request: dict) -> dict:
         entry = dict(request)
         entry.setdefault("operation", "user.prompt")
+        entry.setdefault("created_at", "2026-01-01T00:00:00Z")
         entry.setdefault("status", "pending")
         entry.setdefault("project_root", "")
         entry.setdefault("decided_by", None)
@@ -940,10 +1055,10 @@ class V2DesktopTests(unittest.TestCase):
         QApplication.processEvents()
         self.assertFalse(popup.isVisible())
 
-        for action, fragment in (
-            ("requirement_create", "Help me create a new requirement"),
-            ("requirement_explore", "Explore the current requirements"),
-            ("code_analysis", "Analyze the current project code"),
+        for action, title in (
+            ("requirement_create", "Create requirement"),
+            ("requirement_explore", "Explore requirements"),
+            ("code_analysis", "Analyze code"),
         ):
             QTest.mouseClick(input_field.viewport(), Qt.MouseButton.LeftButton)
             QApplication.processEvents()
@@ -951,10 +1066,55 @@ class V2DesktopTests(unittest.TestCase):
             dock.auxiliary_action_buttons[action].click()
             QApplication.processEvents()
             self.assertFalse(popup.isVisible())
-            self.assertIn(fragment, input_field.text())
+            self.assertEqual(input_field.text(), "")
+            self.assertEqual(dock.auxiliary_action, action)
+            self.assertTrue(dock.auxiliary_tag.isVisible())
+            self.assertEqual(dock.auxiliary_tag_label.text(), title)
+            self.assertTrue(dock.send_button.isEnabled())
 
         dialog.close_button.click()
         self.assertTrue(_wait(lambda: hub.dialog is None))
+
+    def test_agent_dock_auxiliary_action_shows_tag_and_sends_prompt(self) -> None:
+        from hek_desktop.components.lifecycle import AgentDock
+
+        dock = AgentDock()
+        dock.resize(420, 320)
+        dock.show()
+        received: list[str] = []
+        dock.send_requested.connect(received.append)
+
+        dock.set_auxiliary_action("requirement_create")
+        QApplication.processEvents()
+        self.assertEqual(dock.input_field.text(), "")
+        self.assertEqual(dock.auxiliary_action, "requirement_create")
+        self.assertTrue(dock.auxiliary_tag.isVisible())
+        self.assertEqual(dock.auxiliary_tag_label.text(), "Create requirement")
+        self.assertTrue(dock.send_button.isEnabled())
+
+        dock.input_field.setPlainText("focus on scope and acceptance")
+        dock.send_button.click()
+        QApplication.processEvents()
+        self.assertEqual(dock.input_field.text(), "")
+        self.assertEqual(dock.auxiliary_action, "")
+        self.assertFalse(dock.auxiliary_tag.isVisible())
+        self.assertEqual(len(received), 1)
+        self.assertIn("Help me create a new requirement", received[0])
+        self.assertIn("focus on scope and acceptance", received[0])
+
+        dock.set_auxiliary_action("code_analysis")
+        dock.send_button.click()
+        QApplication.processEvents()
+        self.assertEqual(len(received), 2)
+        self.assertIn("Analyze the current project code", received[1])
+
+        dock.set_auxiliary_action("requirement_explore")
+        dock.auxiliary_tag_remove.click()
+        QApplication.processEvents()
+        self.assertEqual(dock.auxiliary_action, "")
+        self.assertFalse(dock.auxiliary_tag.isVisible())
+        self.assertFalse(dock.send_button.isEnabled())
+        dock.close()
 
     def test_workspace_chat_send_saves_conversation_and_title(self) -> None:
         from hek_desktop.services.conversation_store import (
@@ -972,11 +1132,10 @@ class V2DesktopTests(unittest.TestCase):
         workspace = self.service.create_workspace("ChatSend", str(root))
         store = ConversationStore(self.tmp_path / "chat-send-conversations")
         key = conversation_key(workspace.workspace_id, root)
-        factory = FakeSessionFactory(initial=b"agent ready\r\n")
+        driver = FakeAgentDriver(text="Project layout answer.", finish=True)
         requests = FakeDesktopRequestService()
         window = self._make_window(
             conversation_store=store,
-            terminal_session_factory=factory,
             desktop_request_service=requests,
         )
         page = window.workspace_list_page
@@ -988,12 +1147,11 @@ class V2DesktopTests(unittest.TestCase):
         assert dialog is not None
         dock = dialog.chat_dock
         with patch(
-            "hek_desktop.pages.agent_session_controller.shutil.which",
-            return_value="/fake/claude",
-        ):
+            "hek_desktop.services.agent_runtime._driver_for",
+            return_value=driver,
+        ) as driver_for:
             dock.input_field.setText("Explain the project layout")
             dock.send_button.click()
-            self.assertTrue(_wait(lambda: len(factory.created) == 1))
             self.assertTrue(
                 _wait(
                     lambda: any(
@@ -1003,6 +1161,18 @@ class V2DesktopTests(unittest.TestCase):
                     )
                 )
             )
+            self.assertTrue(
+                _wait(
+                    lambda: any(
+                        event.get("type") == "agent"
+                        and event.get("text") == "Project layout answer."
+                        for event in dock.events
+                    )
+                )
+            )
+            self.assertTrue(driver.requests)
+            self.assertIn("Explain the project layout", driver.requests[0].prompt)
+            self.assertTrue(driver_for.called)
         saved = store.load(key)
         conversation = saved["conversations"][0]
         self.assertEqual(conversation["title"], "Explain the project layout")
@@ -1713,13 +1883,13 @@ class V2DesktopTests(unittest.TestCase):
 
 
 
-    def _start_onboarding_running(self, root_name: str, fake: FakeOnboardingService, factory: FakeSessionFactory):
+    def _start_onboarding_running(
+        self, root_name: str, fake: FakeOnboardingService, driver: FakeAgentDriver
+    ):
         root = self.tmp_path / root_name
         (root / ".git").mkdir(parents=True)
         workspace = self.service.create_workspace(root_name, str(root))
-        window = self._make_window(
-            onboarding_service=fake, terminal_session_factory=factory
-        )
+        window = self._make_window(onboarding_service=fake)
         window._open_project_hub(workspace.workspace_id)
         hub = window.project_hub_controller
         self.assertTrue(_wait(lambda: hub.dialog is not None and hub.scope is not None))
@@ -1736,15 +1906,15 @@ class V2DesktopTests(unittest.TestCase):
         wizard.next_button.click()
         self.assertTrue(_wait(lambda: wizard.apply_button.isEnabled()))
         with patch(
-            "hek_desktop.components.onboarding.wizard.shutil.which",
-            return_value="/fake/claude",
+            "hek_desktop.services.agent_runtime._driver_for",
+            return_value=driver,
         ):
             wizard.apply_button.click()
             self.assertTrue(
                 _wait(
                     lambda: wizard.current_step == 2
                     and wizard._agent_phase == "running"
-                    and len(factory.created) == 1
+                    and len(driver.requests) == 1
                 )
             )
         return root, window, hub, wizard
@@ -1755,33 +1925,23 @@ class V2DesktopTests(unittest.TestCase):
             QApplication.processEvents()
             time.sleep(0.01)
 
-    def test_onboarding_idle_prompt_waits_for_state_machine_ready(self) -> None:
+    def test_onboarding_running_waits_for_state_machine_ready(self) -> None:
         fake = FakeOnboardingService()
         fake.checks_clean = True
-        factory = FakeSessionFactory(initial=b"agent start\r\n")
+        driver = FakeAgentDriver()
         _root, _window, detail, wizard = self._start_onboarding_running(
-            "idle-prompt-repo", fake, factory
+            "idle-prompt-repo", fake, driver
         )
         terminal = wizard.integrating_step.terminal
-        session = factory.created[0]
 
-        # Claude Code stays alive at its input prompt after finishing a turn,
-        # but screen text never decides completion: only the state machine
-        # reaching `ready` may complete onboarding.
-        session.push(
-            "● Done. All checks passed.\r\n"
-            ">\r\n"
-            "────────────────────────────────\r\n"
-            "  ⏵⏵ accept edits on (shift+tab to cycle)\r\n"
-        )
-        self._pump(1.8)
+        # The structured turn is still running; no screen/idle heuristic may
+        # complete or terminate onboarding before the state machine is `ready`.
         self.assertEqual(fake.check_calls, 1)
         self.assertEqual(fake.rollback_calls, 0)
         self.assertFalse(wizard.applied)
         self.assertEqual(wizard.current_step, 2)
         self.assertEqual(wizard._agent_phase, "running")
-        self.assertTrue(terminal.running)
-        self.assertFalse(session.terminated or session.closed)
+        self.assertFalse(terminal.running)
 
         # The agent reports `ready` through the state machine -> verification.
         fake.agent_state_result = {
@@ -1795,51 +1955,41 @@ class V2DesktopTests(unittest.TestCase):
         self.assertTrue(
             _wait(
                 lambda: fake.check_calls == 2
-                and wizard._agent_phase == "success"
+                and wizard._agent_phase == "finishing"
+            )
+        )
+        self.assertFalse(wizard.applied)
+        driver.finish()
+        self.assertTrue(
+            _wait(
+                lambda: wizard._agent_phase == "success"
                 and wizard.current_step == 2
                 and wizard.applied
             )
         )
         self.assertEqual(fake.rollback_calls, 0)
-        self.assertFalse(terminal.running)
-        self.assertTrue(session.terminated or session.closed)
         wizard.finish_button.click()
         self.assertTrue(_wait(lambda: detail._wizard is None))
 
-    def test_onboarding_idle_prompt_does_not_exit_before_ready(self) -> None:
+    def test_onboarding_running_does_not_exit_before_ready(self) -> None:
         fake = FakeOnboardingService()
-        factory = FakeSessionFactory(initial=b"agent start\r\n")
+        driver = FakeAgentDriver()
         _root, _window, detail, wizard = self._start_onboarding_running(
-            "idle-incomplete-repo", fake, factory
+            "idle-incomplete-repo", fake, driver
         )
         integrating = wizard.integrating_step
-        terminal = integrating.terminal
-        session = factory.created[0]
 
-        # The agent shows its startup input box while checks are still failing.
-        # Neither the idle screen nor a failed check may roll back or terminate
-        # the agent before it reports `ready`.
-        session.push(
-            "Welcome to Claude Code\r\n"
-            ">\r\n"
-            "────────────────────────────────\r\n"
-            "  ? for shortcuts  ⏵⏵ accept edits on (shift+tab to cycle)\r\n"
-        )
-        self._pump(1.8)
         self.assertEqual(fake.check_calls, 1)
         self.assertEqual(fake.rollback_calls, 0)
         self.assertFalse(wizard.applied)
         self.assertEqual(wizard.current_step, 2)
         self.assertEqual(wizard._agent_phase, "running")
-        self.assertTrue(terminal.running)
-        self.assertFalse(session.terminated or session.closed)
         self.assertTrue(integrating.spinner.spinning)
         self.assertFalse(integrating.retry_button.isVisible())
         self.assertIn("Agent is integrating HEK automatically", integrating.status_label.text())
 
         # The agent finishes its work and marks the state machine ready.
         fake.checks_clean = True
-        session.push("\x1b[2J\x1b[HWorking on placeholders...\r\n")
         fake.agent_state_result = {
             "present": True,
             "valid": True,
@@ -1851,7 +2001,13 @@ class V2DesktopTests(unittest.TestCase):
         self.assertTrue(
             _wait(
                 lambda: fake.check_calls == 2
-                and wizard._agent_phase == "success"
+                and wizard._agent_phase == "finishing"
+            )
+        )
+        driver.finish()
+        self.assertTrue(
+            _wait(
+                lambda: wizard._agent_phase == "success"
                 and wizard.current_step == 2
                 and wizard.applied
             )
@@ -1863,13 +2019,11 @@ class V2DesktopTests(unittest.TestCase):
     def test_onboarding_verified_waits_for_agent_to_finish_turn(self) -> None:
         fake = FakeOnboardingService()
         fake.checks_clean = True
-        factory = FakeSessionFactory(initial=b"agent start\r\n")
+        driver = FakeAgentDriver()
         _root, _window, detail, wizard = self._start_onboarding_running(
-            "finishing-turn-repo", fake, factory
+            "finishing-turn-repo", fake, driver
         )
         integrating = wizard.integrating_step
-        terminal = integrating.terminal
-        session = factory.created[0]
 
         fake.agent_state_result = {
             "present": True,
@@ -1879,8 +2033,8 @@ class V2DesktopTests(unittest.TestCase):
             "allowed_next": ["verifying"],
         }
         wizard._on_project_events([{"type": "onboarding.state"}])
-        # `ready` + clean check only verifies; the agent is still running its
-        # trailing commands/summary, so the UI must wait instead of stopping it.
+        # `ready` + clean check only verifies; the agent turn is still running,
+        # so the UI must wait instead of completing early.
         self.assertTrue(
             _wait(
                 lambda: fake.check_calls == 2
@@ -1889,26 +2043,18 @@ class V2DesktopTests(unittest.TestCase):
         )
         self.assertFalse(wizard.applied)
         self.assertEqual(wizard.current_step, 2)
-        self.assertTrue(terminal.running)
         self.assertEqual(
             integrating.status_label.text(),
             "HEK integration verified. Waiting for the agent to finish…",
         )
 
-        session.push("● Running final checks… (esc to interrupt)\r\n")
-        self._pump(1.5)
+        self._pump(0.3)
         self.assertEqual(wizard._agent_phase, "finishing")
         self.assertFalse(wizard.applied)
-        self.assertTrue(terminal.running)
-        self.assertFalse(session.terminated or session.closed)
+        self.assertTrue(wizard._monitor.turn_running)
 
-        # The agent finishes its turn: now the wizard completes and stops it.
-        session.push(
-            "\x1b[2J\x1b[H● Summary: all done.\r\n"
-            ">\r\n"
-            "────────────────────────────────\r\n"
-            "  ⏵⏵ accept edits on (shift+tab to cycle)\r\n"
-        )
+        # The structured turn finishes: now the wizard completes.
+        driver.finish("Summary: all done.")
         self.assertTrue(
             _wait(
                 lambda: wizard._agent_phase == "success"
@@ -1917,21 +2063,17 @@ class V2DesktopTests(unittest.TestCase):
             )
         )
         self.assertEqual(fake.rollback_calls, 0)
-        self.assertFalse(terminal.running)
-        self.assertTrue(session.terminated or session.closed)
         wizard.finish_button.click()
         self.assertTrue(_wait(lambda: detail._wizard is None))
 
     def test_onboarding_exit_without_ready_state_does_not_complete(self) -> None:
         fake = FakeOnboardingService()
         fake.checks_clean = True
-        factory = FakeSessionFactory(initial=b"agent start\r\n")
+        driver = FakeAgentDriver(finish=True)
         _root, _window, detail, wizard = self._start_onboarding_running(
-            "exit-without-ready-repo", fake, factory
+            "exit-without-ready-repo", fake, driver
         )
         integrating = wizard.integrating_step
-        terminal = integrating.terminal
-        terminal._on_session_ended()
         self.assertTrue(
             _wait(
                 lambda: fake.check_calls == 2
@@ -1949,16 +2091,17 @@ class V2DesktopTests(unittest.TestCase):
         )
         self.assertTrue(integrating.retry_button.isVisible())
 
-        # Retry: the new agent session reports ready -> clean check -> Done.
+        # Retry: the new structured turn reports ready -> clean check -> Done.
+        retry_driver = FakeAgentDriver()
         with patch(
-            "hek_desktop.components.onboarding.wizard.shutil.which",
-            return_value="/fake/claude",
+            "hek_desktop.services.agent_runtime._driver_for",
+            return_value=retry_driver,
         ):
             integrating.retry_button.click()
             self.assertTrue(
                 _wait(
                     lambda: wizard._agent_phase == "running"
-                    and len(factory.created) == 2
+                    and len(retry_driver.requests) == 1
                 )
             )
         fake.agent_state_result = {
@@ -1971,6 +2114,12 @@ class V2DesktopTests(unittest.TestCase):
         wizard._on_project_events([{"type": "onboarding.state"}])
         self.assertTrue(
             _wait(
+                lambda: wizard._agent_phase == "finishing"
+            )
+        )
+        retry_driver.finish()
+        self.assertTrue(
+            _wait(
                 lambda: wizard._agent_phase == "success"
                 and wizard.current_step == 2
                 and wizard.applied
@@ -1978,44 +2127,6 @@ class V2DesktopTests(unittest.TestCase):
         )
         wizard.finish_button.click()
         self.assertTrue(_wait(lambda: detail._wizard is None))
-
-    def test_terminal_prompt_ignores_working_indicators(self) -> None:
-        from hek_desktop.services.terminal_prompt import (
-            is_agent_idle_prompt,
-            is_permission_prompt,
-        )
-
-        self.assertTrue(
-            is_agent_idle_prompt(
-                "● Done. All checks passed.\r\n"
-                ">\r\n"
-                "  ⏵⏵ accept edits on (shift+tab to cycle)\r\n"
-            )
-        )
-        self.assertFalse(
-            is_agent_idle_prompt(
-                "✻ Working on it… (esc to interrupt)\r\n"
-                ">\r\n"
-                "  ? for shortcuts  ⏵⏵ accept edits on (shift+tab to cycle)\r\n"
-            )
-        )
-        self.assertFalse(
-            is_agent_idle_prompt(
-                "● Running command (Ctrl+C to cancel)\r\n"
-                ">\r\n"
-                "  ? for shortcuts\r\n"
-            )
-        )
-        # opencode prints turn headers that start with ">" but are output, not
-        # an idle input prompt; they must never trigger early termination.
-        self.assertFalse(
-            is_agent_idle_prompt(
-                "> build · deepseek-v4.1-flash\r\n"
-                "I'll start by reading the snapshot.\r\n"
-                "? for shortcuts\r\n"
-            )
-        )
-        self.assertTrue(is_permission_prompt("Do you want to proceed?\r\n❯ 1. Yes"))
 
     def test_agent_dock_keeps_scroll_when_user_scrolls_up_during_stream(self) -> None:
         from hek_desktop.components.lifecycle import AgentDock
@@ -2114,127 +2225,6 @@ class V2DesktopTests(unittest.TestCase):
         self.assertEqual(label.text(), "fourth line")
         self.assertGreater(label.maximumHeight(), 22)
         dock.close()
-
-    def test_terminal_prompt_parses_multi_agent_choices(self) -> None:
-        from hek_desktop.services.terminal_prompt import parse_terminal_prompt
-
-        opencode = parse_terminal_prompt(
-            '  Field 1/1\r\n'
-            '  Allow the hek MCP server to run tool "hek_skill_read"?\r\n'
-            '  › 1. Allow                   Run the tool and continue\r\n'
-            '    2. Allow for this session  Remember this choice for this session\r\n'
-            '    3. Always allow            Remember this choice for future calls\r\n'
-            '    4. Cancel                  Cancel this tool call\r\n'
-            '  enter to submit | esc to cancel\r\n',
-            agent="opencode",
-        )
-        self.assertIsNotNone(opencode)
-        assert opencode is not None
-        self.assertIn("hek_skill_read", opencode.question)
-        self.assertEqual(opencode.field_hint, "Field 1/1")
-        self.assertEqual(
-            [option.label for option in opencode.options],
-            ["Allow", "Allow for this session", "Always allow", "Cancel"],
-        )
-        self.assertEqual(opencode.options[0].input_text, "\r")
-        self.assertEqual(
-            opencode.options[3].input_text, "\x1b[B\x1b[B\x1b[B\r"
-        )
-
-        claude = parse_terminal_prompt(
-            "╭────────────────────────────────────────╮\r\n"
-            "│ Do you want to proceed?                │\r\n"
-            "│ ❯ 1. Yes                               │\r\n"
-            "│   2. Yes, and don't ask again for ls   │\r\n"
-            "│   3. No, and tell Claude what to do    │\r\n"
-            "│      differently (esc)                 │\r\n"
-            "╰────────────────────────────────────────╯\r\n",
-            agent="claude",
-        )
-        self.assertIsNotNone(claude)
-        assert claude is not None
-        self.assertEqual(claude.question, "Do you want to proceed?")
-        self.assertEqual(claude.options[0].label, "Yes")
-        self.assertTrue(claude.options[0].selected)
-        self.assertTrue(claude.options[1].label.startswith("Yes, and don't ask again"))
-        self.assertTrue(claude.options[2].label.startswith("No, and tell Claude"))
-        self.assertEqual(claude.options[2].input_text, "\x1b[B\x1b[B\r")
-
-        codex = parse_terminal_prompt(
-            "Would you like to run the following command?\r\n"
-            "$ ls -la\r\n"
-            "Yes, proceed (y)\r\n"
-            "No, and tell Codex what to do differently (esc)\r\n",
-            agent="codex",
-        )
-        self.assertIsNotNone(codex)
-        assert codex is not None
-        self.assertEqual(codex.question, "Would you like to run the following command?")
-        self.assertEqual([option.input_text for option in codex.options], ["y", "\x1b"])
-
-        inline = parse_terminal_prompt(
-            "Are you sure you want to continue? [y/N]", agent="gemini"
-        )
-        self.assertIsNotNone(inline)
-        assert inline is not None
-        self.assertEqual([option.label_key for option in inline.options], [
-            "agent_prompt.yes",
-            "agent_prompt.no",
-        ])
-        self.assertEqual([option.input_text for option in inline.options], ["y\r", "n\r"])
-
-        # Ordinary numbered prose must not be mistaken for an interactive menu.
-        self.assertIsNone(
-            parse_terminal_prompt(
-                "Which option should I use?\r\n1. Run tests\r\n2. Build docs\r\n",
-                agent="claude",
-            )
-        )
-
-    def test_agent_output_extracts_final_answer_across_cli_chrome(self) -> None:
-        from hek_desktop.services.agent_output import extract_final_answer
-
-        claude = extract_final_answer(
-            "● I'll inspect the repository.\n"
-            "● Read(README.md)\n"
-            "  ⎿ Read 20 lines\n"
-            "● 这里是最终回答。\n"
-            "  第一点\n"
-            "\n"
-            "  第二段\n"
-            ">\n"
-            "  ? for shortcuts  ⏵⏵ accept edits on (shift+tab to cycle)\n"
-        )
-        self.assertIn("这里是最终回答。", claude)
-        self.assertIn("第一点", claude)
-        self.assertIn("第二段", claude)
-        self.assertNotIn("Read(README.md)", claude)
-        self.assertNotIn("shortcuts", claude)
-
-        opencode = extract_final_answer(
-            "  Field 1/1\n"
-            "  Allow the hek MCP server to run tool?\n"
-            "  › 1. Allow   Run the tool\n"
-            "  enter to submit | esc to cancel\n"
-            "  Done: tests passed.\n"
-            "  - item one\n"
-            "  ┃\n"
-            "  > build · deepseek-v4.1-flash\n"
-            "  ? for shortcuts\n"
-        )
-        self.assertEqual(opencode, "Done: tests passed.\n- item one")
-
-        codex = extract_final_answer(
-            "• Ran ls -la\n"
-            "  └ total 12\n"
-            "  Final answer line one\n"
-            "  line two\n"
-            "? for shortcuts\n"
-        )
-        self.assertEqual(codex, "Final answer line one\nline two")
-
-
-
 
     def test_core_check_localization_covers_skills_and_agent_state(self) -> None:
         from hek_desktop.i18n import set_language
@@ -2645,6 +2635,63 @@ class V2DesktopTests(unittest.TestCase):
         self.assertTrue(_wait(lambda: host.dialog is None))
         host.stop()
 
+
+    def test_desktop_prompt_host_answers_agent_permission_request(self) -> None:
+        from PySide6.QtWidgets import QWidget
+
+        from hek_desktop.components.desktop_requests import PromptHost
+
+        root = self.tmp_path / "permission-host"
+        root.mkdir()
+        fake = FakeDesktopRequestService()
+        session = fake.create_session(root, kind="workspace")
+        parent = QWidget()
+        self.addCleanup(parent.deleteLater)
+        host = PromptHost(
+            parent,
+            fake,
+            session_id=session["session_id"],
+            project_root=str(root),
+        )
+        host.start()
+
+        request_id = f"req-perm-{uuid.uuid4().hex[:6]}"
+        fake.queue_user_prompt(
+            {
+                "request_id": request_id,
+                "operation": "agent.permission",
+                "session_id": session["session_id"],
+                "project_root": str(root),
+                "params": {
+                    "title": "Allow Bash?",
+                    "message": "Run ls -la",
+                    "tool_name": "Bash",
+                    "options": [
+                        {"id": "allow_once", "label": "Allow once", "kind": "allow_once"},
+                        {"id": "deny", "label": "Deny", "kind": "reject_once"},
+                    ],
+                },
+                "expires_at": "9999-01-01T00:00:00Z",
+            }
+        )
+        host.poll()
+        self.assertTrue(_wait(lambda: host.dialog is not None))
+        dialog = host.dialog
+        assert dialog is not None
+        self.assertEqual(dialog.title_label.text(), "Allow Bash?")
+        self.assertEqual(dialog.message_label.text(), "Run ls -la")
+        self.assertEqual(len(dialog.option_controls), 2)
+        dialog.option_controls[0].setChecked(True)
+        dialog.confirm_button.click()
+        self.assertTrue(_wait(lambda: host.dialog is None))
+        self.assertTrue(
+            _wait(lambda: fake._find_prompt(request_id)["status"] == "answered")
+        )
+        self.assertEqual(
+            fake._find_prompt(request_id)["result"],
+            {"kind": "permission", "selected": ["allow_once"]},
+        )
+        host.stop()
 
     def test_desktop_request_service_user_prompt_wrappers(self) -> None:
         from hek_desktop.services.desktop_request_service import DesktopRequestService
@@ -3400,11 +3447,11 @@ class V2DesktopTests(unittest.TestCase):
         self.settings.sync()
         set_agent_language("zh-CN")
         fake = FakeOnboardingService()
-        factory = FakeSessionFactory(initial=b"agent start\r\n")
+        driver = FakeAgentDriver()
         _root, _window, detail, wizard = self._start_onboarding_running(
-            "agent-working-language-repo", fake, factory
+            "agent-working-language-repo", fake, driver
         )
-        prompt = factory.created[0].argv[1]
+        prompt = driver.requests[0].prompt
         self.assertIn(
             "Communication language: Simplified Chinese (简体中文)", prompt
         )

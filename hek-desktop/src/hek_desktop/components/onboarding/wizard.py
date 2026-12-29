@@ -9,9 +9,7 @@ integration, rolls the project(s) back to the pre-onboarding backup.
 
 from __future__ import annotations
 
-import os
 import re
-import shutil
 from pathlib import Path
 from typing import Any
 
@@ -26,7 +24,7 @@ from ...services.core_i18n import (
     localize_core_text,
     localize_diagnostic,
 )
-from ...services.agent_cli import AGENT_SPECS, agent_argv
+from ...services import agent_runtime
 from ...services.agent_language import agent_language_instruction
 from ...services.desktop_request_service import DesktopRequestService
 from ...services.onboarding_service import OnboardingService
@@ -122,7 +120,6 @@ class OnboardingWizard(QDialog):
         self._failure_check_payload: dict[str, object] | None = None
         self._agent_id = ""
         self._agent_label = ""
-        self._agent_argv: list[str] = []
         self._close_requested = False
         self._close_allowed = False
 
@@ -232,7 +229,6 @@ class OnboardingWizard(QDialog):
         )
         self._monitor.state_updated.connect(self._on_monitor_state)
         self._monitor.check_requested.connect(self._on_monitor_check)
-        self._monitor.permission_changed.connect(self._on_permission_changed)
         self._monitor.finish_settled.connect(self._finish_success)
         self._monitor.terminal_finished.connect(self._on_agent_process_finished)
         self._terminal_expanded = False
@@ -880,45 +876,47 @@ class OnboardingWizard(QDialog):
     def _start_agent_session(self, reasons: list[str] | None = None) -> None:
         self._agent_id = str(self.configure_step.agent_combo.currentData() or "")
         self._agent_label = self.configure_step.agent_combo.currentText()
-        self._agent_argv = []
-        spec = AGENT_SPECS.get(self._agent_id)
-        if spec is None:
+        if not self._agent_id or not agent_runtime.agent_available(self._agent_id):
             self._integration_failed([tr("onboarding.agent_no_cli")])
-            return
-        command = spec[0]
-        if not shutil.which(command):
-            self._integration_failed([tr("onboarding.agent_cli_missing", command=command)])
             return
         extra_reasons = reasons if reasons is not None else self._pending_retry_reasons
         self._pending_retry_reasons = []
         prompt = self._prompt_text(extra_reasons)
         agent_root = self._agent_root()
-        argv = agent_argv(self._agent_id, prompt, agent_root)
-        if not argv:
-            self._integration_failed([tr("onboarding.agent_no_cli")])
-            return
-        self._agent_argv = list(argv)
         self._dispose_terminal()
         multi = len(self._projects) > 1
         title_project = self._workspace.name if multi else self._project.name
         subtitle = self._workspace.path if multi else self._project.path
-        terminal_env = self._start_prompt_session(agent_root)
-        started = self._terminal_panel.start(
-            self._agent_argv,
-            agent_root,
-            env=terminal_env,
-            title=f"{self._agent_label} · {title_project}",
-            subtitle=subtitle,
+        self._terminal_panel.set_header(
+            f"{self._agent_label} · {title_project}", subtitle
         )
-        if not started:
+        try:
+            self._terminal_panel.terminal.feed_data("\x1b[2J\x1b[H")
+        except (RuntimeError, AttributeError):
+            pass
+        session_env = self._start_prompt_session(agent_root) or {}
+        turn = agent_runtime.create_agent_turn(
+            root=agent_root,
+            agent_id=self._agent_id,
+            prompt=prompt,
+            session_id=self._prompt_session_id,
+            session_env=session_env,
+            request_service=self._request_service_obj(),
+        )
+        if not turn.start():
             self._end_prompt_session()
-            self._integration_failed([tr("onboarding.agent_start_failed")])
+            self._integration_failed(
+                [
+                    turn.start_error
+                    or tr("onboarding.agent_start_failed")
+                ]
+            )
             return
         self._agent_phase = "running"
         self._agent_failure_reasons = []
         self._last_progress_state = ""
         self._refresh_integrating_ui()
-        self._monitor.start()
+        self._monitor.start(turn)
 
     def _request_service_obj(self) -> Any:
         if self._desktop_request_service is None:
@@ -945,9 +943,7 @@ class OnboardingWizard(QDialog):
             self, service, session_id=session_id, project_root=root
         )
         self._prompt_host.start()
-        merged = dict(os.environ)
-        merged.update({str(key): str(value) for key, value in session_env.items()})
-        return merged
+        return {str(key): str(value) for key, value in session_env.items()}
 
     def _end_prompt_session(self) -> None:
         host = self._prompt_host
@@ -1042,21 +1038,6 @@ class OnboardingWizard(QDialog):
     def _on_monitor_check(self, _trigger: str) -> None:
         if self._agent_phase in ("running", "waiting"):
             self._begin_check(trigger="state")
-
-    def _on_permission_changed(self, active: bool) -> None:
-        if self._agent_phase not in ("running", "waiting"):
-            return
-        if active:
-            if self._agent_phase == "running":
-                self._agent_phase = "waiting"
-                self._refresh_integrating_ui()
-                try:
-                    self._terminal_panel.terminal.setFocus()
-                except RuntimeError:
-                    pass
-        elif self._agent_phase == "waiting":
-            self._agent_phase = "running"
-            self._refresh_integrating_ui()
 
     def _begin_check(self, *, trigger: str = "state") -> None:
         if self._agent_phase not in ("running", "waiting"):

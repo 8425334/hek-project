@@ -68,6 +68,12 @@ _AUXILIARY_ITEMS = (
         "code",
     ),
 )
+_AUXILIARY_BY_ACTION = {item[0]: item for item in _AUXILIARY_ITEMS}
+_AUXILIARY_PROMPT_KEYS = {
+    "requirement_create": "workspace.chat.prompt_requirement_create",
+    "requirement_explore": "workspace.chat.prompt_requirement_explore",
+    "code_analysis": "workspace.chat.prompt_code_analysis",
+}
 
 
 class _ChatInputEdit(QPlainTextEdit):
@@ -176,6 +182,7 @@ class AgentDock(QFrame):
         self._input_label_key = "workflow.agent.input_label"
         self._footer_key = "workflow.agent.footer"
         self._quick_prompt_keys: tuple[str, ...] = _QUICK_PROMPTS
+        self._auxiliary_action = ""
         self._aux_popup: QFrame | None = None
         self._aux_filter_installed = False
         self._build_ui()
@@ -264,6 +271,40 @@ class AgentDock(QFrame):
         composer = QHBoxLayout()
         composer.setContentsMargins(0, 0, 0, 0)
         composer.setSpacing(6)
+        composer_field = QVBoxLayout()
+        composer_field.setContentsMargins(0, 0, 0, 0)
+        composer_field.setSpacing(6)
+        self.auxiliary_tag = QFrame(self)
+        self.auxiliary_tag.setObjectName("agentAuxTag")
+        self.auxiliary_tag.setSizePolicy(
+            QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
+        )
+        tag_layout = QHBoxLayout(self.auxiliary_tag)
+        tag_layout.setContentsMargins(8, 2, 4, 2)
+        tag_layout.setSpacing(4)
+        self.auxiliary_tag_icon = QLabel("", self.auxiliary_tag)
+        self.auxiliary_tag_icon.setFont(icon_font(14))
+        set_label_color(self.auxiliary_tag_icon, M3["primary"])
+        tag_layout.addWidget(self.auxiliary_tag_icon)
+        self.auxiliary_tag_label = make_label(
+            "", "label_medium", parent=self.auxiliary_tag
+        )
+        self.auxiliary_tag_label.setObjectName("agentAuxTagText")
+        tag_layout.addWidget(self.auxiliary_tag_label)
+        self.auxiliary_tag_remove = QPushButton("close", self.auxiliary_tag)
+        self.auxiliary_tag_remove.setProperty("variant", "icon")
+        self.auxiliary_tag_remove.setFont(icon_font(14))
+        self.auxiliary_tag_remove.setFixedSize(18, 18)
+        self.auxiliary_tag_remove.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.auxiliary_tag_remove.clicked.connect(self.clear_auxiliary_action)
+        tag_layout.addWidget(self.auxiliary_tag_remove)
+        self.auxiliary_tag.hide()
+        tag_row = QHBoxLayout()
+        tag_row.setContentsMargins(0, 0, 0, 0)
+        tag_row.setSpacing(0)
+        tag_row.addWidget(self.auxiliary_tag)
+        tag_row.addStretch(1)
+        composer_field.addLayout(tag_row)
         self.input_field = _ChatInputEdit(self)
         self.input_field.setObjectName("agentInputField")
         input_font = make_font("body_medium")
@@ -274,7 +315,8 @@ class AgentDock(QFrame):
         self.input_field.activated.connect(self._show_auxiliary_popup)
         self.input_field.dismissed.connect(self._hide_auxiliary_popup)
         self.input_field.textChanged.connect(self._on_input_text_changed)
-        composer.addWidget(self.input_field, 1)
+        composer_field.addWidget(self.input_field)
+        composer.addLayout(composer_field, 1)
         self.send_button = QPushButton("send", self)
         self.send_button.setObjectName("agentSendButton")
         self.send_button.setProperty("variant", "primary")
@@ -379,6 +421,23 @@ class AgentDock(QFrame):
     def auxiliary_popup(self) -> QFrame | None:
         return self._aux_popup
 
+    @property
+    def auxiliary_action(self) -> str:
+        return self._auxiliary_action
+
+    def set_auxiliary_action(self, action: str) -> None:
+        value = str(action or "")
+        self._auxiliary_action = value if value in _AUXILIARY_BY_ACTION else ""
+        self._render_auxiliary_tag()
+        self._sync_composer()
+
+    def clear_auxiliary_action(self) -> None:
+        if not self._auxiliary_action:
+            return
+        self._auxiliary_action = ""
+        self._render_auxiliary_tag()
+        self._sync_composer()
+
     def set_context(
         self,
         context_id: str,
@@ -433,6 +492,7 @@ class AgentDock(QFrame):
         self._events = [dict(item) for item in (events or []) if isinstance(item, dict)]
         self._stream_event = None
         self._feed_stick_bottom = True
+        self.clear_auxiliary_action()
         self._rebuild_feed()
 
     def append_event(self, event: dict[str, Any]) -> None:
@@ -655,10 +715,25 @@ class AgentDock(QFrame):
         self._sync_composer()
         self._hide_auxiliary_popup()
 
+    def _render_auxiliary_tag(self) -> None:
+        action = self._auxiliary_action
+        if not action or action not in _AUXILIARY_BY_ACTION:
+            self.auxiliary_tag.hide()
+            return
+        _action, title_key, desc_key, icon_name = _AUXILIARY_BY_ACTION[action]
+        self.auxiliary_tag_icon.setText(icon_name)
+        self.auxiliary_tag_label.setText(tr(title_key))
+        self.auxiliary_tag.setToolTip(tr(desc_key))
+        self.auxiliary_tag.setAccessibleName(tr(title_key))
+        self.auxiliary_tag.show()
+
     def _sync_composer(self) -> None:
-        has_text = bool(self.input_field.text().strip())
-        self.send_button.setEnabled(has_text and not self._busy)
+        has_content = bool(self.input_field.text().strip()) or bool(
+            self._auxiliary_action
+        )
+        self.send_button.setEnabled(has_content and not self._busy)
         self.input_field.setEnabled(not self._busy)
+        self.auxiliary_tag_remove.setEnabled(not self._busy)
         self.send_button.setToolTip(tr("workflow.agent.send"))
         self.send_button.setAccessibleName(tr("workflow.agent.send"))
 
@@ -723,11 +798,21 @@ class AgentDock(QFrame):
         self.quick_prompt_requested.emit(tr(key))
 
     def _try_send(self) -> None:
-        text = self.input_field.text().strip()
-        if not text or self._busy:
+        typed = self.input_field.text().strip()
+        action = self._auxiliary_action
+        if self._busy:
             return
+        message = typed
+        prompt_key = _AUXILIARY_PROMPT_KEYS.get(action)
+        if prompt_key:
+            prompt = tr(prompt_key)
+            message = f"{prompt}\n{typed}" if typed else prompt
+        if not message:
+            return
+        self._auxiliary_action = ""
+        self._render_auxiliary_tag()
         self.input_field.clear()
-        self.send_requested.emit(text)
+        self.send_requested.emit(message)
 
     # ── feed rendering ────────────────────────────────────────────────────
     def _on_feed_scroll_value(self, value: int) -> None:
@@ -1153,6 +1238,9 @@ class AgentDock(QFrame):
             button.setText(tr(key) if key else "")
         self.input_field.setPlaceholderText(tr(self._placeholder_key))
         self.input_field.setAccessibleName(tr(self._input_label_key))
+        self.auxiliary_tag_remove.setToolTip(tr("common.close"))
+        self.auxiliary_tag_remove.setAccessibleName(tr("common.close"))
+        self._render_auxiliary_tag()
         self.auxiliary_title_label.setText(tr("workspace.chat.auxiliary"))
         for action, key, desc_key, _icon in _AUXILIARY_ITEMS:
             button = self.auxiliary_action_buttons.get(action)

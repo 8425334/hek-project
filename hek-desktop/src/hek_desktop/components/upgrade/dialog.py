@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import os
-import shutil
 from typing import Any
 
 from PySide6.QtCore import Qt, Signal
@@ -20,7 +18,8 @@ from PySide6.QtWidgets import (
 
 from ...async_task import AsyncTaskSignals, submit
 from ...i18n import language_manager, tr
-from ...services.agent_cli import AGENT_SPECS, agent_argv, agent_label
+from ...services import agent_runtime
+from ...services.agent_cli import agent_label
 from ...services.agent_language import append_agent_language_instruction
 from ...services.desktop_request_service import DesktopRequestService
 from ...services.core_i18n import (
@@ -187,7 +186,6 @@ class UpgradeDialog(QDialog):
         )
         self._monitor.state_updated.connect(self._on_monitor_state)
         self._monitor.check_requested.connect(self._on_monitor_check)
-        self._monitor.permission_changed.connect(self._on_permission_changed)
         self._monitor.finish_settled.connect(self._agent_success)
         self._monitor.terminal_finished.connect(self._on_agent_process_finished)
         self.terminal_panel.expand_toggled.connect(self._on_terminal_expand_toggled)
@@ -558,13 +556,13 @@ class UpgradeDialog(QDialog):
 
     def _start_agent_guidance(self, reasons: list[str] | None = None) -> None:
         agent_id = str((self._plan_result or {}).get("agent") or "")
-        spec = AGENT_SPECS.get(agent_id)
-        if spec is None:
+        if not agent_id:
             self._finish_without_agent()
             return
-        command, _kind = spec
-        if not shutil.which(command):
-            self._agent_failed([tr("onboarding.agent_cli_missing", command=command)])
+        if not agent_runtime.agent_available(agent_id):
+            self._agent_failed(
+                [tr("onboarding.agent_no_cli")]
+            )
             return
         plan_id = str((self._plan_result or {}).get("plan_id") or "")
         try:
@@ -588,22 +586,29 @@ class UpgradeDialog(QDialog):
         prompt = append_agent_language_instruction(
             prompt, workspace_language=self._workspace_language
         )
-        argv = agent_argv(agent_id, prompt, self._project.path)
-        if argv is None:
-            self._finish_without_agent()
-            return
         self._dispose_terminal()
-        terminal_env = self._start_prompt_session(self._project.path)
-        started = self.terminal_panel.start(
-            argv,
+        self.terminal_panel.set_header(
+            f"{agent_label(agent_id)} · {self._project.name}",
             self._project.path,
-            env=terminal_env,
-            title=f"{agent_label(agent_id)} · {self._project.name}",
-            subtitle=self._project.path,
         )
-        if not started:
+        try:
+            self.terminal_panel.terminal.feed_data("\x1b[2J\x1b[H")
+        except (RuntimeError, AttributeError):
+            pass
+        session_env = self._start_prompt_session(self._project.path) or {}
+        turn = agent_runtime.create_agent_turn(
+            root=self._project.path,
+            agent_id=agent_id,
+            prompt=prompt,
+            session_id=self._prompt_session_id,
+            session_env=session_env,
+            request_service=self._request_service_obj(),
+        )
+        if not turn.start():
             self._end_prompt_session()
-            self._agent_failed([tr("onboarding.agent_start_failed")])
+            self._agent_failed(
+                [turn.start_error or tr("onboarding.agent_start_failed")]
+            )
             return
         self._agent_phase = "running"
         self._last_progress_state = ""
@@ -616,7 +621,7 @@ class UpgradeDialog(QDialog):
         self.stack.setCurrentIndex(_PAGE_AGENT)
         if self.width() < 860:
             self.resize(860, 720)
-        self._monitor.start()
+        self._monitor.start(turn)
         self._update_buttons()
 
     def _finish_without_agent(self) -> None:
@@ -646,28 +651,6 @@ class UpgradeDialog(QDialog):
     def _on_monitor_check(self, trigger: str) -> None:
         if self._agent_phase in ("running", "waiting", "incomplete"):
             self._begin_check(trigger=trigger)
-
-    def _on_permission_changed(self, active: bool) -> None:
-        if self._agent_phase not in ("running", "waiting", "incomplete"):
-            return
-        if active:
-            if self._agent_phase in ("running", "incomplete"):
-                self._monitor.pause_idle()
-                self._agent_phase = "waiting"
-                self._set_agent_spinner(False)
-                self._set_agent_status(tr("onboarding.agent_waiting_permission"), M3["warning"])
-                try:
-                    self.terminal_panel.terminal.setFocus()
-                except RuntimeError:
-                    pass
-        elif self._agent_phase in ("waiting", "incomplete"):
-            self._agent_phase = "running"
-            self._agent_failure_reasons = []
-            self._failure_check_payload = None
-            self.agent_failure_label.setVisible(False)
-            self._set_agent_spinner(True)
-            self._set_agent_status(tr("upgrade.agent_running"), M3["primary"])
-            self._update_buttons()
 
     def _on_agent_process_finished(self) -> None:
         if self._agent_phase == "finishing":
@@ -704,10 +687,7 @@ class UpgradeDialog(QDialog):
         submit(seq, lambda: self._service.check(self._project.path), self._check_signals)
 
     def _terminal_alive(self) -> bool:
-        try:
-            return bool(self.terminal_panel.terminal.running)
-        except RuntimeError:
-            return False
+        return bool(self._monitor.turn_running)
 
     def _mark_incomplete(
         self, payload: dict[str, object] | None, reasons: list[str]
@@ -885,9 +865,7 @@ class UpgradeDialog(QDialog):
             self, service, session_id=session_id, project_root=root
         )
         self._prompt_host.start()
-        merged = dict(os.environ)
-        merged.update({str(key): str(value) for key, value in session_env.items()})
-        return merged
+        return {str(key): str(value) for key, value in session_env.items()}
 
     def _end_prompt_session(self) -> None:
         host = self._prompt_host

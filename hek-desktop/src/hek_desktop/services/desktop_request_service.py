@@ -103,6 +103,47 @@ class DesktopRequestService:
             if isinstance(item, dict) and item.get("operation") == "user.prompt"
         ]
 
+    def list_agent_permissions(
+        self,
+        project_root: str | Path,
+        *,
+        session_id: str = "",
+        status: str = "pending",
+    ) -> list[dict[str, Any]]:
+        kwargs: dict[str, Any] = {"status": status}
+        if session_id:
+            kwargs["session_id"] = session_id
+        try:
+            items = self._requests().list_requests(Path(project_root), **kwargs)
+        except Exception:  # noqa: BLE001 - request lookup is best-effort
+            return []
+        return [
+            dict(item)
+            for item in items
+            if isinstance(item, dict) and item.get("operation") == "agent.permission"
+        ]
+
+    def list_session_prompts(
+        self,
+        project_root: str | Path,
+        *,
+        session_id: str = "",
+        status: str = "pending",
+    ) -> list[dict[str, Any]]:
+        """List both user.prompt and agent.permission requests for a session."""
+        items = self.list_user_prompts(
+            project_root, session_id=session_id, status=status
+        ) + self.list_agent_permissions(
+            project_root, session_id=session_id, status=status
+        )
+        items.sort(
+            key=lambda item: (
+                str(item.get("created_at") or ""),
+                str(item.get("request_id") or ""),
+            )
+        )
+        return items
+
     def answer_user_prompt(
         self,
         project_root: str | Path,
@@ -115,6 +156,55 @@ class DesktopRequestService:
             "answered",
             result=dict(result or {}),
         )
+
+    def answer_agent_permission(
+        self,
+        project_root: str | Path,
+        request_id: str,
+        result: dict[str, Any] | str,
+    ) -> dict[str, Any]:
+        if isinstance(result, str):
+            normalized: dict[str, Any] = {
+                "kind": "permission",
+                "selected": [result],
+            }
+        elif isinstance(result, dict) and result.get("kind") == "permission":
+            normalized = dict(result)
+        elif isinstance(result, dict) and isinstance(result.get("selected"), list):
+            normalized = {
+                "kind": "permission",
+                "selected": [str(item) for item in result.get("selected") or []],
+            }
+        elif isinstance(result, dict) and isinstance(result.get("option_id"), str):
+            normalized = {
+                "kind": "permission",
+                "selected": [str(result["option_id"])],
+            }
+        else:
+            return {
+                "status": "error",
+                "error_code": "request.result-invalid",
+                "errors": ["invalid permission result"],
+            }
+        return self.decide(project_root, request_id, "answered", result=normalized)
+
+    def cancel_agent_permission(
+        self,
+        project_root: str | Path,
+        request_id: str,
+        *,
+        error: str = "permission cancelled by user in HEK Desktop",
+    ) -> dict[str, Any]:
+        return self.decide(project_root, request_id, "cancelled", error=error)
+
+    def expire_agent_permission(
+        self,
+        project_root: str | Path,
+        request_id: str,
+        *,
+        error: str = "permission expired before user answered",
+    ) -> dict[str, Any]:
+        return self.decide(project_root, request_id, "expired", error=error)
 
     def cancel_user_prompt(
         self,

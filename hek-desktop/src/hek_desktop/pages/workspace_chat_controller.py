@@ -19,13 +19,6 @@ from ..services.desktop_request_service import DesktopRequestService
 from .agent_session_controller import AgentSessionController
 
 
-_AUXILIARY_PROMPT_KEYS = {
-    "requirement_create": "workspace.chat.prompt_requirement_create",
-    "requirement_explore": "workspace.chat.prompt_requirement_explore",
-    "code_analysis": "workspace.chat.prompt_code_analysis",
-}
-
-
 def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -291,10 +284,7 @@ class WorkspaceChatController(QObject):
         self.conversations_changed.emit()
 
     def on_auxiliary_action(self, action: str) -> None:
-        key = _AUXILIARY_PROMPT_KEYS.get(str(action or ""))
-        if key is None:
-            return
-        self._dock.set_draft(tr(key))
+        self._dock.set_auxiliary_action(str(action or ""))
         self._dock.input_field.setFocus()
 
     # ── persistence ───────────────────────────────────────────────────────

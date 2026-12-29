@@ -900,6 +900,13 @@ class ProjectHubController(QObject):
             return
         if self._gates_controller is not None:
             self._gates_controller.on_events(events)
+        if self._chat is not None:
+            for event in events:
+                if isinstance(event, dict) and event.get("type") == "agent.reply":
+                    try:
+                        self._chat.agent.handle_event(event)
+                    except Exception:  # noqa: BLE001 - reply sync is best-effort
+                        pass
         if self._wizard is not None or self._member_wizard is not None:
             return
         if any(

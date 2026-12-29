@@ -1,9 +1,9 @@
-"""Reusable agent session controller for the workspace agent chat.
+"""Reusable structured agent session controller for the workspace agent chat.
 
-Owns the agent CLI invocation, streaming dock events, Desktop session
-environment (``HEK_DESKTOP_SESSION_ID``/``TOKEN``), inline question cards,
-terminal-side prompt dialogs and cleanup. Callers provide prompt construction
-and context; this controller never performs file writes or navigation.
+Owns the structured agent driver turn (via Core ``agent_runtime``), streaming
+dock events, inline question/permission cards and session cleanup. No PTY is
+used to run the agent or scrape permissions; the terminal dialog is only a raw
+output viewer fed from structured events.
 """
 
 from __future__ import annotations
@@ -16,13 +16,11 @@ from typing import Any, Callable
 from PySide6.QtCore import QObject, QTimer
 
 from ..components.lifecycle.agent_dock import AgentDock
-from ..components.lifecycle.agent_prompt_dialog import AgentPromptDialog
 from ..components.lifecycle.agent_terminal_dialog import AgentTerminalDialog
 from ..i18n import tr
-from ..services.agent_cli import AGENT_SPECS, agent_argv, agent_label
-from ..services.agent_output import extract_final_answer
+from ..services import agent_runtime
+from ..services.agent_cli import AGENT_SPECS, agent_label
 from ..services.desktop_request_service import DesktopRequestService
-from ..services.terminal_prompt import TerminalPrompt, parse_terminal_prompt
 
 
 class AgentSessionController(QObject):
@@ -60,20 +58,20 @@ class AgentSessionController(QObject):
         self._session_id = ""
         self._session_env: dict[str, str] = {}
         self._busy = False
+        self._turn: Any | None = None
         self._terminal_dialog: AgentTerminalDialog | None = None
-        self._prompt_dialog: AgentPromptDialog | None = None
-        self._terminal_prompt: TerminalPrompt | None = None
-        self._terminal_prompt_signature = ""
-        self._terminal_prompt_suppressed: set[str] = set()
+        self._raw_output = ""
+        self._stream_text = ""
+        self._last_error = ""
         self._questions: dict[str, dict[str, Any]] = {}
         self._seen_prompts: set[str] = set()
         self._reply_received = False
         self._seen_replies: set[str] = set()
-        self._suppress_finish = False
         self._dock_status = "idle"
+        self._tick_count = 0
         self._poll_timer = QTimer(self)
-        self._poll_timer.setInterval(900)
-        self._poll_timer.timeout.connect(self.poll_prompts)
+        self._poll_timer.setInterval(80)
+        self._poll_timer.timeout.connect(self._tick)
         if dock is not None:
             dock.send_requested.connect(self.send)
             dock.quick_prompt_requested.connect(self.send)
@@ -103,16 +101,12 @@ class AgentSessionController(QObject):
         return self._seen_prompts
 
     @property
-    def prompt_dialog(self) -> AgentPromptDialog | None:
-        return self._prompt_dialog
-
-    @property
     def terminal_dialog(self) -> AgentTerminalDialog | None:
         return self._terminal_dialog
 
     @property
-    def terminal_prompt(self) -> TerminalPrompt | None:
-        return self._terminal_prompt
+    def reply_received(self) -> bool:
+        return self._reply_received
 
     def set_root(self, root: str, workspace_id: str | None = None) -> None:
         self._root = str(root or "")
@@ -133,10 +127,6 @@ class AgentSessionController(QObject):
     def append_event(self, event: dict[str, Any]) -> None:
         self._append_event(event)
 
-    @property
-    def reply_received(self) -> bool:
-        return self._reply_received
-
     # ── agent selection ───────────────────────────────────────────────────
     def agent_id(self) -> str:
         value = ""
@@ -146,7 +136,9 @@ class AgentSessionController(QObject):
                 text = handle.read()
         except OSError:
             text = ""
-        match = re.search(r"^\s*agent\s*:\s*[\"']?([A-Za-z0-9_-]+)", text, re.MULTILINE)
+        match = re.search(
+            r"^\s*agent\s*:\s*[\"']?([A-Za-z0-9_-]+)", text, re.MULTILINE
+        )
         if match:
             candidate = match.group(1).strip().lower()
             if candidate in AGENT_SPECS:
@@ -155,6 +147,11 @@ class AgentSessionController(QObject):
                 return "claude"
             if candidate in ("opencode-cli",):
                 return "opencode"
+        if agent_runtime.agent_available("claude"):
+            return "claude"
+        for candidate, (command, _kind) in AGENT_SPECS.items():
+            if shutil.which(command) and agent_runtime.agent_available(candidate):
+                return candidate
         for candidate, (command, _kind) in AGENT_SPECS.items():
             if shutil.which(command):
                 return candidate
@@ -180,7 +177,16 @@ class AgentSessionController(QObject):
         except Exception:  # noqa: BLE001 - persistence callbacks are best-effort
             pass
 
-    # ── terminal dialog ───────────────────────────────────────────────────
+    def _notify_turn_finished(self) -> None:
+        callback = self._on_turn_finished
+        if callback is None:
+            return
+        try:
+            callback()
+        except Exception:  # noqa: BLE001
+            pass
+
+    # ── raw output viewer ─────────────────────────────────────────────────
     def _header_title(self, agent_id: str) -> str:
         label = agent_label(agent_id)
         if self._header_title_builder is not None:
@@ -199,17 +205,20 @@ class AgentSessionController(QObject):
                 session_factory=self._terminal_session_factory,
                 title=title,
                 subtitle=self._root,
-                window_title=tr("workflow.agent.terminal_title", agent=agent_label(agent_id)),
+                window_title=tr(
+                    "workflow.agent.terminal_title", agent=agent_label(agent_id)
+                ),
             )
             try:
-                dialog.panel.process_finished.connect(self.on_process_finished)
-                dialog.panel.terminal.output_received.connect(self.on_output_received)
-            except AttributeError:
+                dialog.panel.terminal.feed_data(self._raw_output)
+            except (RuntimeError, AttributeError):
                 pass
             self._terminal_dialog = dialog
         else:
             dialog.panel.set_header(title, self._root)
-            dialog.setWindowTitle(tr("workflow.agent.terminal_title", agent=agent_label(agent_id)))
+            dialog.setWindowTitle(
+                tr("workflow.agent.terminal_title", agent=agent_label(agent_id))
+            )
         return dialog
 
     def toggle_terminal(self) -> None:
@@ -223,11 +232,25 @@ class AgentSessionController(QObject):
             dialog.raise_()
             dialog.activateWindow()
 
+    def _feed_raw(self, text: str) -> None:
+        if not text:
+            return
+        self._raw_output += text
+        dialog = self._terminal_dialog
+        if dialog is not None:
+            try:
+                dialog.panel.terminal.feed_data(text.replace("\n", "\r\n"))
+            except (RuntimeError, AttributeError):
+                pass
+
+    def output_text(self) -> str:
+        return self._raw_output
+
     # ── Desktop session ───────────────────────────────────────────────────
-    def _create_session_env(self) -> dict[str, str] | None:
+    def _create_session_env(self) -> dict[str, str]:
         service = self._request_service
         if service is None:
-            return None
+            return {}
         try:
             record = service.create_session(
                 self._root, kind=self._session_kind, workspace_id=self._workspace_id
@@ -235,10 +258,10 @@ class AgentSessionController(QObject):
         except Exception:  # noqa: BLE001 - optional session channel
             record = {}
         if not isinstance(record, dict):
-            return None
+            return {}
         session_id = str(record.get("session_id") or "")
         if not session_id:
-            return None
+            return {}
         self._session_id = session_id
         env = record.get("env") if isinstance(record.get("env"), dict) else {}
         self._session_env = {str(key): str(value) for key, value in env.items()}
@@ -246,26 +269,15 @@ class AgentSessionController(QObject):
         self._seen_prompts.clear()
         self._reply_received = False
         self._seen_replies.clear()
-        merged = dict(os.environ)
-        merged.update(self._session_env)
-        return merged
+        return dict(self._session_env)
 
-    def _ensure_session_env(self) -> dict[str, str] | None:
+    def _ensure_session_env(self) -> dict[str, str]:
         if self._persistent_session and self._session_id and self._session_env:
-            merged = dict(os.environ)
-            merged.update(self._session_env)
-            return merged
+            return dict(self._session_env)
         return self._create_session_env()
 
-    def _pause_runtime(self) -> None:
-        self._poll_timer.stop()
-        self._prompt_dialog = self._dispose_prompt_dialog()
-        self._terminal_prompt = None
-        self._terminal_prompt_signature = ""
-        self._terminal_prompt_suppressed.clear()
-
     def _end_session(self) -> None:
-        self._pause_runtime()
+        self._poll_timer.stop()
         session_id = self._session_id
         self._session_id = ""
         self._session_env = {}
@@ -291,18 +303,10 @@ class AgentSessionController(QObject):
                 dock = None
             self._notify_events()
         agent_id = self.agent_id()
-        spec = AGENT_SPECS.get(agent_id)
-        command = spec[0] if spec else agent_id
-        if not shutil.which(command):
-            if dock is not None:
-                dock.set_busy(False)
-                dock.set_status("error")
-                dock.append_event(
-                    {
-                        "type": "error",
-                        "text": tr("workflow.agent.cli_missing", command=command),
-                    }
-                )
+        if not agent_runtime.agent_available(agent_id):
+            self._append_error(
+                tr("workflow.agent.runtime_unavailable", agent=agent_label(agent_id))
+            )
             self._dock_status = "error"
             self._notify_events()
             return
@@ -312,46 +316,43 @@ class AgentSessionController(QObject):
                 prompt = str(self._prompt_builder(message) or message)
             except Exception:  # noqa: BLE001
                 prompt = message
-        argv = agent_argv(agent_id, prompt, self._root)
-        if not argv:
-            if dock is not None:
-                dock.set_status("error")
-                dock.append_event(
-                    {"type": "error", "text": tr("workflow.agent.cli_missing", command=command)}
-                )
-            self._dock_status = "error"
-            self._notify_events()
-            return
-        dialog = self._ensure_terminal(agent_id)
         if not self._persistent_session:
             self._end_session()
+        session_env = self._ensure_session_env()
         self._reply_received = False
         self._seen_replies.clear()
-        env = self._ensure_session_env()
+        self._stream_text = ""
+        self._raw_output = ""
+        self._last_error = ""
+        if self._terminal_dialog is not None:
+            try:
+                self._terminal_dialog.panel.terminal.feed_data("\x1b[2J\x1b[H")
+            except (RuntimeError, AttributeError):
+                pass
         if dock is not None:
             dock.start_agent_output(agent_label(agent_id))
-        try:
-            started = dialog.panel.start(
-                argv,
-                self._root,
-                env=env,
-                title=self._header_title(agent_id),
-                subtitle=self._root,
-            )
-        except Exception as exc:  # noqa: BLE001 - surface terminal start failure in the dock
-            started = False
-            if dock is not None:
-                dock.append_event({"type": "error", "text": str(exc)})
-        if not started:
-            self._end_session()
+        turn = agent_runtime.create_agent_turn(
+            root=self._root,
+            agent_id=agent_id,
+            prompt=prompt,
+            session_id=self._session_id,
+            session_env=session_env,
+            permission_handler=None,
+            request_service=self._request_service,
+        )
+        self._turn = turn
+        if not turn.start():
+            self._turn = None
+            if not self._persistent_session:
+                self._end_session()
             if dock is not None:
                 dock.finish_agent_output()
                 dock.set_busy(False)
                 dock.set_status("error")
-                if not dock.events or dock.events[-1].get("type") != "error":
-                    dock.append_event(
-                        {"type": "error", "text": tr("workflow.agent.cli_missing", command=command)}
-                    )
+            self._append_error(
+                turn.start_error
+                or tr("workflow.agent.runtime_unavailable", agent=agent_label(agent_id))
+            )
             self._dock_status = "error"
             self._notify_events()
             return
@@ -379,50 +380,216 @@ class AgentSessionController(QObject):
         self._poll_timer.start()
         self._notify_events()
 
+    def _append_error(self, message: str) -> None:
+        self._last_error = str(message or "")
+        self._append_event(
+            {
+                "type": "error",
+                "text": str(message or tr("common.unknown_error")),
+            }
+        )
+
+    def _tick(self) -> None:
+        turn = self._turn
+        if turn is not None:
+            try:
+                items = turn.drain()
+            except Exception:  # noqa: BLE001
+                items = []
+            for kind, payload in items:
+                if kind == "event":
+                    self._handle_agent_event(payload)
+                elif kind == "done":
+                    self._handle_turn_done(payload)
+        if not self._busy and self._turn is None:
+            self._poll_timer.stop()
+            return
+        self._tick_count += 1
+        if self._tick_count % 2 == 0:
+            self.poll_prompts()
+
+    def _handle_agent_event(self, event: Any) -> None:
+        if not isinstance(event, dict):
+            return
+        kind = str(event.get("type") or "")
+        text = str(event.get("text") or "")
+        name = str(event.get("name") or "")
+        dock = self._dock
+        if kind == "message":
+            if text:
+                self._stream_text += text
+                if dock is not None:
+                    try:
+                        dock.set_agent_output(self._stream_text)
+                    except RuntimeError:
+                        self._dock = None
+                self._feed_raw(text)
+            return
+        if kind == "tool":
+            label = name or "tool"
+            self._feed_raw(f"\n[tool] {label}\n")
+            if dock is not None:
+                try:
+                    dock.append_event(
+                        {
+                            "type": "activity",
+                            "icon": "build",
+                            "text": tr("workflow.agent.tool_call", tool=label),
+                        }
+                    )
+                except RuntimeError:
+                    self._dock = None
+            return
+        if kind == "status":
+            if text:
+                self._feed_raw(f"\n[status] {text}\n")
+            return
+        if kind == "error":
+            if text:
+                self._append_error(text)
+
+    def _handle_turn_done(self, payload: Any) -> None:
+        if not isinstance(payload, dict):
+            return
+        if not self._busy:
+            return
+        self._turn = None
+        result_text = str(payload.get("text") or self._stream_text or "").strip()
+        is_error = bool(payload.get("is_error"))
+        error = str(payload.get("error") or "").strip()
+        stop_reason = str(payload.get("stop_reason") or "")
+        if stop_reason == "cancelled":
+            self._busy = False
+            self._dock_status = "idle"
+            return
+        if self._reply_received:
+            return
+        if is_error or (not result_text and error):
+            self._finish_error(error or tr("common.unknown_error"))
+            return
+        if not result_text:
+            self._finish_error(tr("workflow.agent.empty_reply"))
+            return
+        self._apply_reply(result_text)
+
+    def _finish_error(self, message: str) -> None:
+        self._busy = False
+        self._dock_status = "error"
+        self._append_error(message)
+        dock = self._dock
+        agent_name = agent_label(self.agent_id())
+        if dock is not None:
+            try:
+                dock.set_agent_output(self._stream_text or self._raw_output)
+                dock.finish_agent_output()
+                dock.set_busy(False)
+                dock.set_status("error")
+                dock.append_event(
+                    {
+                        "type": "activity",
+                        "icon": "error",
+                        "text": tr("workflow.agent.session_finished"),
+                        "detail": agent_name,
+                    }
+                )
+            except RuntimeError:
+                self._dock = None
+        if self._persistent_session:
+            self._poll_timer.stop()
+        else:
+            self._end_session()
+        self._notify_events()
+        self._notify_turn_finished()
+
+    # ── structured questions / permissions ────────────────────────────────
     def poll_prompts(self) -> None:
         service = self._request_service
         session_id = self._session_id
         dock = self._dock
         if service is None or not session_id or dock is None:
             return
+        items: list[dict[str, Any]] = []
+        lister = getattr(service, "list_session_prompts", None)
         try:
-            prompts = service.list_user_prompts(
-                self._root, session_id=session_id, status="pending"
-            )
+            if callable(lister):
+                raw = lister(self._root, session_id=session_id, status="pending")
+                if isinstance(raw, list):
+                    items.extend(item for item in raw if isinstance(item, dict))
+            else:
+                for method_name in ("list_user_prompts", "list_agent_permissions"):
+                    method = getattr(service, method_name, None)
+                    if not callable(method):
+                        continue
+                    raw = method(self._root, session_id=session_id, status="pending")
+                    if isinstance(raw, list):
+                        items.extend(item for item in raw if isinstance(item, dict))
         except Exception:  # noqa: BLE001 - prompt polling is best-effort
             return
         changed = False
-        for item in prompts if isinstance(prompts, list) else []:
-            if not isinstance(item, dict) or item.get("operation") != "user.prompt":
+        for item in items:
+            operation = str(item.get("operation") or "")
+            if operation not in ("user.prompt", "agent.permission"):
+                continue
+            if str(item.get("session_id") or "") != session_id:
                 continue
             request_id = str(item.get("request_id") or "")
             if not request_id or request_id in self._seen_prompts:
                 continue
             self._seen_prompts.add(request_id)
             params = item.get("params") if isinstance(item.get("params"), dict) else {}
-            kind = str(params.get("kind") or "confirm")
-            options: list[dict[str, str]] = []
-            if kind == "confirm":
-                options = [
-                    {"id": "confirm_yes", "label": tr("workflow.agent.confirm_yes")},
-                    {"id": "confirm_no", "label": tr("workflow.agent.confirm_no")},
-                ]
-            else:
+            if operation == "agent.permission":
+                kind = "permission"
+                options: list[dict[str, str]] = []
                 for option in params.get("options") or []:
                     if isinstance(option, dict):
                         options.append(
                             {
                                 "id": str(option.get("id") or ""),
-                                "label": str(option.get("label") or option.get("id") or ""),
+                                "label": str(
+                                    option.get("label") or option.get("id") or ""
+                                ),
                             }
                         )
-            self._questions[request_id] = {"kind": kind, "params": params}
+                title = str(params.get("title") or tr("workflow.agent.permission_title"))
+                text = str(params.get("message") or "")
+            else:
+                kind = str(params.get("kind") or "confirm")
+                options = []
+                if kind == "confirm":
+                    options = [
+                        {
+                            "id": "confirm_yes",
+                            "label": tr("workflow.agent.confirm_yes"),
+                        },
+                        {
+                            "id": "confirm_no",
+                            "label": tr("workflow.agent.confirm_no"),
+                        },
+                    ]
+                else:
+                    for option in params.get("options") or []:
+                        if isinstance(option, dict):
+                            options.append(
+                                {
+                                    "id": str(option.get("id") or ""),
+                                    "label": str(
+                                        option.get("label") or option.get("id") or ""
+                                    ),
+                                }
+                            )
+                title = str(params.get("title") or tr("workflow.agent.question_title"))
+                text = str(params.get("message") or "")
+            self._questions[request_id] = {
+                "kind": kind,
+                "params": params,
+                "operation": operation,
+            }
             dock.append_event(
                 {
                     "type": "question",
                     "id": request_id,
-                    "title": str(params.get("title") or tr("workflow.agent.question_title")),
-                    "text": str(params.get("message") or ""),
+                    "title": title,
+                    "text": text,
                     "options": options,
                 }
             )
@@ -434,22 +601,42 @@ class AgentSessionController(QObject):
 
     def on_option(self, question_id: str, option_id: str) -> None:
         question = self._questions.pop(str(question_id), None)
-        kind = str((question or {}).get("kind") or "confirm")
-        if kind == "confirm":
-            result: dict[str, Any] = {
-                "kind": "confirm",
-                "confirmed": str(option_id) == "confirm_yes",
-            }
-        elif kind == "multi":
-            result = {"kind": "multi", "selected": [str(option_id)]}
-        else:
-            result = {"kind": "single", "selected": [str(option_id)]}
+        if question is None:
+            return
+        operation = str(question.get("operation") or "user.prompt")
+        kind = str(question.get("kind") or "confirm")
         service = self._request_service
-        if service is not None:
-            try:
-                service.answer_user_prompt(self._root, str(question_id), result)
-            except Exception:  # noqa: BLE001 - answer is best-effort
-                pass
+        if operation == "agent.permission":
+            result: dict[str, Any] = {
+                "kind": "permission",
+                "selected": [str(option_id)],
+            }
+            if service is not None:
+                answer = getattr(service, "answer_agent_permission", None)
+                try:
+                    if callable(answer):
+                        answer(self._root, str(question_id), result)
+                    else:
+                        service.answer_user_prompt(self._root, str(question_id), result)
+                except Exception:  # noqa: BLE001 - answer is best-effort
+                    pass
+        else:
+            if kind == "confirm":
+                result = {
+                    "kind": "confirm",
+                    "confirmed": str(option_id) == "confirm_yes",
+                }
+            elif kind == "multi":
+                result = {"kind": "multi", "selected": [str(option_id)]}
+            else:
+                result = {"kind": "single", "selected": [str(option_id)]}
+            if service is not None:
+                try:
+                    service.answer_user_prompt(
+                        self._root, str(question_id), result
+                    )
+                except Exception:  # noqa: BLE001 - answer is best-effort
+                    pass
         self._append_event(
             {
                 "type": "activity",
@@ -466,151 +653,6 @@ class AgentSessionController(QObject):
             else:
                 self._dock_status = "idle"
                 dock.set_status("idle")
-
-    # ── terminal-side interactive prompts ─────────────────────────────────
-    def _dispose_prompt_dialog(self) -> AgentPromptDialog | None:
-        dialog = self._prompt_dialog
-        self._prompt_dialog = None
-        if dialog is None:
-            return None
-        try:
-            dialog.blockSignals(True)
-            dialog.reject()
-            dialog.blockSignals(False)
-            dialog.deleteLater()
-        except RuntimeError:
-            pass
-        return None
-
-    def _prompt_option_label(self, option: Any) -> str:
-        key = str(getattr(option, "label_key", "") or "")
-        if key:
-            return tr(key)
-        return str(getattr(option, "label", "") or "")
-
-    def _set_waiting_status(self, waiting: bool) -> None:
-        dock = self._dock
-        if dock is None or not self._busy:
-            return
-        if waiting:
-            self._dock_status = "waiting"
-            dock.set_status("waiting")
-        elif not self._questions:
-            self._dock_status = "running"
-            dock.set_status("running")
-
-    def _write_terminal_input(self, text: str) -> bool:
-        dialog = self._terminal_dialog
-        if dialog is None or not text:
-            return False
-        try:
-            terminal = dialog.panel.terminal
-            if not terminal.running:
-                return False
-            terminal.write_input(text.encode("utf-8"))
-            return True
-        except (AttributeError, RuntimeError):
-            return False
-
-    def sync_terminal_prompt(self) -> None:
-        dialog = self._terminal_dialog
-        if dialog is None or not self._busy:
-            self._prompt_dialog = self._dispose_prompt_dialog()
-            self._terminal_prompt = None
-            self._terminal_prompt_signature = ""
-            self._terminal_prompt_suppressed.clear()
-            return
-        try:
-            terminal = dialog.panel.terminal
-            if not terminal.running:
-                screen_text = ""
-            else:
-                screen_text = terminal.screen_text()
-        except (AttributeError, RuntimeError):
-            return
-        prompt = parse_terminal_prompt(screen_text, agent=self.agent_id())
-        if prompt is None:
-            self._prompt_dialog = self._dispose_prompt_dialog()
-            self._terminal_prompt = None
-            self._terminal_prompt_signature = ""
-            self._terminal_prompt_suppressed.clear()
-            self._set_waiting_status(bool(self._questions))
-            return
-        signature = prompt.signature
-        if signature != self._terminal_prompt_signature:
-            self._terminal_prompt = prompt
-            self._terminal_prompt_signature = signature
-            self._prompt_dialog = self._dispose_prompt_dialog()
-        self._set_waiting_status(True)
-        if signature in self._terminal_prompt_suppressed:
-            return
-        if self._prompt_dialog is not None:
-            return
-        agent_id = self.agent_id()
-        prompt_dialog = AgentPromptDialog(self._parent)  # type: ignore[arg-type]
-        prompt_dialog.set_prompt(
-            prompt.to_dict(),
-            agent_name=agent_label(agent_id),
-            agent_id=agent_id,
-        )
-        prompt_dialog.option_selected.connect(self._on_terminal_option)
-        prompt_dialog.terminal_requested.connect(self._on_terminal_prompt_terminal_requested)
-        prompt_dialog.rejected.connect(self._on_terminal_prompt_rejected)
-        self._prompt_dialog = prompt_dialog
-        try:
-            prompt_dialog.open()
-        except RuntimeError:
-            self._prompt_dialog = None
-
-    def _on_terminal_option(self, option_id: str) -> None:
-        prompt = self._terminal_prompt
-        if prompt is None:
-            return
-        option = next(
-            (item for item in prompt.options if item.id == str(option_id)), None
-        )
-        if option is None:
-            return
-        self._write_terminal_input(option.input_text)
-        self._terminal_prompt_suppressed.add(prompt.signature)
-        self._prompt_dialog = self._dispose_prompt_dialog()
-        self._append_event(
-            {
-                "type": "activity",
-                "icon": "done_all",
-                "text": tr("workflow.agent.terminal_prompt_answered"),
-                "detail": self._prompt_option_label(option),
-            }
-        )
-        dock = self._dock
-        if dock is not None and self._busy:
-            self._dock_status = "running"
-            dock.set_status("running")
-
-    def _on_terminal_prompt_rejected(self) -> None:
-        prompt = self._terminal_prompt
-        if prompt is not None:
-            self._terminal_prompt_suppressed.add(prompt.signature)
-        dialog = self._prompt_dialog
-        self._prompt_dialog = None
-        if dialog is not None:
-            try:
-                dialog.deleteLater()
-            except RuntimeError:
-                pass
-
-    def _on_terminal_prompt_terminal_requested(self) -> None:
-        prompt = self._terminal_prompt
-        if prompt is not None:
-            self._terminal_prompt_suppressed.add(prompt.signature)
-        self._prompt_dialog = self._dispose_prompt_dialog()
-        self.toggle_terminal()
-        terminal_dialog = self._terminal_dialog
-        if terminal_dialog is not None:
-            try:
-                terminal_dialog.panel.terminal.setFocus()
-            except (AttributeError, RuntimeError):
-                pass
 
     # ── MCP-synced agent replies ──────────────────────────────────────────
     def handle_event(self, event: dict[str, Any]) -> bool:
@@ -645,34 +687,24 @@ class AgentSessionController(QObject):
         return True
 
     def _apply_reply(self, text: str) -> None:
-        """Apply the MCP-synced final answer and mark the turn complete."""
+        """Apply the final answer and mark the turn complete."""
+        if self._reply_received:
+            return
         self._reply_received = True
         self._busy = False
         self._dock_status = "done"
+        self._cancel_turn()
         agent_id = self.agent_id()
         dock = self._dock
         if dock is not None:
             try:
-                dock.set_agent_output(self.output_text())
+                dock.set_agent_output(self._stream_text or text)
                 dock.finish_agent_output()
             except RuntimeError:
                 self._dock = None
                 dock = None
-        self._prompt_dialog = self._dispose_prompt_dialog()
-        self._terminal_prompt = None
-        self._terminal_prompt_signature = ""
-        self._terminal_prompt_suppressed.clear()
-        dialog = self._terminal_dialog
-        if dialog is not None:
-            self._suppress_finish = True
-            try:
-                dialog.panel.stop()
-            except Exception:  # noqa: BLE001 - cleanup is best-effort
-                pass
-            finally:
-                self._suppress_finish = False
         if self._persistent_session:
-            self._pause_runtime()
+            self._poll_timer.stop()
         else:
             self._end_session()
         if dock is not None:
@@ -689,99 +721,20 @@ class AgentSessionController(QObject):
             except RuntimeError:
                 self._dock = None
         self._notify_events()
-        if self._on_turn_finished is not None:
-            try:
-                self._on_turn_finished()
-            except Exception:  # noqa: BLE001
-                pass
+        self._notify_turn_finished()
 
-    def output_text(self) -> str:
-        dialog = self._terminal_dialog
-        if dialog is None:
-            return ""
-        try:
-            return str(dialog.panel.terminal.transcript_text(max_lines=30))
-        except (AttributeError, RuntimeError):
-            return ""
-
-    def on_output_received(self, _payload: object = None) -> None:
-        dock = self._dock
-        if dock is not None:
+    def _cancel_turn(self) -> None:
+        turn = self._turn
+        self._turn = None
+        if turn is not None:
             try:
-                dock.set_agent_output(self.output_text())
-            except RuntimeError:
-                self._dock = None
-        self.sync_terminal_prompt()
-
-    def final_answer_text(self) -> str:
-        dialog = self._terminal_dialog
-        if dialog is None:
-            return ""
-        try:
-            transcript = str(dialog.panel.terminal.transcript_text(max_lines=240))
-        except (AttributeError, RuntimeError):
-            return ""
-        return extract_final_answer(transcript)
-
-    def on_process_finished(self) -> None:
-        if self._suppress_finish:
-            return
-        if self._busy and self._session_id and self._event_flusher is not None:
-            try:
-                self._event_flusher()
-            except Exception:  # noqa: BLE001 - event flush is best-effort
-                pass
-            if self._reply_received:
-                return
-        if self._reply_received:
-            return
-        self._busy = False
-        self._dock_status = "done"
-        final_answer = self.final_answer_text()
-        agent_name = agent_label(self.agent_id())
-        if self._persistent_session:
-            self._pause_runtime()
-        else:
-            self._end_session()
-        dock = self._dock
-        if dock is not None:
-            try:
-                dock.set_agent_output(self.output_text())
-                dock.finish_agent_output()
-                if final_answer:
-                    dock.append_event(
-                        {
-                            "type": "agent",
-                            "agent": agent_name,
-                            "text": final_answer,
-                        }
-                    )
-                dock.set_busy(False)
-                dock.set_status("done")
-                dock.append_event(
-                    {
-                        "type": "activity",
-                        "icon": "task_alt",
-                        "text": tr("workflow.agent.session_finished"),
-                    }
-                )
-            except RuntimeError:
-                self._dock = None
-        self._notify_events()
-        if self._on_turn_finished is not None:
-            try:
-                self._on_turn_finished()
+                turn.cancel()
             except Exception:  # noqa: BLE001
                 pass
 
     def stop(self, *, silent: bool = False) -> None:
         was_busy = self._busy or bool(self._session_id)
-        dialog = self._terminal_dialog
-        if dialog is not None:
-            try:
-                dialog.panel.stop()
-            except Exception:  # noqa: BLE001 - cleanup is best-effort
-                pass
+        self._cancel_turn()
         self._busy = False
         self._dock_status = "idle"
         self._end_session()
@@ -789,7 +742,7 @@ class AgentSessionController(QObject):
         if dock is not None:
             try:
                 if was_busy:
-                    dock.set_agent_output(self.output_text())
+                    dock.set_agent_output(self._stream_text or self._raw_output)
                     dock.finish_agent_output()
                 dock.set_busy(False)
                 dock.set_status("idle")
@@ -807,18 +760,12 @@ class AgentSessionController(QObject):
 
     def shutdown(self) -> None:
         self.stop(silent=True)
-        self._prompt_dialog = self._dispose_prompt_dialog()
-        self._terminal_prompt = None
-        self._terminal_prompt_signature = ""
-        self._terminal_prompt_suppressed.clear()
+        self._poll_timer.stop()
         dialog = self._terminal_dialog
-        if dialog is not None and getattr(dialog, "panel", None) is not None:
-            try:
-                dialog.panel.stop()
-            except Exception:  # noqa: BLE001
-                pass
+        if dialog is not None:
             try:
                 dialog.hide()
+                dialog.deleteLater()
             except RuntimeError:
                 pass
         self._terminal_dialog = None
