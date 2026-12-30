@@ -186,11 +186,9 @@ async function runTurn(config) {
     // The callback gets the first chance to decide every tool permission
     // request, so changing currentPermissionMode while the turn is running
     // takes effect for subsequent requests without restarting the agent.
+    const operationPolicy = config.operationPolicy === true;
     const onPermissionRequest = async (request, context) => {
       const mode = currentPermissionMode;
-      if (mode === "approve-all") {
-        return selectPermissionOutcome(request, "allow");
-      }
       if (mode === "deny-all") {
         return selectPermissionOutcome(request, "reject");
       }
@@ -199,8 +197,13 @@ async function runTurn(config) {
           request?.raw?.toolCall?.kind ??
           "",
       ).toLowerCase();
-      if (kind === "read" || kind === "search") {
-        return undefined;
+      if (!operationPolicy) {
+        if (mode === "approve-all") {
+          return selectPermissionOutcome(request, "allow");
+        }
+        if (kind === "read" || kind === "search") {
+          return undefined;
+        }
       }
       const response = await askPython(
         "permission_request",

@@ -1313,6 +1313,45 @@ _register(
     handler=_production_record,
 )
 
+# ── lightweight code map ────────────────────────────────────────────────────
+def _code_map(arguments: dict[str, Any]) -> dict[str, Any]:
+    raw_path = arguments.get("path") or arguments.get("project_root")
+    if not isinstance(raw_path, str) or not raw_path:
+        return envelope_error("code.map", "path is required", error_code="code.path-invalid")
+    from ..engine import codegraph
+
+    limit_value = arguments.get("limit")
+    result = codegraph.code_map(
+        raw_path,
+        query=str(arguments.get("query") or ""),
+        kind=str(arguments.get("kind") or "auto"),
+        limit=limit_value if isinstance(limit_value, int) and not isinstance(limit_value, bool) else codegraph.DEFAULT_QUERY_LIMIT,
+    )
+    if result.get("status") != "ok":
+        return envelope_error(
+            "code.map",
+            "code map query failed",
+            error_code=str(result.get("error_code") or "code.error"),
+            status="blocked",
+            exit_code=2,
+            data=result,
+        )
+    return envelope_ok("code.map", result)
+
+
+_register(
+    "hek_code_map",
+    "Query a lightweight deterministic code map (files, classes/functions/methods and imports) for a project. Use a symbol or path query to locate a few candidate files before reading them, or leave query empty for a top-level directory overview.",
+    {
+        "path": _PATH,
+        "query": {"type": "string", "description": "Symbol or file path fragment to search (empty returns a top-level directory overview)."},
+        "kind": {"type": "string", "enum": ["auto", "symbol", "file"], "description": "Search symbols, files or both (default auto)."},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "Maximum hits to return (default 20)."},
+    },
+    ["path"],
+    handler=_code_map,
+)
+
 # ── public API ──────────────────────────────────────────────────────────────
 class UnknownTool(LookupError):
     """The requested MCP tool is not registered."""

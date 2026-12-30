@@ -278,8 +278,30 @@ def common_requirement_governance(ctx: dict[str, Any]) -> dict[str, Any]:
 
 def common_secrets_scan(ctx: dict[str, Any]) -> dict[str, Any]:
     root = Path(ctx["root"])
+    params = ctx.get("params") or {}
+    changed_only = params.get("changed_only") is True
+    baseline = str(params.get("baseline") or "HEAD")
+    candidates: list[Path] | None = None
+    if changed_only:
+        from . import diff_quality
+
+        try:
+            relative_files, _source = diff_quality.changed_files(root, baseline)
+        except diff_quality.DiffQualityError as exc:
+            return _result(
+                "error",
+                str(exc),
+                exit_code=2,
+                diagnostics=[_diag("gates.config-invalid", "blocked", str(exc), remedy="Use a Git repository with a valid baseline ref or disable changed_only")],
+            )
+        candidates = [root / relative for relative in relative_files]
     findings: list[dict[str, Any]] = []
-    for path in _iter_files(root, TEXT_SUFFIXES):
+    paths = candidates if candidates is not None else _iter_files(root, TEXT_SUFFIXES)
+    for path in paths:
+        if not path.is_file() or path.is_symlink():
+            continue
+        if candidates is None and path.suffix.lower() not in TEXT_SUFFIXES:
+            continue
         if path.stat().st_size > 1_000_000:
             continue
         text = _read(path)
@@ -291,6 +313,18 @@ def common_secrets_scan(ctx: dict[str, Any]) -> dict[str, Any]:
     if findings:
         return _result("failed", "secrets detected", diagnostics=findings, exit_code=1)
     return _result("passed", "no secrets detected")
+
+
+def common_diff_quality(ctx: dict[str, Any]) -> dict[str, Any]:
+    from . import diff_quality
+
+    params = ctx.get("params") or {}
+    return diff_quality.evaluate_diff_quality(
+        ctx["root"],
+        baseline=str(params.get("baseline") or "HEAD"),
+        fail_on=str(params.get("fail_on") or "major"),
+        exclude=[str(item) for item in (params.get("exclude") or [])],
+    )
 
 
 # ── python ──────────────────────────────────────────────────────────────────
@@ -1176,6 +1210,7 @@ BUILTIN_CHECKERS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "common.contract_pin": common_contract_pin,
     "common.requirement_governance": common_requirement_governance,
     "common.secrets_scan": common_secrets_scan,
+    "common.diff_quality": common_diff_quality,
     "backend.python.syntax_compile": python_syntax_compile,
     "backend.python.lint_format": python_lint_format,
     "backend.python.typecheck": python_typecheck,

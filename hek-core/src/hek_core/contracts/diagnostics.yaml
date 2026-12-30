@@ -45,6 +45,7 @@ operation.conflict: blocked | Another HEK write is running for this repository |
 operation.error: blocked | Operation failed | Inspect diagnostics and retry
 operation.cancelled: blocked | Operation was cancelled | Retry when ready
 operation.timeout: blocked | Operation timed out | Retry or raise the timeout
+eval.manifest-invalid: blocked | Evaluation manifest is invalid | Provide a valid eval.yaml with baseline, blind/heldout tasks and acceptance argv commands
 operation.not-found: blocked | Referenced operation record was not found | Regenerate the plan
 backup.not-found: blocked | Backup not found | Select an existing backup
 
@@ -54,6 +55,7 @@ gates.unknown-gate: blocked | Unknown gate id | Use a gate id from the catalog
 gates.dependency-cycle: blocked | Gate dependencies contain a cycle | Remove the cyclic depends_on entries
 gates.hard-gate-failed: blocked | A hard gate failed | Fix the reported failures and rerun gates
 gates.soft-gate-failed: warning | A soft gate failed | Review the warning and optionally fix it
+gates.warning: warning | Gate reported a non-blocking warning | Review the warning and optionally fix it
 gates.tool-missing: warning | A required tool is missing | Install the required toolchain or skip the gate
 gates.skipped: info | Gate was skipped | No action required
 gates.report-invalid: blocked | Gate report is invalid | Rerun gates to produce a gate-report v1
@@ -78,6 +80,8 @@ workflow.upgrade-invalid: blocked | Workflow profile upgrade plan is invalid | R
 reflection.missing: blocked | Required reflection artifact is missing | Write the reflection using the reflection.v1 contract and bind reviewed_digest
 reflection.invalid: blocked | Reflection artifact is invalid | Fix reflection fields, stage, change_id and unique finding ids
 reflection.stale: blocked | Reflection is stale because reviewed artifacts changed | Regenerate the reflection with the current reviewed_digest
+reflection.evidence-missing: blocked | Reflection finding evidence file is missing | Reference an existing project-relative file in the finding evidence or remove the stale entry
+reflection.evidence-invalid: blocked | Reflection finding evidence is invalid | Use project-relative evidence paths, 1-based lines within the file and excerpts present in the file
 self-refine.invalid: blocked | Self-refine evidence is missing or invalid | Follow the profile self_refine policy and provide a valid self-refine-evidence.json
 execution.invalid: blocked | Execution evidence is missing or invalid | Record completed task runs in execution-evidence.json using the workflow template
 production.invalid: blocked | Production change record is missing or invalid | Complete the production record and close it with rollout evidence before archive

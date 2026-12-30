@@ -99,6 +99,7 @@ class DesktopAgentTurn:
         self._done = False
         self._result: dict[str, Any] | None = None
         self._start_error = ""
+        self._run_recorder: Any | None = None
 
     @property
     def queue(self) -> queue.Queue[tuple[str, Any]]:
@@ -241,14 +242,81 @@ class DesktopAgentTurn:
             )
             return False
         self._runner = runner
+        self._start_runlog()
         runner.start()
         return True
+
+    def _start_runlog(self) -> None:
+        if not self._root:
+            return
+        try:
+            from hek_core.engine import runlog  # type: ignore[import-not-found]
+
+            recorder = runlog.new_run(
+                self._root,
+                kind="agent_turn",
+                metadata={
+                    "agent": self._agent_id,
+                    "permission_mode": self._permission_mode,
+                    "session_kind": "workspace",
+                },
+            )
+            recorder.artifact("prompt.txt", self._prompt)
+            self._run_recorder = recorder
+        except Exception:  # noqa: BLE001 - run ledger is best-effort observability
+            self._run_recorder = None
+
+    def _record_run_event(self, payload: dict[str, Any]) -> None:
+        recorder = self._run_recorder
+        if recorder is None:
+            return
+        try:
+            kind = str(payload.get("type") or "")
+            if kind == "tool":
+                data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+                recorder.event(
+                    "tool_call",
+                    name=str(payload.get("name") or "tool"),
+                    text=str(payload.get("text") or ""),
+                    data=data,
+                )
+            elif kind == "error":
+                recorder.event("error", text=str(payload.get("text") or ""))
+        except Exception:  # noqa: BLE001 - never break the turn on logging
+            pass
+
+    def _finish_runlog(self, payload: dict[str, Any]) -> None:
+        recorder = self._run_recorder
+        if recorder is None:
+            return
+        self._run_recorder = None
+        try:
+            is_error = bool(payload.get("is_error"))
+            stop_reason = str(payload.get("stop_reason") or "")
+            outcome = (
+                "cancelled"
+                if stop_reason == "cancelled"
+                else ("error" if is_error else "completed")
+            )
+            text = str(payload.get("text") or "")
+            if text:
+                recorder.artifact("result.txt", text)
+            recorder.finish(
+                outcome,
+                is_error=is_error,
+                stop_reason=stop_reason,
+                session_id=str(payload.get("session_id") or ""),
+                error=str(payload.get("error") or ""),
+            )
+        except Exception:  # noqa: BLE001 - ledger failure must not lose the turn result
+            pass
 
     def _on_event(self, event: Any) -> None:
         try:
             payload = event.model_dump() if hasattr(event, "model_dump") else dict(event)
         except Exception:  # noqa: BLE001
             payload = {"type": "status", "text": str(event)}
+        self._record_run_event(payload)
         self._queue.put(("event", payload))
 
     def _on_result(self, result: Any) -> None:
@@ -267,6 +335,7 @@ class DesktopAgentTurn:
     def _finish(self, payload: dict[str, Any]) -> None:
         if self._done:
             return
+        self._finish_runlog(payload)
         self._result = dict(payload)
         self._done = True
         self._queue.put(("done", dict(payload)))

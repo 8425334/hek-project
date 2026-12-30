@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .. import desktop_requests
+from .. import desktop_requests, operation_policy, oplog
 from .models import (
     PermissionDecision,
     PermissionRequest,
@@ -66,6 +66,47 @@ class DesktopPermissionBroker:
             message=message or "permission denied",
         )
 
+    def _record_policy(self, request: PermissionRequest, outcome: dict[str, Any]) -> None:
+        try:
+            oplog.record_operation(
+                self._root,
+                operation="agent.permission.policy",
+                status="ok",
+                extra={
+                    "tool_name": str(request.tool_name or "")[:200],
+                    "tier": str(outcome.get("tier") or ""),
+                    "decision": str(outcome.get("decision") or ""),
+                    "rule": str(outcome.get("rule") or ""),
+                },
+            )
+        except Exception:  # noqa: BLE001 - audit must never block permissions
+            pass
+
+    def _policy_decision(self, request: PermissionRequest) -> PermissionDecision | None:
+        """Apply the deterministic operation policy before queueing a prompt."""
+        try:
+            outcome = operation_policy.evaluate_policy(request.tool_name, request.input)
+        except operation_policy.OperationPolicyError as exc:
+            self._record_policy(request, {"decision": "deny", "tier": "", "rule": "invalid-policy"})
+            return self._deny(f"HEK operation policy is invalid: {exc}")
+        if not outcome.get("enabled"):
+            return None
+        decision = str(outcome.get("decision") or "ask")
+        if decision not in ("allow", "deny"):
+            return None
+        self._record_policy(request, outcome)
+        if decision == "allow":
+            option_id = operation_policy.allow_option_id(list(request.options))
+            return PermissionDecision(
+                option_id=option_id,
+                allowed=True,
+                message=f"Allowed by HEK operation policy ({outcome.get('tier')})",
+            )
+        reason = str(outcome.get("reason") or "denied by policy")
+        return self._deny(
+            f"Denied by HEK operation policy ({outcome.get('tier')}): {reason}"
+        )
+
     def build_params(self, request: PermissionRequest) -> dict[str, Any]:
         options: list[dict[str, Any]] = []
         for option in request.options:
@@ -92,6 +133,9 @@ class DesktopPermissionBroker:
     def __call__(self, request: PermissionRequest) -> PermissionDecision:
         if not self._session_id or not self._session_token:
             return self._deny("Desktop permission channel is unavailable")
+        policy_decision = self._policy_decision(request)
+        if policy_decision is not None:
+            return policy_decision
         try:
             record = desktop_requests.create_request(
                 self._root,

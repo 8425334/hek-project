@@ -98,7 +98,7 @@ class _FakeClaudeOptions:
         self.kwargs = dict(kwargs)
 
 
-def _fake_claude_sdk(*, deny: bool = False, error: bool = False):
+def _fake_claude_sdk(*, deny: bool = False, error: bool = False, command: str = "rm -rf /tmp/x"):
     captured: dict[str, object] = {}
 
     async def query(*, prompt: str, options: object):
@@ -106,7 +106,7 @@ def _fake_claude_sdk(*, deny: bool = False, error: bool = False):
         captured["options"] = options
         decision = await options.kwargs["can_use_tool"](
             "Bash",
-            {"command": "rm -rf /tmp/x"},
+            {"command": command},
             SimpleNamespace(title="Run shell command", description="dangerous"),
         )
         captured["decision"] = decision
@@ -872,6 +872,103 @@ class AgentTurnRunnerTests(unittest.TestCase):
         self.assertTrue(runner.wait(5))
         self.assertEqual(len(done), 1)
         self.assertEqual(done[0].stop_reason, "cancelled")
+
+
+class ClaudePolicyEnforcementTests(unittest.TestCase):
+    def _enable_policy(self) -> None:
+        from hek_core.engine import operation_policy
+
+        path = operation_policy.policy_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            "schema_version: 1\nenabled: true\nrules:\n"
+            "  read: allow\n  test: allow\n  local_write: allow\n"
+            "  commit: ask\n  merge: ask\n  deploy: deny\n",
+            encoding="utf-8",
+        )
+
+    def _run(self, *, command: str, decision: rt.PermissionDecision) -> tuple[rt.TurnResult, list[rt.PermissionRequest], dict]:
+        sdk, captured = _fake_claude_sdk(command=command)
+        driver = rt.ClaudeSdkDriver(sdk=sdk)
+        requests: list[rt.PermissionRequest] = []
+
+        async def scenario() -> rt.TurnResult:
+            async def request_permission(request: rt.PermissionRequest) -> rt.PermissionDecision:
+                requests.append(request)
+                return decision
+
+            return await driver.run(
+                rt.TurnRequest(
+                    root=".",
+                    agent_id="claude",
+                    prompt="hello",
+                    permission_mode="approve-all",
+                ),
+                emit=lambda _event: None,
+                request_permission=request_permission,
+            )
+
+        return asyncio.run(scenario()), requests, captured
+
+    def test_policy_denies_deploy_even_in_approve_all(self) -> None:
+        with isolated_env():
+            self._enable_policy()
+            _result, requests, captured = self._run(
+                command="git push origin main",
+                decision=rt.PermissionDecision(option_id="allow_once", allowed=True),
+            )
+            decision = captured["decision"]
+            self.assertEqual(getattr(decision, "behavior", ""), "deny")
+            self.assertIn("operation policy", getattr(decision, "message", ""))
+            self.assertEqual(requests, [])
+
+    def test_policy_ask_forces_permission_request_in_approve_all(self) -> None:
+        with isolated_env():
+            self._enable_policy()
+            _result, requests, captured = self._run(
+                command="git commit -m change",
+                decision=rt.PermissionDecision(option_id="allow_once", allowed=True),
+            )
+            self.assertEqual(len(requests), 1)
+            self.assertEqual(requests[0].tool_name, "Bash")
+            self.assertEqual(getattr(captured["decision"], "behavior", ""), "allow")
+
+
+class AcpHarnessHardeningTests(unittest.TestCase):
+    def test_terminate_process_tree_kills_process(self) -> None:
+        import os
+        import subprocess
+        import sys
+
+        from hek_core.engine.agent_runtime import acp_driver
+
+        async def scenario() -> None:
+            kwargs: dict = {}
+            if os.name == "nt":
+                kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            else:
+                kwargs["start_new_session"] = True
+            proc = await asyncio.create_subprocess_exec(
+                sys.executable,
+                "-c",
+                "import time; time.sleep(30)",
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+                **kwargs,
+            )
+            await asyncio.sleep(0.1)
+            self.assertIsNone(proc.returncode)
+            await acp_driver._terminate_process_tree(proc)
+            self.assertIsNotNone(proc.returncode)
+
+        asyncio.run(scenario())
+
+    def test_bridge_limits_are_bounded(self) -> None:
+        from hek_core.engine.agent_runtime import acp_driver
+
+        self.assertGreater(acp_driver.MAX_BRIDGE_LINE_BYTES, 0)
+        self.assertLessEqual(acp_driver.MAX_BRIDGE_MESSAGE_CHARS, 2_000_000)
+        self.assertLessEqual(acp_driver.MAX_BRIDGE_STDERR_BYTES, 1_000_000)
 
 
 if __name__ == "__main__":

@@ -139,6 +139,7 @@ class McpToolTests(unittest.TestCase):
             "hek_knowledge_set_status",
             "hek_knowledge_preflight",
             "hek_production_record",
+            "hek_code_map",
         }
         self.assertEqual(names, expected)
         # Desktop-GUI-only write operations and trimmed legacy/duplicate tools are not exposed.

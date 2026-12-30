@@ -201,11 +201,57 @@ gates:
       - sync
     hard_gate_default: true
     configurable: true
-    parameters: []
+    parameters:
+      - name: changed_only
+        type: boolean
+        default: false
+        description: Scan only files changed relative to the baseline ref
+      - name: baseline
+        type: string
+        default: HEAD
+        description: Git baseline ref used when changed_only is true
     path_scope: []
     runtime:
       type: builtin
       entry: common.secrets_scan
+      timeout: 300
+    tool_requirements: []
+    depends_on: []
+    conflicts: []
+    presets:
+      - standard
+      - regulated
+  - id: common.diff-quality
+    version: 1
+    title: Diff-scoped AI drift quality gate
+    description: Changed-files-only deterministic checks for hallucinated imports, floating async, syntax errors, duplicate blocks, complexity jumps and leaked secrets
+    domain: common
+    stacks: []
+    category: quality
+    status: stable
+    tier_default: normal
+    stages:
+      - review
+      - sync
+    hard_gate_default: true
+    configurable: true
+    parameters:
+      - name: baseline
+        type: string
+        default: HEAD
+        description: Git baseline ref that changed files are compared against
+      - name: fail_on
+        type: string
+        default: major
+        description: Lowest severity that blocks (blocker or major)
+      - name: exclude
+        type: list[string]
+        default: []
+        description: Project-relative glob patterns to exclude
+    path_scope: []
+    runtime:
+      type: builtin
+      entry: common.diff_quality
       timeout: 300
     tool_requirements: []
     depends_on: []

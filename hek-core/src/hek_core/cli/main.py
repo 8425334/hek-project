@@ -836,6 +836,39 @@ def cmd_support(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_eval(args: argparse.Namespace) -> int:
+    from ..engine import evaluation
+
+    try:
+        result = evaluation.run_evaluation(
+            getattr(args, "project", None) or ".",
+            args.manifest,
+            project=getattr(args, "project", None),
+            out_path=getattr(args, "out", None),
+            bundle_dir=getattr(args, "bundle", None),
+        )
+    except evaluation.EvaluationError as exc:
+        payload = envelope_error(
+            "eval.report",
+            str(exc),
+            error_code="eval.manifest-invalid",
+            status="blocked",
+            exit_code=2,
+        )
+        _emit(payload, bool(getattr(args, "json", False)), [str(exc)])
+        return 2
+    payload = _envelope("eval.report", result)
+    report = result.get("report") if isinstance(result.get("report"), dict) else {}
+    totals = report.get("totals") if isinstance(report.get("totals"), dict) else {}
+    lines = [f"{report.get('name', 'eval')}: {totals.get('passed', 0)}/{totals.get('tasks', 0)} tasks passed"]
+    for key in ("report_path", "bundle_path"):
+        value = result.get(key)
+        if value:
+            lines.append(str(value))
+    _emit(payload, bool(getattr(args, "json", False)), lines)
+    return 0
+
+
 def cmd_api(args: argparse.Namespace) -> int:
     from ..api.server import serve_stdio
 
@@ -1228,6 +1261,17 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common(support)
     support.add_argument("--output", default=None)
     support.set_defaults(handler=cmd_support)
+
+    eval_parser = sub.add_parser("eval", help="blind/heldout evaluation assets and reports")
+    eval_sub = eval_parser.add_subparsers(dest="eval_command")
+    p = eval_sub.add_parser("report", help="run an eval.yaml manifest and write a report/bundle")
+    p.add_argument("--manifest", required=True)
+    p.add_argument("--project", default=None)
+    p.add_argument("--out", default=None)
+    p.add_argument("--bundle", default=None)
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(handler=cmd_eval)
+    eval_parser.set_defaults(handler=lambda args: _missing_subcommand(args, "eval"))
 
     hook = sub.add_parser("hook", help="agent runtime governance hooks (invoked by installed Claude Code hooks)")
     hook_sub = hook.add_subparsers(dest="hook_command")

@@ -33,7 +33,7 @@ CLAUDE_SETTINGS_REL = (
 CLAUDE_PRE_TOOL_COMMAND = "hek hook claude-pre-tool"
 CLAUDE_STOP_COMMAND = "hek hook claude-stop"
 CLAUDE_HOOK_PREFIX = "hek hook claude"
-PRE_TOOL_MATCHER = "Write|Edit|MultiEdit|NotebookEdit"
+PRE_TOOL_MATCHER = "Write|Edit|MultiEdit|NotebookEdit|Bash"
 
 
 def _hook_specs() -> dict[str, list[dict[str, Any]]]:

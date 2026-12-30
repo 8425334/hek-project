@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from ...contracts import validate
+from ...kernel.paths import PathSafetyError, normalize_posix
 
 REFLECTION_FILES = {
     "design": "requirement-reflection.json",
@@ -67,6 +68,105 @@ def _diag(code: str, message: str, *, remedy: str | None = None) -> dict[str, An
     if remedy:
         item["remedy"] = remedy
     return item
+
+
+def _verify_finding_evidence(root: Path, findings: list[Any]) -> list[dict[str, Any]]:
+    """Verify optional finding evidence references against workspace files."""
+    diagnostics: list[dict[str, Any]] = []
+    for finding in findings:
+        if not isinstance(finding, dict):
+            continue
+        finding_id = str(finding.get("id") or "?")
+        evidence = finding.get("evidence")
+        if evidence is None:
+            continue
+        if not isinstance(evidence, list):
+            diagnostics.append(
+                _diag(
+                    "reflection.evidence-invalid",
+                    f"finding {finding_id} evidence must be an array",
+                )
+            )
+            continue
+        for index, item in enumerate(evidence):
+            if not isinstance(item, dict) or not isinstance(item.get("path"), str):
+                diagnostics.append(
+                    _diag(
+                        "reflection.evidence-invalid",
+                        f"finding {finding_id} evidence[{index}] requires a path",
+                    )
+                )
+                continue
+            raw_path = str(item.get("path") or "").strip()
+            try:
+                relative = normalize_posix(raw_path)
+            except PathSafetyError:
+                diagnostics.append(
+                    _diag(
+                        "reflection.evidence-invalid",
+                        f"finding {finding_id} evidence path is not project-relative: {raw_path!r}",
+                    )
+                )
+                continue
+            if not relative or Path(relative).is_absolute():
+                diagnostics.append(
+                    _diag(
+                        "reflection.evidence-invalid",
+                        f"finding {finding_id} evidence path is not project-relative: {raw_path!r}",
+                    )
+                )
+                continue
+            target = root / relative
+            try:
+                resolved_root = root.resolve()
+                resolved_target = target.resolve()
+                resolved_target.relative_to(resolved_root)
+            except (OSError, ValueError):
+                diagnostics.append(
+                    _diag(
+                        "reflection.evidence-invalid",
+                        f"finding {finding_id} evidence path escapes the project: {relative}",
+                    )
+                )
+                continue
+            if target.is_symlink() or not target.is_file():
+                diagnostics.append(
+                    _diag(
+                        "reflection.evidence-missing",
+                        f"finding {finding_id} evidence file is missing: {relative}",
+                        remedy="Reference an existing project-relative file or remove the stale evidence entry",
+                    )
+                )
+                continue
+            try:
+                text = target.read_text(encoding="utf-8", errors="replace")
+            except OSError as exc:
+                diagnostics.append(
+                    _diag(
+                        "reflection.evidence-missing",
+                        f"finding {finding_id} evidence file is unreadable: {relative} ({exc})",
+                    )
+                )
+                continue
+            line_value = item.get("line")
+            if isinstance(line_value, int) and not isinstance(line_value, bool) and line_value > 0:
+                line_count = len(text.splitlines()) or 1
+                if line_value > line_count:
+                    diagnostics.append(
+                        _diag(
+                            "reflection.evidence-invalid",
+                            f"finding {finding_id} evidence line {line_value} is beyond {relative} ({line_count} lines)",
+                        )
+                    )
+            excerpt = item.get("excerpt")
+            if isinstance(excerpt, str) and excerpt and excerpt not in text:
+                diagnostics.append(
+                    _diag(
+                        "reflection.evidence-invalid",
+                        f"finding {finding_id} evidence excerpt was not found in {relative}",
+                    )
+                )
+    return diagnostics
 
 
 def validate_reflection(
@@ -173,6 +273,16 @@ def validate_reflection(
             "status": "invalid",
             "path": relative,
             "diagnostics": [_diag("reflection.invalid", f"{relative} has duplicate finding ids")],
+        }
+    evidence_diagnostics = _verify_finding_evidence(root, findings)
+    if evidence_diagnostics:
+        return {
+            "ok": False,
+            "stage": stage,
+            "status": "invalid",
+            "path": relative,
+            "expected_digest": reflection_digest(root, change_id, stage),
+            "diagnostics": evidence_diagnostics,
         }
     expected_digest = reflection_digest(root, change_id, stage)
     if str(payload.get("reviewed_digest")) != expected_digest:

@@ -42,12 +42,12 @@ def _python_project(directory: Path) -> Path:
 class GateCatalogTests(unittest.TestCase):
     def test_packages_and_full_gate_list(self) -> None:
         items = manifests()
-        self.assertEqual(len(items), 76)
-        self.assertEqual(len({item["id"] for item in items}), 76)
+        self.assertEqual(len(items), 77)
+        self.assertEqual(len({item["id"] for item in items}), 77)
         by_group = {}
         for item in items:
             by_group.setdefault(item["domain"], []).append(item)
-        self.assertEqual(len(by_group["common"]), 8)
+        self.assertEqual(len(by_group["common"]), 9)
         self.assertEqual(len(by_group["backend"]), 34)
         self.assertEqual(len(by_group["frontend"]), 34)
         java = [item for item in items if item["domain"] == "backend" and "java" in item["stacks"]]
@@ -67,7 +67,7 @@ class GateCatalogTests(unittest.TestCase):
         self.assertEqual(payload["total_gates"], 20)
         self.assertTrue(all("java" in gate["id"] for gate in payload["groups"][0]["gates"]))
         common = catalog(group="common")
-        self.assertEqual(common["total_gates"], 8)
+        self.assertEqual(common["total_gates"], 9)
         vue = catalog(group="frontend", stack="vue")
         self.assertTrue(all(gate["id"].startswith("frontend.vue.") for gate in vue["groups"][0]["gates"]))
         with self.assertRaises(CatalogError):

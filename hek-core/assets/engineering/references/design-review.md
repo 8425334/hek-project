@@ -30,7 +30,7 @@ The gate runs at review/sync stages; it checks structure, not whether the design
 
 ## Resolving open decisions
 
-When the user asks to be grilled/stress-test the plan or material design branches stay unresolved before confirmation, apply `references/plan-grill.md` (opt-in, read-only interrogation inside the active phase). Record each resolved branch as a `D<n>` decision with its rejected alternatives, and each deferred or accepted-assumption item as an open question, a `C<n>` confirmation item, or a `reflection.v1` `open_question` finding where the profile requires reflection. Grilling never replaces explicit developer confirmation.
+When the user asks to be grilled/stress-test the plan or material design branches stay unresolved before confirmation, apply `references/plan-grill.md` (opt-in, read-only interrogation inside the active phase). Record each resolved branch as a `D<n>` decision with its rejected alternatives, and each deferred or accepted-assumption item as an open question, a `C<n>` confirmation item, or a `reflection.v1` `open_question` finding where the profile requires reflection. Attach project-relative `evidence` file/line references to reflection findings that depend on repository facts (Core verifies they exist). Grilling never replaces explicit developer confirmation; review-stage judgments must not be self-approved with the same model where an independent review model is available.
 
 ## Diagram rules
 

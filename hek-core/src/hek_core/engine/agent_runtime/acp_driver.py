@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from ...config import assets_root
+from .. import operation_policy
 from .base import (
     AgentDriver,
     DriverUnavailable,
@@ -44,6 +45,48 @@ from .models import (
 )
 
 _OPTION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+MAX_BRIDGE_LINE_BYTES = 1024 * 1024
+MAX_BRIDGE_MESSAGES = 20000
+MAX_BRIDGE_MESSAGE_CHARS = 1_000_000
+MAX_BRIDGE_STDERR_BYTES = 256 * 1024
+_MAX_STDERR_LINE_CHARS = 4000
+
+
+async def _terminate_process_tree(proc: Any) -> None:
+    """Terminate a bridge process and its child tree, then wait briefly."""
+    if proc.returncode is not None:
+        return
+    pid = getattr(proc, "pid", None)
+    if isinstance(pid, int) and pid > 0:
+        if os.name == "nt":
+            with suppress(Exception):
+                killer = await asyncio.create_subprocess_exec(
+                    "taskkill",
+                    "/T",
+                    "/F",
+                    "/PID",
+                    str(pid),
+                    stdout=asyncio.subprocess.DEVNULL,
+                    stderr=asyncio.subprocess.DEVNULL,
+                )
+                await asyncio.wait_for(killer.wait(), timeout=5.0)
+        else:
+            import signal
+
+            with suppress(Exception):
+                child_group = os.getpgid(pid)
+                if child_group != os.getpgid(0):
+                    os.killpg(child_group, signal.SIGKILL)
+                else:
+                    proc.kill()
+    with suppress(Exception):
+        await asyncio.wait_for(proc.wait(), timeout=3.0)
+    if proc.returncode is None:
+        with suppress(Exception):
+            proc.kill()
+        with suppress(Exception):
+            await asyncio.wait_for(proc.wait(), timeout=2.0)
 
 
 def _safe_option_ids(raw_values: list[str]) -> list[str]:
@@ -783,6 +826,13 @@ class AcpDriver(AgentDriver):
             {str(k): str(v) for k, v in request.session_env.items()}
         )
         hek_command = shutil.which("hek") or "hek"
+        try:
+            operation_policy_enabled = bool(
+                operation_policy.load_policy().get("enabled")
+            )
+        except operation_policy.OperationPolicyError:
+            # Fail closed: let the permission broker reject with the policy error.
+            operation_policy_enabled = True
         start_payload = {
             "type": "start",
             "agent": self._agent_id or agent_id,
@@ -797,6 +847,7 @@ class AcpDriver(AgentDriver):
             "permissionMode": normalize_permission_mode(
                 request.permission_mode
             ),
+            "operationPolicy": operation_policy_enabled,
             "mcpServer": {
                 "name": "hek",
                 "command": hek_command,
@@ -809,6 +860,8 @@ class AcpDriver(AgentDriver):
             subprocess_kwargs["creationflags"] = getattr(
                 subprocess, "CREATE_NO_WINDOW", 0
             )
+        else:
+            subprocess_kwargs["start_new_session"] = True
         try:
             proc = await asyncio.create_subprocess_exec(
                 node,
@@ -819,6 +872,7 @@ class AcpDriver(AgentDriver):
                 stderr=asyncio.subprocess.PIPE,
                 cwd=request.root or None,
                 env=merged_env,
+                limit=MAX_BRIDGE_LINE_BYTES,
                 **subprocess_kwargs,
             )
         except Exception as exc:  # noqa: BLE001 - structured turn error
@@ -831,7 +885,10 @@ class AcpDriver(AgentDriver):
             asyncio.get_running_loop().create_future()
         )
         message_parts: list[str] = []
+        message_chars = 0
         stderr_lines: list[str] = []
+        stderr_bytes = 0
+        protocol_errors: list[str] = []
         request_tasks: set[asyncio.Task[None]] = set()
 
         async def send(payload: dict[str, Any]) -> None:
@@ -890,15 +947,24 @@ class AcpDriver(AgentDriver):
                 )
 
         async def read_stderr() -> None:
+            nonlocal stderr_bytes
             stderr = proc.stderr
             if stderr is None:
                 return
             while True:
-                line = await stderr.readline()
+                try:
+                    line = await stderr.readline()
+                except ValueError:
+                    break
                 if not line:
                     break
+                if stderr_bytes >= MAX_BRIDGE_STDERR_BYTES:
+                    continue
                 text = line.decode("utf-8", "replace").rstrip("\r\n")
+                if len(text) > _MAX_STDERR_LINE_CHARS:
+                    text = text[:_MAX_STDERR_LINE_CHARS] + "…[truncated]"
                 if text:
+                    stderr_bytes += len(text)
                     stderr_lines.append(text)
                     if len(stderr_lines) > 40:
                         del stderr_lines[: len(stderr_lines) - 40]
@@ -906,6 +972,7 @@ class AcpDriver(AgentDriver):
         stderr_task = asyncio.create_task(read_stderr())
 
         async def read_stdout() -> None:
+            nonlocal message_chars
             stdout = proc.stdout
             if stdout is None:
                 if not result_future.done():
@@ -913,9 +980,18 @@ class AcpDriver(AgentDriver):
                         {"type": "exit", "code": proc.returncode, "stderr": ""}
                     )
                 return
+            message_count = 0
             while True:
-                line = await stdout.readline()
+                try:
+                    line = await stdout.readline()
+                except ValueError:
+                    protocol_errors.append("bridge output line exceeded the maximum size")
+                    break
                 if not line:
+                    break
+                message_count += 1
+                if message_count > MAX_BRIDGE_MESSAGES:
+                    protocol_errors.append("bridge output exceeded the maximum event count")
                     break
                 try:
                     msg = json.loads(line.decode("utf-8", "replace"))
@@ -931,7 +1007,12 @@ class AcpDriver(AgentDriver):
                     if agent_event is None:
                         continue
                     if agent_event.type == "message":
-                        message_parts.append(agent_event.text)
+                        if message_chars < MAX_BRIDGE_MESSAGE_CHARS:
+                            chunk = agent_event.text[
+                                : max(0, MAX_BRIDGE_MESSAGE_CHARS - message_chars)
+                            ]
+                            message_parts.append(chunk)
+                            message_chars += len(chunk)
                     with suppress(Exception):
                         emit(agent_event)
                 elif kind == "permission_request":
@@ -943,7 +1024,9 @@ class AcpDriver(AgentDriver):
                     request_tasks.add(task)
                     task.add_done_callback(request_tasks.discard)
                 elif kind == "result":
-                    if not result_future.done():
+                    if result_future.done():
+                        protocol_errors.append("duplicate result event from acpx bridge")
+                    else:
                         result_future.set_result(msg)
             if not result_future.done():
                 try:
@@ -952,13 +1035,23 @@ class AcpDriver(AgentDriver):
                     )
                 except Exception:  # noqa: BLE001 - best effort stderr drain
                     pass
-                result_future.set_result(
-                    {
-                        "type": "exit",
-                        "code": proc.returncode,
-                        "stderr": "\n".join(stderr_lines[-5:]),
-                    }
-                )
+                if protocol_errors:
+                    result_future.set_result(
+                        {
+                            "type": "protocol_error",
+                            "errors": list(protocol_errors),
+                            "code": proc.returncode,
+                            "stderr": "\n".join(stderr_lines[-5:]),
+                        }
+                    )
+                else:
+                    result_future.set_result(
+                        {
+                            "type": "exit",
+                            "code": proc.returncode,
+                            "stderr": "\n".join(stderr_lines[-5:]),
+                        }
+                    )
 
         stdout_task = asyncio.create_task(read_stdout())
 
@@ -989,10 +1082,7 @@ class AcpDriver(AgentDriver):
             with suppress(Exception):
                 await asyncio.wait_for(proc.wait(), timeout=2.0)
             if proc.returncode is None:
-                with suppress(Exception):
-                    proc.kill()
-            with suppress(Exception):
-                await proc.wait()
+                await _terminate_process_tree(proc)
             raise
         except Exception as exc:  # noqa: BLE001 - structured turn error
             return TurnResult(
@@ -1005,10 +1095,7 @@ class AcpDriver(AgentDriver):
             with suppress(Exception):
                 await asyncio.wait_for(proc.wait(), timeout=5.0)
             if proc.returncode is None:
-                with suppress(Exception):
-                    proc.kill()
-                with suppress(Exception):
-                    await proc.wait()
+                await _terminate_process_tree(proc)
             for task in list(request_tasks):
                 task.cancel()
             if permission_task is not None:
@@ -1024,6 +1111,19 @@ class AcpDriver(AgentDriver):
             )
 
         final_text = "".join(message_parts).strip()
+        if protocol_errors or result_msg.get("type") == "protocol_error":
+            errors = list(protocol_errors)
+            if not errors and isinstance(result_msg.get("errors"), list):
+                errors = [str(item) for item in result_msg.get("errors") or []]
+            stderr_text = str(result_msg.get("stderr") or "").strip()
+            detail = "; ".join(errors) or "invalid bridge protocol"
+            if stderr_text:
+                detail = f"{detail}: {stderr_text}"
+            return TurnResult(
+                text=final_text,
+                is_error=True,
+                error=f"acpx bridge protocol error: {detail}",
+            )
         if result_msg.get("type") == "exit":
             code = result_msg.get("code")
             error = f"acpx bridge exited unexpectedly ({code})"

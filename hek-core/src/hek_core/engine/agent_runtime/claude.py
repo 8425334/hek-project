@@ -12,6 +12,7 @@ import os
 import shutil
 from typing import Any
 
+from .. import operation_policy
 from .base import AgentDriver, DriverUnavailable, EventEmitter, PermissionCallback
 from .models import (
     AgentEvent,
@@ -175,14 +176,36 @@ class ClaudeSdkDriver(AgentDriver):
                 return sdk.PermissionResultAllow(
                     updated_input={**dict(tool_input or {}), "answers": answers}
                 )
+            try:
+                policy = operation_policy.evaluate_policy(
+                    str(tool_name or ""), _safe_dict(tool_input)
+                )
+            except operation_policy.OperationPolicyError as exc:
+                return sdk.PermissionResultDeny(
+                    message=f"HEK operation policy is invalid: {exc}"
+                )
+            policy_decision = (
+                str(policy.get("decision") or "ask") if policy.get("enabled") else ""
+            )
+            if policy_decision == "deny":
+                return sdk.PermissionResultDeny(
+                    message=(
+                        f"Denied by HEK operation policy ({policy.get('tier')}): "
+                        f"{policy.get('reason')}"
+                    )
+                )
             mode = normalize_permission_mode(request.permission_mode)
-            if mode == "approve-all":
-                return sdk.PermissionResultAllow()
             if mode == "deny-all":
                 return sdk.PermissionResultDeny(
                     message="Denied by HEK permission mode (--deny-all)"
                 )
-            if mode == "approve-reads" and str(tool_name or "") in _CLAUDE_READ_ONLY_TOOLS:
+            if mode == "approve-all" and policy_decision != "ask":
+                return sdk.PermissionResultAllow()
+            if (
+                mode == "approve-reads"
+                and str(tool_name or "") in _CLAUDE_READ_ONLY_TOOLS
+                and policy_decision != "ask"
+            ):
                 return sdk.PermissionResultAllow()
             title = str(getattr(context, "title", "") or "").strip()
             description = str(getattr(context, "description", "") or "").strip()

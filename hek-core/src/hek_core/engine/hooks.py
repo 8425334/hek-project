@@ -63,10 +63,24 @@ def run_claude_pre_tool(stdin_text: str) -> tuple[int, str, str]:
         payload = _parse_payload(stdin_text)
     except (ValueError, json.JSONDecodeError):
         return 0, "", ""
-    if payload.get("tool_name") not in WRITE_TOOLS:
+    tool_name = str(payload.get("tool_name") or "")
+    tool_input_value = payload.get("tool_input")
+    tool_input = tool_input_value if isinstance(tool_input_value, dict) else {}
+    try:
+        from . import operation_policy
+
+        policy = operation_policy.evaluate_policy(tool_name, tool_input)
+    except Exception as exc:  # noqa: BLE001 - policy boundary fails closed
+        return 2, "", f"HEK operation policy is invalid: {exc}\n"
+    if policy.get("enabled") and policy.get("decision") == "deny":
+        message = (
+            f"HEK operation policy denied this tool call ({policy.get('tier')}): "
+            f"{policy.get('reason')}\n"
+        )
+        return 2, "", message
+    if tool_name not in WRITE_TOOLS:
         return 0, "", ""
-    tool_input = payload.get("tool_input")
-    if not isinstance(tool_input, dict):
+    if not isinstance(tool_input_value, dict):
         return 0, "", ""
     raw_path = tool_input.get("file_path") or tool_input.get("notebook_path")
     if not isinstance(raw_path, str) or not raw_path:
