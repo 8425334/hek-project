@@ -10,8 +10,10 @@ auto-promotes it into those layers.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -434,9 +436,104 @@ def get_knowledge(
     return _error("knowledge.not-found", f"knowledge entry not found: {value}")
 
 
-def _excerpt(body: str) -> str:
+_CJK_CHUNK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+|[^\W_]+")
+_K1 = 1.2
+_B = 0.75
+_FIELD_WEIGHTS = (
+    ("title", 3.0),
+    ("id", 2.0),
+    ("tags", 4.0),
+    ("paths", 3.5),
+    ("body", 1.0),
+)
+
+
+def _normalize_text(value: object) -> str:
+    return unicodedata.normalize("NFKC", str(value or "")).lower()
+
+
+def _tokenize(value: object) -> list[str]:
+    """Deterministic English + CJK-bigram tokenizer (no external NLP deps)."""
+    text = _normalize_text(value)
+    tokens: list[str] = []
+    for match in _CJK_CHUNK_RE.finditer(text):
+        chunk = match.group(0)
+        if not chunk:
+            continue
+        if _is_cjk_chunk(chunk):
+            if len(chunk) == 1:
+                tokens.append(chunk)
+            else:
+                tokens.extend(
+                    chunk[index : index + 2] for index in range(len(chunk) - 1)
+                )
+        else:
+            tokens.append(chunk)
+    return tokens
+
+
+def _is_cjk_chunk(chunk: str) -> bool:
+    first = ord(chunk[0])
+    return (
+        0x3400 <= first <= 0x4DBF
+        or 0x4E00 <= first <= 0x9FFF
+        or 0xF900 <= first <= 0xFAFF
+    )
+
+
+def _entry_search_fields(entry: dict[str, Any]) -> dict[str, list[str]]:
+    return {
+        "title": _tokenize(entry.get("title") or ""),
+        "id": _tokenize(entry.get("id") or ""),
+        "tags": _tokenize(" ".join(str(item) for item in entry.get("tags") or [])),
+        "paths": _tokenize(" ".join(str(item) for item in entry.get("paths") or [])),
+        "body": _tokenize(entry.get("body") or ""),
+    }
+
+
+def _entry_phrase_text(entry: dict[str, Any]) -> str:
+    return " ".join(
+        [
+            str(entry.get("id") or ""),
+            str(entry.get("title") or ""),
+            *[str(item) for item in entry.get("tags") or []],
+            *[str(item) for item in entry.get("paths") or []],
+            str(entry.get("body") or ""),
+        ]
+    )
+
+
+def _find_any(text: str, needles: list[str]) -> int:
+    lowered = _normalize_text(text)
+    positions = [
+        lowered.find(_normalize_text(needle))
+        for needle in needles
+        if str(needle or "").strip()
+    ]
+    valid = [index for index in positions if index >= 0]
+    return min(valid) if valid else -1
+
+
+def _excerpt(body: str, terms: list[str] | tuple[str, ...] = ()) -> str:
     text = re.sub(r"\s+", " ", body).strip()
-    return text[:MAX_EXCERPT]
+    if len(text) <= MAX_EXCERPT:
+        return text
+    needles = [str(item) for item in terms or () if str(item or "").strip()]
+    position = _find_any(text, needles)
+    if position < 0:
+        return text[:MAX_EXCERPT]
+    prefix_len = 1 if position > MAX_EXCERPT // 3 else 0
+    start = max(0, position - max(0, (MAX_EXCERPT - prefix_len) // 3))
+    end = min(len(text), start + MAX_EXCERPT - prefix_len)
+    suffix_len = 1 if end < len(text) else 0
+    if suffix_len and end - start > MAX_EXCERPT - prefix_len - suffix_len:
+        end = start + MAX_EXCERPT - prefix_len - suffix_len
+    snippet = text[start:end].strip()
+    if start > 0:
+        snippet = "…" + snippet
+    if end < len(text):
+        snippet = snippet + "…"
+    return snippet[:MAX_EXCERPT]
 
 
 def _match_paths(target: str, prefixes: list[str]) -> list[str]:
@@ -459,7 +556,13 @@ def search_knowledge(
     limit: int = DEFAULT_LIMIT,
     include_global: bool = True,
 ) -> dict[str, Any]:
-    """Deterministically search active advisory knowledge entries."""
+    """Deterministically search active advisory knowledge entries.
+
+    Retrieval is lexical and explainable: a small NFKC-normalized tokenizer
+    handles English words and CJK character bigrams, then BM25-style scoring
+    boosts matches in title/id/tags/paths over body text. Existing keyword,
+    path, kind and scope filters (and their ``basis`` strings) are preserved.
+    """
     root = Path(root)
     words = [str(item).strip().lower() for item in keywords or () if str(item).strip()]
     normalized_paths, path_errors, unsafe = _normalize_paths(list(paths or ()))
@@ -482,23 +585,108 @@ def search_knowledge(
     entries, diagnostics, scope_error = _collect_entries(root, include_global=include_global, scope=scope_text)
     if scope_error:
         return _error("knowledge.invalid", scope_error)
+    active_entries = [entry for entry in entries if entry.get("status") == "active"]
     query_active = bool(words or normalized_paths or kind_list or scope_text)
-    matched: list[dict[str, Any]] = []
-    for entry in entries:
-        if entry.get("status") != "active":
-            continue
+    if not query_active:
+        matched = [
+            {
+                **_public(entry),
+                "excerpt": _excerpt(str(entry.get("body") or "")),
+                "basis": ["all"],
+            }
+            for entry in active_entries[:limit_value]
+        ]
+        return _ok(
+            query={"keywords": words, "paths": normalized_paths, "kinds": kind_list, "scope": scope_text, "limit": limit_value},
+            entries=matched,
+            count=len(matched),
+            no_match=False,
+            diagnostics=diagnostics,
+        )
+
+    word_phrases = [_normalize_text(word) for word in words]
+    word_tokens = [_tokenize(word) for word in words]
+    query_tokens: list[str] = []
+    for tokens in word_tokens:
+        for token in tokens:
+            if token not in query_tokens:
+                query_tokens.append(token)
+
+    prepared: list[dict[str, Any]] = []
+    document_frequency: dict[str, int] = {token: 0 for token in query_tokens}
+    for index, entry in enumerate(active_entries):
+        fields = _entry_search_fields(entry)
+        all_tokens = set().union(*[set(tokens) for tokens in fields.values()]) if fields else set()
+        phrase_text = _normalize_text(_entry_phrase_text(entry))
+        matched_words: list[str] = []
+        for word, phrase, tokens in zip(words, word_phrases, word_tokens):
+            if phrase and phrase in phrase_text:
+                matched_words.append(word)
+            elif tokens and all(token in all_tokens for token in tokens):
+                matched_words.append(word)
+        for token in query_tokens:
+            if token in all_tokens:
+                document_frequency[token] = document_frequency.get(token, 0) + 1
+        prepared.append(
+            {
+                "entry": entry,
+                "index": index,
+                "fields": fields,
+                "phrase_text": phrase_text,
+                "matched_words": matched_words,
+            }
+        )
+
+    class_count = max(1, len(prepared))
+    field_lengths: dict[str, list[int]] = {
+        name: [len(item["fields"][name]) for item in prepared] or [0]
+        for name, _weight in _FIELD_WEIGHTS
+    }
+    avg_lengths: dict[str, float] = {
+        name: max(1.0, sum(lengths) / max(1, len(lengths)))
+        for name, lengths in field_lengths.items()
+    }
+
+    def _bm25_score(item: dict[str, Any]) -> float:
+        fields = item["fields"]
+        token_counts: dict[str, dict[str, int]] = {}
+        for name, _weight in _FIELD_WEIGHTS:
+            counts: dict[str, int] = {}
+            for token in fields.get(name, []):
+                counts[token] = counts.get(token, 0) + 1
+            token_counts[name] = counts
+        score = 0.0
+        for token in query_tokens:
+            df = document_frequency.get(token, 0)
+            if df <= 0:
+                continue
+            idf = math.log(1.0 + (class_count - df + 0.5) / (df + 0.5))
+            tf_weighted = 0.0
+            for name, weight in _FIELD_WEIGHTS:
+                frequency = token_counts[name].get(token, 0)
+                if not frequency:
+                    continue
+                length_norm = 1.0 - _B + _B * (
+                    len(fields.get(name, [])) / avg_lengths[name]
+                )
+                tf_weighted += weight * (frequency / max(0.2, length_norm))
+            if tf_weighted > 0:
+                score += idf * (tf_weighted * (_K1 + 1.0)) / (tf_weighted + _K1)
+        # Reward exact phrase hits and metadata/path criteria without changing
+        # the public response shape.
+        for word, phrase in zip(words, word_phrases):
+            if phrase and word in item["matched_words"] and phrase in item["phrase_text"]:
+                score += 1.0
+        return score
+
+    scored: list[dict[str, Any]] = []
+    for item in prepared:
+        entry = item["entry"]
         basis: list[str] = []
-        if words:
-            haystack = " ".join(
-                [str(entry.get("title") or "")]
-                + [str(item) for item in entry.get("tags") or []]
-                + [str(entry.get("body") or "")]
-            ).lower()
-            hits = [word for word in words if word in haystack]
-            if hits:
-                basis.append("keyword:" + ",".join(hits))
+        if item["matched_words"]:
+            basis.append("keyword:" + ",".join(item["matched_words"]))
         if normalized_paths:
-            entry_paths = [str(item) for item in entry.get("paths") or []]
+            entry_paths = [str(path) for path in entry.get("paths") or []]
             path_hits: list[str] = []
             for target in normalized_paths:
                 for hit in _match_paths(target, entry_paths):
@@ -510,17 +698,33 @@ def search_knowledge(
             basis.append("kind:" + str(entry.get("kind")))
         if scope_text and entry.get("scope") == scope_text:
             basis.append("scope:" + scope_text)
-        if query_active and not basis:
+        if not basis:
             continue
-        matched.append(
-            {
-                **_public(entry),
-                "excerpt": _excerpt(str(entry.get("body") or "")),
-                "basis": basis or ["all"],
-            }
-        )
-        if len(matched) >= limit_value:
-            break
+        score = _bm25_score(item) if item["matched_words"] else 0.0
+        if any(part.startswith("keyword:") for part in basis):
+            # Phrase-only matches (e.g. single CJK char or punctuation) still
+            # rank below actual BM25 hits but remain retrievable.
+            score += 0.05
+        if any(part.startswith("path:") for part in basis):
+            score += 4.0
+        if any(part.startswith("kind:") for part in basis):
+            score += 1.0
+        if any(part.startswith("scope:") for part in basis):
+            score += 1.0
+        scored.append({**item, "basis": basis, "score": score})
+
+    scored.sort(key=lambda item: (-float(item["score"]), int(item["index"])))
+    excerpt_terms = [*word_phrases, *query_tokens]
+    matched = [
+        {
+            **_public(item["entry"]),
+            "excerpt": _excerpt(
+                str(item["entry"].get("body") or ""), excerpt_terms
+            ),
+            "basis": item["basis"],
+        }
+        for item in scored[:limit_value]
+    ]
     return _ok(
         query={"keywords": words, "paths": normalized_paths, "kinds": kind_list, "scope": scope_text, "limit": limit_value},
         entries=matched,
@@ -671,6 +875,153 @@ def add_knowledge(
         entry=_public(result_entry),
         path=_entry_file("project", entry_id),
         idempotent=False,
+    )
+
+
+def save_knowledge(
+    root: Path | str,
+    *,
+    scope: str = "project",
+    id: str,
+    title: str,
+    kind: str,
+    content: str,
+    status: str = "draft",
+    tags: list[str] | tuple[str, ...] | None = None,
+    paths: list[str] | tuple[str, ...] | None = None,
+    source: str = "",
+    overwrite: bool = False,
+    confirm: bool = False,
+) -> dict[str, Any]:
+    """User-owned Desktop management write for project/global knowledge.
+
+    Unlike the governed ``add_knowledge`` MCP channel (project drafts only),
+    this supports global entries and preserves the explicitly selected status.
+    It is intended for the Desktop user UI and is not exposed through MCP,
+    CLI or API tool channels.  Overwriting an existing file requires both
+    ``overwrite=True`` and ``confirm=True``.
+    """
+
+    scope_text = str(scope or "project").strip().lower()
+    if scope_text not in ("project", "global"):
+        return _error("knowledge.invalid", "scope must be one of: project, global")
+    entry_id = str(id or "").strip()
+    if not _ID_RE.match(entry_id):
+        return _error(
+            "knowledge.path-unsafe",
+            "knowledge id must be a lowercase slug (a-z, 0-9, '-', max 64 chars)",
+        )
+    if not isinstance(title, str) or not title.strip():
+        return _error("knowledge.invalid", "title is required")
+    title_text = title.strip()
+    if len(title_text) > MAX_TITLE_CHARS:
+        return _error("knowledge.invalid", f"title exceeds {MAX_TITLE_CHARS} chars")
+    if kind not in KINDS:
+        return _error("knowledge.invalid", "kind must be one of: " + ", ".join(KINDS))
+    target_status = str(status or "").strip()
+    if target_status not in STATUSES:
+        return _error(
+            "knowledge.invalid",
+            "status must be one of: " + ", ".join(STATUSES),
+        )
+    if not isinstance(content, str) or not content.strip():
+        return _error("knowledge.invalid", "content is required")
+    body = content.strip()
+    if len(body.encode("utf-8")) > MAX_BODY_BYTES:
+        return _error("knowledge.invalid", f"content exceeds {MAX_BODY_BYTES} bytes")
+    tag_list, tag_errors = _normalize_str_list(
+        tags, limit=MAX_TAGS, max_chars=MAX_TAG_CHARS, field="tags"
+    )
+    if tag_errors:
+        return _error("knowledge.invalid", "; ".join(tag_errors))
+    path_list, path_errors, unsafe = _normalize_paths(paths)
+    if unsafe:
+        return _error("knowledge.path-unsafe", "; ".join(path_errors) or "paths are unsafe")
+    if path_errors:
+        return _error("knowledge.invalid", "; ".join(path_errors))
+    source_text = str(source or "").strip()
+    if len(source_text) > MAX_SOURCE_CHARS:
+        return _error(
+            "knowledge.invalid", f"source exceeds {MAX_SOURCE_CHARS} chars"
+        )
+
+    if scope_text == "project":
+        root_path = Path(root)
+        store_root = root_path
+        target = root_path / KNOWLEDGE_REL / f"{entry_id}.md"
+    else:
+        root_path = Path(root)
+        store_root = Path(global_dir())
+        target = store_root / GLOBAL_KNOWLEDGE_DIR / f"{entry_id}.md"
+    try:
+        ensured = ensure_safe_target(store_root, target)
+    except PathSafetyError as exc:
+        return _error("knowledge.path-unsafe", str(exc))
+
+    existing: dict[str, Any] | None = None
+    existing_raw: dict[str, Any] | None = None
+    if ensured.exists() or ensured.is_symlink():
+        if ensured.is_symlink() or not ensured.is_file():
+            return _error(
+                "knowledge.path-unsafe",
+                f"knowledge target is not a regular file: {entry_id}",
+            )
+        try:
+            existing, _problems = _parse_entry_text(
+                ensured.read_text(encoding="utf-8"), entry_id, scope_text
+            )
+        except (OSError, UnicodeDecodeError):
+            existing = None
+        if existing is not None and isinstance(existing.get("raw"), dict):
+            existing_raw = dict(existing["raw"])
+        if not overwrite:
+            return _error(
+                "knowledge.exists",
+                f"knowledge entry already exists: {entry_id}",
+                remedy="Use overwrite=true and confirm=true to update an existing entry",
+            )
+        if not confirm:
+            return _error(
+                "knowledge.confirm-required",
+                "overwriting an existing knowledge entry requires confirm=true after user approval",
+                remedy="Ask the user, then retry with confirm=true",
+            )
+
+    now = utc_now()
+    existing_source = str((existing or {}).get("source") or (existing_raw or {}).get("source") or "").strip()
+    final_source = source_text or existing_source or "user"
+    created = (
+        str((existing or {}).get("created_at") or (existing_raw or {}).get("created_at") or "").strip()
+        or now
+    )
+    meta: dict[str, Any] = dict(existing_raw or {})
+    meta.update(
+        {
+            "id": entry_id,
+            "title": title_text,
+            "kind": kind,
+            "status": target_status,
+            "tags": tag_list,
+            "paths": path_list,
+            "source": final_source,
+            "created_at": created,
+            "updated_at": now,
+        }
+    )
+    if target_status == "active":
+        meta.pop("archived_by", None)
+        meta.pop("archived_at", None)
+    try:
+        _atomic_write(ensured, _render_entry(meta, body))
+    except OSError as exc:
+        return _error("knowledge.invalid", f"cannot write knowledge entry: {exc}")
+    result_entry = dict(meta)
+    result_entry["scope"] = scope_text
+    result_entry["body"] = body
+    return _ok(
+        entry=_public(result_entry),
+        path=_entry_file(scope_text, entry_id),
+        created=existing is None,
     )
 
 
@@ -867,6 +1218,7 @@ __all__ = [
     "get_knowledge",
     "list_knowledge",
     "preflight_knowledge",
+    "save_knowledge",
     "search_knowledge",
     "set_knowledge_status",
 ]

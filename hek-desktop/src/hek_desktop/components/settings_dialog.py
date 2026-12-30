@@ -11,6 +11,7 @@ from ..ui import metrics
 from ..ui.style import apply_style
 from .settings.gates_section import GatesSettingsSection
 from .settings.global_section import GlobalSettingsSection
+from .settings.knowledge_section import KnowledgeSettingsSection
 from .settings.nav import SettingsNav
 from .settings.workspace_section import WorkspaceSettingsSection
 
@@ -44,15 +45,18 @@ class SettingsDialog(QDialog):
         self.global_section = GlobalSettingsSection(self)
         self.workspace_section = WorkspaceSettingsSection(self)
         self.gates_section = GatesSettingsSection(self)
+        self.knowledge_section = KnowledgeSettingsSection(self, scope="global")
         self.gates_service = self._gates_service
         self.global_page = self.global_section
         self.workspace_page = self.workspace_section
         self.gates_page = self.gates_section
+        self.knowledge_page = self.knowledge_section
 
         self.content_stack = QStackedWidget(self)
         self.content_stack.addWidget(self.global_section)
         self.content_stack.addWidget(self.workspace_section)
         self.content_stack.addWidget(self.gates_section)
+        self.content_stack.addWidget(self.knowledge_section)
         self.nav.section_changed.connect(self._on_section_changed)
 
         body = QHBoxLayout()
@@ -94,6 +98,7 @@ class SettingsDialog(QDialog):
         self.global_section.retranslate()
         self.workspace_section.retranslate()
         self.gates_section.retranslate()
+        self.knowledge_section.retranslate()
         self.gates_panel.retranslate()
 
 

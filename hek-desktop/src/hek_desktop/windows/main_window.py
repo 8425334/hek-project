@@ -39,6 +39,7 @@ from ..services.agent_language import (
 from ..services.conversation_store import ConversationStore
 from ..services.desktop_request_service import DesktopRequestService
 from ..services.gates_service import GatesService
+from ..services.knowledge_service import KnowledgeService
 from ..services.scope_service import WorkspaceScopeService
 from ..services.workspace_binding_service import WorkspaceBindingService
 from ..services.onboarding_service import OnboardingService
@@ -299,7 +300,22 @@ class MainWindow(QMainWindow):
             self,
             self._settings,
             self._gates_service or GatesService(),
+            knowledge_service=KnowledgeService(),
+            workspace_project_provider=self._knowledge_project_targets,
+            active_project_provider=self._knowledge_active_project,
         )
+
+    def _knowledge_project_targets(self) -> list[dict[str, Any]]:
+        try:
+            return self.project_hub_controller.knowledge_target_options()
+        except Exception:  # noqa: BLE001 - best-effort picker
+            return []
+
+    def _knowledge_active_project(self) -> str:
+        try:
+            return str(self.workspace_chat_page.current_project_path() or "")
+        except Exception:  # noqa: BLE001
+            return ""
 
     def _restore_geometry(self) -> None:
         geometry = self._settings.value(KEY_GEOMETRY)

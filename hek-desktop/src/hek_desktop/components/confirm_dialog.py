@@ -27,8 +27,12 @@ class ConfirmDialog(QDialog):
         busy_key: str,
         danger: bool = True,
         checkbox_key: str | None = None,
+        workspace_style: bool = False,
     ) -> None:
         super().__init__(parent)
+        if workspace_style:
+            self.setObjectName("workspaceConfirmDialog")
+            self.setProperty("workspaceStyle", "true")
         self._title_key = title_key
         self._message_key = message_key
         self._message_kwargs = dict(message_kwargs or {})
@@ -47,32 +51,38 @@ class ConfirmDialog(QDialog):
         metrics.margins(root, 20, 18, 20, 16)
         metrics.spacing(root, 10)
 
-        self._heading_label = make_label("", "title_medium", parent=self)
+        self._heading_label = make_label(
+            "", "title_medium", parent=self, object_name="confirmHeadingLabel"
+        )
         root.addWidget(self._heading_label)
-        self._message_label = make_label("", "body_small", parent=self, wrap=True)
+        self._message_label = make_label(
+            "", "body_small", parent=self, object_name="confirmMessageLabel", wrap=True
+        )
         root.addWidget(self._message_label)
         self.checkbox: QCheckBox | None = None
         if checkbox_key is not None:
             self.checkbox = QCheckBox(self)
             self.checkbox.setChecked(False)  # opt-in, never destructive by default
             root.addWidget(self.checkbox)
-        self.helper_label = make_label("", "body_small", parent=self, wrap=True)
+        self.helper_label = make_label(
+            "", "body_small", parent=self, object_name="confirmHelperLabel", wrap=True
+        )
         root.addWidget(self.helper_label)
 
         divider = QFrame(self)
-        divider.setObjectName("gatesDivider")
+        divider.setObjectName("confirmDivider")
         root.addWidget(divider)
         actions = QHBoxLayout()
         actions.setContentsMargins(0, 0, 0, 0)
         metrics.spacing(actions, 8)
         actions.addStretch(1)
         self.cancel_button = make_button(
-            "", "ghost", self.reject, parent=self, object_name=f"{title_key}Cancel"
+            "", "ghost", self.reject, parent=self, object_name="confirmCancelButton"
         )
         actions.addWidget(self.cancel_button)
         self.confirm_button = make_button(
             "", "danger" if danger else "primary", self._try_confirm, parent=self,
-            object_name=f"{title_key}Confirm",
+            object_name="confirmApplyButton",
         )
         actions.addWidget(self.confirm_button)
         root.addLayout(actions)

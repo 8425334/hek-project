@@ -52,6 +52,9 @@ class McpProtocolTests(unittest.TestCase):
         self.assertEqual(result["serverInfo"]["version"], KIT_VERSION)
         self.assertIn("tools", result["capabilities"])
         self.assertIn("resources", result["capabilities"])
+        self.assertIn("hek_knowledge_search", result["instructions"])
+        self.assertIn("hek_knowledge_preflight", result["instructions"])
+        self.assertIn("advisory", result["instructions"].lower())
         latest = self._request(
             "initialize", {"protocolVersion": "1999-01-01"}
         )["result"]

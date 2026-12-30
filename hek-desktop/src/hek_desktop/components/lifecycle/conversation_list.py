@@ -22,7 +22,7 @@ from PySide6.QtCore import (
     QTimer,
     Signal,
 )
-from PySide6.QtGui import QColor, QCursor, QPainter
+from PySide6.QtGui import QColor, QGuiApplication, QPainter
 from PySide6.QtWidgets import (
     QFrame,
     QGraphicsOpacityEffect,
@@ -39,6 +39,7 @@ from ...i18n import tr
 from ...theme import M3, font_manager, icon_font, make_font
 from ...ui import metrics
 from ...ui.style import (
+    apply_style,
     make_label,
     material_icon,
     repolish,
@@ -49,6 +50,8 @@ from ...ui.widgets import ElidedLabel
 _GROUP_ROLE = "group"
 _ANIMATION_MS = 220
 _GROUP_ANIMATION_MS = 190
+_MENU_ANIMATION_MS = 130
+_MENU_SLIDE_PX = 4
 
 __all__ = ["ConversationList"]
 
@@ -400,9 +403,130 @@ class _GroupSection(QWidget):
             return
 
 
+# ── right-click action menu ───────────────────────────────────────────────
+class _ConversationContextMenu(QFrame):
+    """Frameless popup with a light fade + slide entrance for row actions."""
+
+    def __init__(
+        self,
+        parent: QWidget,
+        *,
+        on_delete: Any,
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName("conversationContextMenu")
+        self.setWindowFlags(
+            Qt.WindowType.Popup
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.NoDropShadowWindowHint
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setAutoFillBackground(False)
+        self.setMinimumWidth(0)
+        apply_style(self)
+        self._on_delete = on_delete
+        self._animation: QParallelAnimationGroup | None = None
+
+        layout = QVBoxLayout(self)
+        metrics.margins(layout, 4, 4, 4, 4)
+        layout.setSpacing(0)
+        self.delete_action = QPushButton(self)
+        self.delete_action.setObjectName("conversationContextAction")
+        self.delete_action.setProperty("danger", "true")
+        self.delete_action.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.delete_action.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.delete_action.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+        metrics.fixed_height(self.delete_action, 34)
+        metrics.min_width(self.delete_action, 148)
+        self.delete_action.clicked.connect(self._trigger_delete)
+        layout.addWidget(self.delete_action)
+        self.retranslate()
+
+    def _trigger_delete(self) -> None:
+        self.hide()
+        if callable(self._on_delete):
+            self._on_delete()
+
+    def _stop_animation(self) -> None:
+        animation = self._animation
+        self._animation = None
+        if animation is not None:
+            animation.stop()
+            animation.deleteLater()
+        try:
+            self.setWindowOpacity(1.0)
+        except RuntimeError:
+            pass
+
+    def show_at(self, anchor: QPoint) -> None:
+        """Position inside the anchor's screen and play the entrance effect."""
+        screen = QGuiApplication.screenAt(anchor) or QGuiApplication.primaryScreen()
+        if screen is None:
+            return
+        available = screen.availableGeometry()
+        margin = metrics.px(6)
+        size = self.sizeHint()
+        width = max(metrics.px(148), size.width())
+        height = max(metrics.px(42), size.height())
+        x = max(available.left() + margin, min(anchor.x(), available.right() - margin - width))
+        below = available.bottom() - anchor.y() - margin
+        if below >= height or below >= anchor.y() - available.top():
+            y = min(anchor.y() + 2, available.bottom() - margin - height)
+            offset = -metrics.px(_MENU_SLIDE_PX)
+        else:
+            y = max(available.top() + margin, anchor.y() - height - 2)
+            offset = metrics.px(_MENU_SLIDE_PX)
+        geometry = QRect(int(x), int(y), int(width), int(height))
+        start_rect = geometry.translated(0, offset)
+        self._stop_animation()
+        self.setGeometry(start_rect)
+        self.show()
+        self.raise_()
+
+        group = QParallelAnimationGroup(self)
+        fade = QPropertyAnimation(self, b"windowOpacity", group)
+        fade.setDuration(_MENU_ANIMATION_MS)
+        fade.setStartValue(0.0)
+        fade.setEndValue(1.0)
+        fade.setEasingCurve(QEasingCurve.Type.OutCubic)
+        slide = QPropertyAnimation(self, b"pos", group)
+        slide.setDuration(_MENU_ANIMATION_MS)
+        slide.setStartValue(start_rect.topLeft())
+        slide.setEndValue(geometry.topLeft())
+        slide.setEasingCurve(QEasingCurve.Type.OutCubic)
+        group.addAnimation(fade)
+        group.addAnimation(slide)
+        group.finished.connect(self._on_animation_finished)
+        self._animation = group
+        group.start()
+
+    def _on_animation_finished(self) -> None:
+        self._animation = None
+        try:
+            self.setWindowOpacity(1.0)
+        except RuntimeError:
+            return
+
+    def hideEvent(self, event: object) -> None:  # noqa: N802 - Qt API
+        self._stop_animation()
+        super().hideEvent(event)  # type: ignore[arg-type]
+
+    def retranslate(self) -> None:
+        text = tr("workspace.chat.delete_conversation")
+        self.delete_action.setText(text)
+        self.delete_action.setAccessibleName(text)
+        self.delete_action.setToolTip(text)
+        self.delete_action.setIcon(
+            material_icon("delete", M3["error"], 15)
+        )
+        icon_side = metrics.px(15)
+        self.delete_action.setIconSize(QSize(icon_side, icon_side))
+
+
 # ── conversation row ──────────────────────────────────────────────────────
 class _ConversationRow(QFrame):
-    """Single selectable conversation entry with hover-revealed delete."""
+    """Single selectable conversation entry with a right-click action menu."""
 
     def __init__(
         self,
@@ -411,17 +535,15 @@ class _ConversationRow(QFrame):
         preview: str,
         *,
         active: bool,
-        delete_tooltip: str,
         on_select: Any,
-        on_delete: Any,
+        on_context_menu: Any,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.conversation_id = str(conversation_id)
         self._active = bool(active)
-        self._delete_visible = self._active
         self._on_select = on_select
-        self._on_delete = on_delete
+        self._on_context_menu = on_context_menu
         self.setObjectName("conversationRow")
         self.setProperty("active", "true" if active else "false")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -432,7 +554,7 @@ class _ConversationRow(QFrame):
         self.setToolTip(display)
 
         layout = QHBoxLayout(self)
-        metrics.margins(layout, 8, 6, 4, 6)
+        metrics.margins(layout, 8, 6, 8, 6)
         metrics.spacing(layout, 8)
 
         self.indicator = QFrame(self)
@@ -481,88 +603,6 @@ class _ConversationRow(QFrame):
         text_column.addWidget(self.preview_label)
         layout.addLayout(text_column, 1)
 
-        self.delete_button = QPushButton(self)
-        self.delete_button.setObjectName(f"conversationDelete_{self.conversation_id}")
-        self.delete_button.setProperty("variant", "icon")
-        self.delete_button.setProperty("conversationDelete", "true")
-        self.delete_button.setText("delete")
-        self.delete_button.setFont(icon_font(15))
-        self.delete_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.delete_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.delete_button.setToolTip(delete_tooltip)
-        self.delete_button.setAccessibleName(delete_tooltip)
-        metrics.fixed_size(self.delete_button, 24, 24)
-        self._delete_effect = QGraphicsOpacityEffect(self.delete_button)
-        self._delete_effect.setOpacity(1.0 if self._delete_visible else 0.0)
-        self._delete_effect.setEnabled(not self._delete_visible)
-        self.delete_button.setGraphicsEffect(self._delete_effect)
-        self.delete_button.setAttribute(
-            Qt.WidgetAttribute.WA_TransparentForMouseEvents, not self._delete_visible
-        )
-        self.delete_button.clicked.connect(
-            lambda _checked=False: self._emit_delete()
-        )
-        self._delete_anim = QPropertyAnimation(
-            self._delete_effect, b"opacity", self.delete_button
-        )
-        self._delete_anim.setDuration(110)
-        self._delete_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self._delete_anim.finished.connect(self._on_delete_anim_finished)
-        layout.addWidget(self.delete_button, 0, Qt.AlignmentFlag.AlignVCenter)
-
-    def _emit_delete(self) -> None:
-        if self.isEnabled() and callable(self._on_delete):
-            self._on_delete(self.conversation_id)
-
-    def _set_delete_visible(self, visible: bool, *, animated: bool = True) -> None:
-        value = bool(visible)
-        if value == self._delete_visible:
-            return
-        self._delete_visible = value
-        self.delete_button.setAttribute(
-            Qt.WidgetAttribute.WA_TransparentForMouseEvents, not value
-        )
-        anim = self._delete_anim
-        anim.stop()
-        target = 1.0 if value else 0.0
-        if not animated or not self.isVisible():
-            self._delete_effect.setEnabled(not value)
-            self._delete_effect.setOpacity(target)
-            return
-        self._delete_effect.setEnabled(True)
-        anim.setStartValue(float(self._delete_effect.opacity()))
-        anim.setEndValue(target)
-        anim.start()
-
-    def _on_delete_anim_finished(self) -> None:
-        try:
-            if self._delete_visible:
-                self._delete_effect.setOpacity(1.0)
-                self._delete_effect.setEnabled(False)
-        except RuntimeError:
-            return
-
-    def _cursor_inside(self) -> bool:
-        try:
-            return self.rect().contains(self.mapFromGlobal(QCursor.pos()))
-        except RuntimeError:
-            return False
-
-    def enterEvent(self, event: object) -> None:  # noqa: N802 - Qt API
-        super().enterEvent(event)  # type: ignore[arg-type]
-        self._set_delete_visible(True, animated=True)
-
-    def leaveEvent(self, event: object) -> None:  # noqa: N802 - Qt API
-        super().leaveEvent(event)  # type: ignore[arg-type]
-        QTimer.singleShot(0, self._sync_delete_visibility)
-
-    def _sync_delete_visibility(self) -> None:
-        if not isValid(self):
-            return
-        self._set_delete_visible(
-            bool(self._active or self._cursor_inside()), animated=True
-        )
-
     def mouseReleaseEvent(self, event: object) -> None:  # noqa: N802 - Qt API
         button = getattr(event, "button", lambda: None)()
         if button == Qt.MouseButton.LeftButton and self.isEnabled():
@@ -573,6 +613,13 @@ class _ConversationRow(QFrame):
                 event.accept()  # type: ignore[attr-defined]
                 return
         super().mouseReleaseEvent(event)  # type: ignore[arg-type]
+
+    def contextMenuEvent(self, event: object) -> None:  # noqa: N802 - Qt API
+        if self.isEnabled() and callable(self._on_context_menu):
+            self._on_context_menu(self.conversation_id, event.globalPos())  # type: ignore[attr-defined]
+            event.accept()  # type: ignore[attr-defined]
+            return
+        super().contextMenuEvent(event)  # type: ignore[arg-type]
 
     def set_active(self, active: bool, *, animated: bool = True) -> None:
         value = bool(active)
@@ -586,9 +633,6 @@ class _ConversationRow(QFrame):
         repolish(self)
         repolish(self.indicator)
         repolish(self.title_label)
-        self._set_delete_visible(
-            bool(value or self._cursor_inside()), animated=animated
-        )
 
     def set_title(self, title: str) -> None:
         self.title_label.setText(str(title or ""))
@@ -598,10 +642,6 @@ class _ConversationRow(QFrame):
         value = str(preview or "").strip()
         self.preview_label.setText(value)
         self.preview_label.setVisible(bool(value))
-
-    def set_delete_tooltip(self, text: str) -> None:
-        self.delete_button.setToolTip(text)
-        self.delete_button.setAccessibleName(text)
 
 
 # ── sidebar ───────────────────────────────────────────────────────────────
@@ -627,6 +667,8 @@ class ConversationList(QFrame):
         self._collapsed_groups: set[str] = set()
         self._row_views: dict[str, _ConversationRow] = {}
         self._group_sections: dict[str, _GroupSection] = {}
+        self._context_menu: _ConversationContextMenu | None = None
+        self._context_menu_target = ""
         self._sidebar_animation: QParallelAnimationGroup | None = None
         self._sidebar_width = metrics.px(self._EXPANDED_WIDTH)
         self.setFixedWidth(self._sidebar_width)
@@ -1017,11 +1059,10 @@ class ConversationList(QFrame):
         self._collapsed_groups = set()
         self._row_views = {}
         self._group_sections = {}
+        self._context_menu_target = ""
+        if self._context_menu is not None:
+            self._context_menu.hide()
         self._render()
-
-    def conversation_delete_button(self, conversation_id: str) -> Any | None:
-        row = self._row_views.get(str(conversation_id))
-        return row.delete_button if row is not None else None
 
     def update_conversation_title(self, conversation_id: str, title: str) -> None:
         cid = str(conversation_id)
@@ -1115,9 +1156,8 @@ class ConversationList(QFrame):
                             display,
                             preview,
                             active=active,
-                            delete_tooltip=tr("workspace.chat.delete_conversation"),
                             on_select=self._on_row_selected,
-                            on_delete=self._on_row_delete_requested,
+                            on_context_menu=self._on_row_context_menu,
                             parent=section.body,
                         )
                         section.body_layout.addWidget(row)
@@ -1155,10 +1195,24 @@ class ConversationList(QFrame):
             row.set_active(key == cid, animated=True)
         self.conversation_selected.emit(cid)
 
-    def _on_row_delete_requested(self, conversation_id: str) -> None:
-        if self._suppress_history_signal:
+    def _on_row_context_menu(self, conversation_id: str, global_pos: object) -> None:
+        if self._suppress_history_signal or not self.isEnabled():
             return
-        self.conversation_delete_requested.emit(str(conversation_id))
+        cid = str(conversation_id)
+        if not cid:
+            return
+        self._context_menu_target = cid
+        if self._context_menu is None:
+            self._context_menu = _ConversationContextMenu(
+                self, on_delete=self._on_context_menu_delete
+            )
+        self._context_menu.show_at(global_pos)  # type: ignore[arg-type]
+
+    def _on_context_menu_delete(self) -> None:
+        cid = self._context_menu_target
+        self._context_menu_target = ""
+        if cid and not self._suppress_history_signal:
+            self.conversation_delete_requested.emit(cid)
 
     def _conversation_title(self, item: dict[str, Any]) -> str:
         return str(item.get("title") or "") or tr("workspace.chat.untitled")
@@ -1182,8 +1236,7 @@ class ConversationList(QFrame):
         self.new_conversation_button.setAccessibleName(new_text)
         self.rail_new_button.setToolTip(new_text)
         self.rail_new_button.setAccessibleName(new_text)
-        delete_tooltip = tr("workspace.chat.delete_conversation")
-        for row in self._row_views.values():
-            row.set_delete_tooltip(delete_tooltip)
+        if self._context_menu is not None:
+            self._context_menu.retranslate()
         self._refresh_icons()
         self._render()

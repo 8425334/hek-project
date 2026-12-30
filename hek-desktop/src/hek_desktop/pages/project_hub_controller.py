@@ -3,20 +3,19 @@
 The application opens directly into the workbench with no home page. On startup
 the last active workspace (or the first known workspace) is loaded, and every
 project in its scope is preflighted by :class:`PreflightService`. Conversations
-are global and grouped by working project; selecting a project in the chat
-composer activates its workspace scope and runs preflight on demand.
+are global and grouped by working project; creating or selecting a conversation
+activates its working project and runs preflight on demand.
 """
 
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QObject, Signal
-from PySide6.QtWidgets import QFileDialog, QWidget
+from PySide6.QtWidgets import QWidget
 
 from ..async_task import AsyncTaskSignals, submit
 from ..components.onboarding.wizard import OnboardingWizard
@@ -58,7 +57,6 @@ class ProjectHubController(QObject):
         conversation_store: ConversationStore | None = None,
         preflight_service: PreflightService | None = None,
         workspace_page: WorkspaceChatPage | None = None,
-        directory_picker: Callable[[], str] | None = None,
     ) -> None:
         super().__init__(parent_widget)
         self._parent = parent_widget
@@ -77,7 +75,6 @@ class ProjectHubController(QObject):
         self._desktop_request_service = desktop_request_service or DesktopRequestService()
         self._conversation_store = conversation_store
         self._preflight_service = preflight_service or PreflightService()
-        self.directory_picker = directory_picker
 
         self._chat: WorkspaceChatController | None = None
         self._scope: WorkspaceScope | None = None
@@ -151,8 +148,6 @@ class ProjectHubController(QObject):
             )
             self._chat.status_message.connect(self.status_message.emit)
             self._chat.agent_selected.connect(self._on_chat_agent_selected)
-            self._chat.project_requested.connect(self._on_chat_project_requested)
-            self._chat.project_browse_requested.connect(self._on_chat_browse_requested)
             self._chat.project_directory_selected.connect(
                 self._on_chat_directory_selected
             )
@@ -280,6 +275,27 @@ class ProjectHubController(QObject):
                 )
         return options
 
+    def knowledge_target_options(self) -> list[dict[str, str]]:
+        """Deduplicated project/workspace roots for workspace knowledge."""
+        result: list[dict[str, str]] = []
+        seen: set[str] = set()
+        for item in self._all_project_options():
+            path = str(item.get("path") or "").strip()
+            if not path:
+                continue
+            key = os.path.normcase(os.path.normpath(path))
+            if key in seen:
+                continue
+            seen.add(key)
+            result.append(
+                {
+                    "path": path,
+                    "name": str(item.get("name") or Path(path).name or path),
+                    "workspace_id": str(item.get("workspace_id") or ""),
+                }
+            )
+        return result
+
     def _refresh_project_options(self) -> None:
         if self._chat is not None:
             self._chat.set_projects(self._all_project_options())
@@ -312,18 +328,6 @@ class ProjectHubController(QObject):
             suffix += 1
         return candidate
 
-    def _pick_directory(self) -> str:
-        if self.directory_picker is not None:
-            return str(self.directory_picker() or "")
-        return QFileDialog.getExistingDirectory(
-            self._page, tr("list.select_title"), str(Path.home())
-        )
-
-    def _on_chat_browse_requested(self) -> None:
-        raw = self._pick_directory()
-        if raw:
-            self._register_directory(raw)
-
     def _on_chat_directory_selected(self, path: str) -> None:
         """Register a directory selected inside the new-conversation dialog."""
         self._register_directory(str(path or ""))
@@ -349,7 +353,6 @@ class ProjectHubController(QObject):
         name = self._unique_workspace_name(Path(resolved).name or "project")
         self._create_seq += 1
         seq = self._create_seq
-        self._page.project_browse_button.setEnabled(False)
         self.status_message.emit(tr("list.creating_project"), 6000)
         submit(
             seq,
@@ -360,7 +363,6 @@ class ProjectHubController(QObject):
     def _on_create_finished(self, seq: int, payload: object) -> None:
         if seq != self._create_seq:
             return
-        self._page.project_browse_button.setEnabled(True)
         if not isinstance(payload, Workspace):
             return
         self._refresh_project_options()
@@ -369,7 +371,6 @@ class ProjectHubController(QObject):
     def _on_create_failed(self, seq: int, error: object) -> None:
         if seq != self._create_seq:
             return
-        self._page.project_browse_button.setEnabled(True)
         self.status_message.emit(
             tr(
                 "workspace.chat.project_create_failed",
@@ -732,7 +733,7 @@ class ProjectHubController(QObject):
             else self._selected_path
         )
         if not path:
-            path = self._selected_path or self._page.current_project_path()
+            path = self._selected_path
         return scope.project_for_path(path)
 
     def _update_selected_status(self) -> None:

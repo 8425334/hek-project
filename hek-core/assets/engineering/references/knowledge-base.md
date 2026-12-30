@@ -38,13 +38,13 @@ Body (Markdown, max 64 KiB).
 
 ## Tools (HEK MCP)
 
-- `hek_knowledge_search`: read-only search of active project/global entries (`keywords`, `paths`, `kinds`, `scope`, `include_global`, `limit`). Project entries shadow global entries with the same id.
+- `hek_knowledge_search`: read-only search of active project/global entries (`keywords`, `paths`, `kinds`, `scope`, `include_global`, `limit`). Project entries shadow global entries with the same id. Retrieval is deterministic and explainable: NFKC-normalized English word + CJK bigram tokenization, BM25-style field weighting (tags/title/paths/id over body), matched-window excerpts, and the existing `basis` markers (`keyword:`, `path:`, `kind:`, `scope:`, `all`).
 - `hek_knowledge_read`: read one entry with full content by `id`.
 - `hek_knowledge_add`: create a **draft** project entry (`.hek/knowledge/<id>.md`). Overwriting an existing entry requires `overwrite: true` and `confirm: true` after explicit user approval; overwrite resets the entry to `draft`.
 - `hek_knowledge_set_status`: `draft → active` and `archived → active` require `confirm: true` after explicit user approval and record `approved_by`/`approved_at`; `→ archived` needs no confirmation. Global entries are read-only through HEK tools.
 - `hek_knowledge_preflight`: retrieve matching active knowledge for a change and record `openspec/changes/<change_id>/knowledge-preflight.json` (`authority: advisory`). The record is evidence only and never blocks gates or archive.
 
-Do not edit `.hek/knowledge/**` directly with file tools (the Claude Code PreToolUse hook blocks agent writes to it); use the MCP tools above. The user may edit the Markdown files directly at any time.
+Do not edit `.hek/knowledge/**` directly with file tools (the Claude Code PreToolUse hook blocks agent writes to it); use the MCP tools above. The user may edit the Markdown files directly at any time. The Desktop user UI manages global and workspace/project entries through Core `save_knowledge` (validated user-owned writes with overwrite confirmation and explicit status); MCP/CLI/API knowledge channels keep their project-draft-only and global read-only policies.
 
 ## Operating contract
 

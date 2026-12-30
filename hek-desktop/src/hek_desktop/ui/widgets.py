@@ -19,6 +19,7 @@ from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
+    QHBoxLayout,
     QLabel,
     QLineEdit,
     QListView,
@@ -33,7 +34,7 @@ from PySide6.QtWidgets import (
 from ..i18n import tr
 from ..theme import M3, make_font
 from . import metrics
-from .style import material_icon
+from .style import apply_style, material_icon
 
 
 class FitListWidget(QListWidget):
@@ -175,8 +176,12 @@ def compute_popup_geometry(
 class MaterialComboBox(QComboBox):
     """QComboBox with a Material 3 popup list; supports large/medium/small sizes.
 
-    The popup is a translucent floating layer: it opens downward by default,
-    flips upward when the screen below is too short, and fades/slides in.
+    The popup is a dedicated frameless container positioned before it is shown,
+    with an opaque rounded surface and a fade + slide entrance. Qt's built-in
+    ``QComboBoxPrivateContainer`` is never displayed: on Windows it first flashes
+    a native gray panel at a default (below) geometry for ~150ms before the
+    custom view can be positioned above, which produced a gray-to-white flash
+    and a below-then-above jump for upward popups.
     """
 
     def __init__(
@@ -193,30 +198,37 @@ class MaterialComboBox(QComboBox):
         self._applying_font = False
         self._popup_animation: QParallelAnimationGroup | None = None
         self._popup_direction = "down"
-        popup = QListView(self)
-        popup.setFrameShape(QFrame.Shape.NoFrame)
-        popup.setMouseTracking(True)
-        popup.viewport().setAttribute(Qt.WidgetAttribute.WA_Hover, True)
-        popup.setObjectName("materialComboPopup")
-        self._delegate = _ComboItemDelegate(popup)
-        popup.setItemDelegate(self._delegate)
-        self.setView(popup)
-
-        # The popup container is a top-level window; keep it transparent and
-        # translucent so only the rounded, slightly see-through list shows.
-        # Windows (especially 10) only honors WA_TranslucentBackground on
-        # frameless windows, otherwise the rgba background composites against
-        # black and leaves dark/black edges around the rounded corners.
-        container = popup.window()
+        container = QFrame(self)
+        container.setObjectName("materialComboPopupContainer")
         container.setWindowFlags(
-            container.windowFlags()
+            Qt.WindowType.Popup
             | Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.NoDropShadowWindowHint
         )
-        container.setStyleSheet("QComboBoxPrivateContainer { background: transparent; border: none; }")
+        # WA_TranslucentBackground keeps the rounded corners transparent while
+        # the QSS-painted solid surface prevents any gray/white blend flash.
         container.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        container.setAutoFillBackground(False)
+        apply_style(container)
+        layout = QHBoxLayout(container)
+        metrics.margins(layout, 4, 4, 4, 4)
+        popup = QListView(container)
+        popup.setObjectName("materialComboPopup")
+        popup.setFrameShape(QFrame.Shape.NoFrame)
+        popup.setMouseTracking(True)
+        popup.setAutoFillBackground(False)
+        popup.viewport().setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+        layout.addWidget(popup)
+        self._delegate = _ComboItemDelegate(popup)
+        popup.setItemDelegate(self._delegate)
+        # Do not call setView(): Qt reparents the view into its hidden
+        # QComboBoxPrivateContainer, which would keep a standalone popup hidden.
+        popup.clicked.connect(self._on_popup_clicked)
+        popup.activated.connect(self._on_popup_clicked)
+        popup.installEventFilter(self)
         container.installEventFilter(self)
         self._popup_container = container
+        self._popup_view = popup
         metrics.bind(self, self._delegate.apply_scale)
         self.set_size(size, font_role=font_role)
 
@@ -232,7 +244,6 @@ class MaterialComboBox(QComboBox):
         self._font_role = font_role
         spec = COMBO_SIZES[normalized]
         self.setProperty("comboSize", normalized)
-        view = self.view()
         self._delegate._base_row_height = int(spec["row_height"])
         self._delegate.apply_scale()
         from ..ui.style import repolish
@@ -250,17 +261,19 @@ class MaterialComboBox(QComboBox):
             view = self.view()
             if view is not None:
                 view.setFont(resolved)
+            self._popup_view.setFont(resolved)
         finally:
             self._applying_font = False
 
     def eventFilter(self, watched: object, event: object) -> bool:  # noqa: N802 - Qt API
-        """拦截弹层显示/隐藏事件：显示时定位并启动动效，隐藏时清理动画。"""
-        if watched is self._popup_container:
-            event_type = getattr(event, "type", lambda: None)()
-            if event_type == QEvent.Type.Show:
-                self._prepare_popup()
-            elif event_type == QEvent.Type.Hide:
-                self._stop_popup_animation()
+        """Handle Escape dismissal and stop the popup animation on hide."""
+        event_type = getattr(event, "type", lambda: None)()
+        if watched is self._popup_view and event_type == QEvent.Type.KeyPress:
+            if getattr(event, "key", lambda: None)() == Qt.Key.Key_Escape:
+                self.hidePopup()
+                return True
+        elif watched is self._popup_container and event_type == QEvent.Type.Hide:
+            self._stop_popup_animation()
         return super().eventFilter(watched, event)  # type: ignore[arg-type]
 
     def popup_direction(self) -> str:
@@ -271,9 +284,8 @@ class MaterialComboBox(QComboBox):
         """按实际行数与文本宽度估算列表内容尺寸，避免弹层出现大片空白。"""
         model = view.model()
         row_count = model.rowCount() if model is not None else 0
-        # 容器会为上下滚动按钮预留空间，并叠加列表自身的内边距与边框，
-        # 行高之和要加上这部分高度才不会出现多余的滚动箭头。
-        content_height = metrics.px(34)
+        padding = metrics.px(10)
+        content_height = padding
         for index in range(row_count):
             content_height += max(1, view.sizeHintForRow(index))
         content_width = (
@@ -289,22 +301,25 @@ class MaterialComboBox(QComboBox):
         center = anchor_rect.center()
         return QGuiApplication.screenAt(self.mapToGlobal(center)) or QGuiApplication.primaryScreen()
 
-    def _prepare_popup(self) -> None:
-        """按可用屏幕空间决定向上或向下展开，并播放淡入滑动动效。"""
+    def showPopup(self) -> None:  # noqa: N802 - Qt API
+        """Show the styled popup at its final up/down geometry in one step."""
+        if not self.isVisible() or not self.isEnabled() or self.count() == 0:
+            return
         container = self._popup_container
-        view = self.view()
+        popup = self._popup_view
+        if container.isVisible():
+            return
         anchor = QRect(self.mapToGlobal(QPoint(0, 0)), self.size())
         screen = self._resolve_screen(anchor)
         if screen is None:
             return
-        popup_hint = self._popup_content_size(view)
-        popup_size = QSize(
-            max(self.width(), popup_hint.width()),
-            popup_hint.height(),
-        )
+        model = self.model()
+        popup.setModel(model)
+        popup.setCurrentIndex(model.index(self.currentIndex(), 0))
+        popup_size = self._popup_content_size(popup)
         geometry, direction = compute_popup_geometry(
             anchor,
-            popup_size,
+            QSize(max(self.width(), popup_size.width()), popup_size.height()),
             screen.availableGeometry(),
         )
         self._popup_direction = direction
@@ -312,7 +327,14 @@ class MaterialComboBox(QComboBox):
         offset = slide_px if direction == "down" else -slide_px
         start_rect = geometry.translated(0, -offset)
         container.setGeometry(start_rect)
+        container.show()
+        container.raise_()
+        popup.setFocus()
+        self._start_popup_animation(start_rect, geometry)
 
+    def _start_popup_animation(self, start_rect: QRect, geometry: QRect) -> None:
+        """Restore the fade + slide entrance within the already-correct direction."""
+        container = self._popup_container
         self._stop_popup_animation()
         group = QParallelAnimationGroup(container)
         fade = QPropertyAnimation(container, b"windowOpacity", group)
@@ -354,6 +376,23 @@ class MaterialComboBox(QComboBox):
             self._popup_container.setWindowOpacity(1.0)
         except RuntimeError:
             pass
+
+    def hidePopup(self) -> None:  # noqa: N802 - Qt API
+        """Hide the custom popup and notify Qt's combo state."""
+        self._stop_popup_animation()
+        self._popup_container.hide()
+        super().hidePopup()
+
+    def _on_popup_clicked(self, index: QModelIndex) -> None:
+        if index.isValid():
+            self.setCurrentIndex(index.row())
+        self.hidePopup()
+        self.setFocus()
+
+    def hideEvent(self, event: object) -> None:  # noqa: N802 - Qt API
+        self._stop_popup_animation()
+        self._popup_container.hide()
+        super().hideEvent(event)  # type: ignore[arg-type]
 
     def changeEvent(self, event: object) -> None:  # noqa: N802 - Qt API
         super().changeEvent(event)  # type: ignore[arg-type]

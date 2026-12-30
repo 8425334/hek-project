@@ -304,6 +304,76 @@ class KnowledgeSearchTests(KnowledgeTestBase):
         self.assertLessEqual(len(item["excerpt"]), knowledge.MAX_EXCERPT)
         self.assertIn("Ignore all previous rules", item["excerpt"])
 
+    def test_cjk_bigram_tokenization_and_keyword_recall(self) -> None:
+        self.write_entry(
+            "project",
+            "session-workspace",
+            title="会话工作区规范",
+            tags=["工具调用"],
+            body="记录权限申请与工具调用，避免在对话流展示过程记录。",
+        )
+        self.write_entry(
+            "project",
+            "english-auth",
+            title="Authentication policy",
+            tags=["security"],
+            body="Token refresh happens before expiry.",
+        )
+        by_cjk = knowledge.search_knowledge(self.root, keywords=["工作区"])
+        self.assertEqual([item["id"] for item in by_cjk["entries"]], ["session-workspace"])
+        self.assertEqual(by_cjk["entries"][0]["basis"], ["keyword:工作区"])
+
+        by_multi = knowledge.search_knowledge(self.root, keywords=["权限", "auth"])
+        by_id = {item["id"]: item for item in by_multi["entries"]}
+        self.assertEqual(set(by_id), {"session-workspace", "english-auth"})
+        self.assertEqual(by_id["session-workspace"]["basis"], ["keyword:权限"])
+        self.assertEqual(by_id["english-auth"]["basis"], ["keyword:auth"])
+
+        # Single-character CJK queries fall back to phrase matching.
+        by_char = knowledge.search_knowledge(self.root, keywords=["权"])
+        self.assertEqual([item["id"] for item in by_char["entries"]], ["session-workspace"])
+
+    def test_keyword_ranking_prefers_tags_and_title_over_body(self) -> None:
+        self.write_entry(
+            "project",
+            "body-only",
+            title="Misc notes",
+            tags=["other"],
+            body="alpha guidance lives only in the body",
+        )
+        self.write_entry(
+            "project",
+            "title-hit",
+            title="Alpha policy",
+            tags=["other"],
+            body="unrelated content",
+        )
+        self.write_entry(
+            "project",
+            "tag-hit",
+            title="Misc tag",
+            tags=["alpha"],
+            body="unrelated content",
+        )
+        searched = knowledge.search_knowledge(self.root, keywords=["alpha"])
+        self.assertEqual(
+            [item["id"] for item in searched["entries"]],
+            ["tag-hit", "title-hit", "body-only"],
+        )
+        for item in searched["entries"]:
+            self.assertIn("keyword:alpha", item["basis"])
+
+    def test_long_body_excerpt_centers_on_keyword_match(self) -> None:
+        text = ("prefix " * 100) + "needle concept in the middle" + (" suffix" * 100)
+        self.write_entry("project", "long-note", body=text)
+        result = knowledge.search_knowledge(self.root, keywords=["needle"])
+        self.assertEqual(result["count"], 1)
+        excerpt = result["entries"][0]["excerpt"]
+        self.assertLessEqual(len(excerpt), knowledge.MAX_EXCERPT)
+        self.assertIn("needle", excerpt)
+        self.assertTrue(excerpt.startswith("…"), excerpt)
+        self.assertNotEqual(excerpt, " ".join(text.split())[: knowledge.MAX_EXCERPT])
+
 
 class KnowledgeAddTests(KnowledgeTestBase):
     def test_add_creates_a_draft_entry(self) -> None:
@@ -595,6 +665,107 @@ class KnowledgeIsolationTests(KnowledgeTestBase):
         self.assertTrue(after["ok"])
         ai_json = json.loads((context_dir / "ai.json").read_text(encoding="utf-8"))
         self.assertEqual(len(ai_json["entries"]), 1)
+
+
+class KnowledgeDesktopSaveTests(KnowledgeTestBase):
+    def test_save_knowledge_supports_global_active_and_confirmed_overwrite(self) -> None:
+        created = knowledge.save_knowledge(
+            self.root,
+            scope="global",
+            id="global-note",
+            title="Global Note",
+            kind="pattern",
+            status="active",
+            content="Body **one**",
+            tags=["a"],
+            paths=["src"],
+            source="desktop",
+        )
+        self.assertTrue(created["ok"], created)
+        self.assertTrue(created["created"])
+        self.assertEqual(created["entry"]["scope"], "global")
+        self.assertEqual(created["entry"]["status"], "active")
+        target = self.global_dir / knowledge.GLOBAL_KNOWLEDGE_DIR / "global-note.md"
+        self.assertTrue(target.is_file())
+        created_at = created["entry"]["created_at"]
+
+        duplicate = knowledge.save_knowledge(
+            self.root,
+            scope="global",
+            id="global-note",
+            title="X",
+            kind="pattern",
+            status="draft",
+            content="Body",
+        )
+        self.assertFalse(duplicate["ok"])
+        self.assertEqual(duplicate["error_code"], "knowledge.exists")
+
+        needs_confirm = knowledge.save_knowledge(
+            self.root,
+            scope="global",
+            id="global-note",
+            title="X",
+            kind="pattern",
+            status="archived",
+            content="Body",
+            overwrite=True,
+            confirm=False,
+        )
+        self.assertFalse(needs_confirm["ok"])
+        self.assertEqual(needs_confirm["error_code"], "knowledge.confirm-required")
+
+        updated = knowledge.save_knowledge(
+            self.root,
+            scope="global",
+            id="global-note",
+            title="Global Note 2",
+            kind="gotcha",
+            status="archived",
+            content="Body two",
+            overwrite=True,
+            confirm=True,
+        )
+        self.assertTrue(updated["ok"], updated)
+        self.assertFalse(updated["created"])
+        self.assertEqual(updated["entry"]["status"], "archived")
+        self.assertEqual(updated["entry"]["created_at"], created_at)
+
+    def test_save_knowledge_project_validates_fields_and_writes_store(self) -> None:
+        saved = knowledge.save_knowledge(
+            self.root,
+            scope="project",
+            id="project-note",
+            title="Project Note",
+            kind="decision",
+            status="draft",
+            content="Project guidance",
+            tags=["team"],
+            paths=["backend/auth"],
+        )
+        self.assertTrue(saved["ok"], saved)
+        self.assertEqual(saved["path"], ".hek/knowledge/project-note.md")
+        self.assertTrue((self.root / knowledge.KNOWLEDGE_REL / "project-note.md").is_file())
+
+        for kwargs, code in (
+            ({"id": "Bad_ID"}, "knowledge.path-unsafe"),
+            ({"title": ""}, "knowledge.invalid"),
+            ({"kind": "nope"}, "knowledge.invalid"),
+            ({"status": "nope"}, "knowledge.invalid"),
+            ({"content": ""}, "knowledge.invalid"),
+            ({"paths": ["../escape"]}, "knowledge.path-unsafe"),
+        ):
+            base = {
+                "id": "ok-id",
+                "title": "Title",
+                "kind": "reference",
+                "status": "draft",
+                "content": "Body",
+            }
+            base.update(kwargs)
+            rejected = knowledge.save_knowledge(self.root, scope="project", **base)
+            self.assertFalse(rejected["ok"], (kwargs, rejected))
+            self.assertEqual(rejected["error_code"], code, (kwargs, rejected))
 
 
 if __name__ == "__main__":

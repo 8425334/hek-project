@@ -9,7 +9,12 @@ from ...i18n import tr
 from ...ui import metrics
 from ...ui.style import make_icon_button, make_label
 
-SECTION_KEYS = ("settings.section_global", "settings.section_workspace", "settings.section_gates")
+SECTION_KEYS = (
+    "settings.section_global",
+    "settings.section_workspace",
+    "settings.section_gates",
+    "settings.section_knowledge",
+)
 
 
 class SettingsNav(QWidget):

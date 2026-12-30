@@ -3,10 +3,10 @@
 Layout:
 - left sidebar: conversation history grouped by working project
 - top bar: workbench heading, HEK status, Markdown docs and settings
-- center: agent conversation feed with an in-composer project selector
+- center: agent conversation feed
 - right (toggleable): Markdown document reader
-- bottom center: chat composer (owned by :class:`AgentDock`), with the project
-  selector, browse action and agent selector embedded next to the send button
+- bottom center: chat composer (owned by :class:`AgentDock`), with the agent
+  selector embedded next to the send button
 
 There is no home page: the workbench is the single page of the application.
 """
@@ -44,8 +44,6 @@ from ..components.lifecycle import AgentDock, ConversationList
 from ..components.markdown_reader import MarkdownReaderPanel
 from ..components.session_workspace import SessionWorkspacePanel
 from .base_page import Page
-
-BROWSE_PROJECT_VALUE = "__browse__"
 
 KEY_WORKSPACE_PANEL_WIDTH = "window/workspace_panel_width"
 WORKSPACE_PANEL_DEFAULT_WIDTH = 348.0
@@ -168,9 +166,6 @@ class WorkspaceChatPage(Page):
     conversation_delete_requested = Signal(str)
     settings_requested = Signal()
     refresh_requested = Signal()
-    project_selected = Signal(str)
-    project_browse_requested = Signal()
-    project_changed = Signal(str)
     agent_changed = Signal(str)
     markdown_refresh_requested = Signal()
     markdown_file_requested = Signal(str)
@@ -192,7 +187,6 @@ class WorkspaceChatPage(Page):
         self._workspace_panel_width = 0
         self._workspace_drag_start_width = 0
 
-        self._projects: list[dict[str, str]] = []
         self._conversations: list[dict[str, Any]] = []
         self._active_conversation_id = ""
         self._selected_path = ""
@@ -210,7 +204,6 @@ class WorkspaceChatPage(Page):
         self._selecting_agent = False
         self._markdown_open = False
         self._workspace_open = True
-        self._selecting_project = False
 
         root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -257,17 +250,8 @@ class WorkspaceChatPage(Page):
         )
         bar_layout.addWidget(self.heading_label, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        # Retained as hidden compatibility attribute: project selection now
-        # lives inside the chat composer, not in the top bar.
-        self.project_label = make_label(
-            "",
-            "body_small",
-            color=M3["workspace_muted"],
-            parent=top_bar,
-            object_name="workspaceFieldLabel",
-        )
-        self.project_label.hide()
-
+        # Retained as hidden compatibility attribute: agent selection lives
+        # inside the chat composer, not in the top bar.
         self.agent_label = make_label(
             "",
             "body_small",
@@ -405,28 +389,7 @@ class WorkspaceChatPage(Page):
         metrics.bind(self, self._sync_workspace_width)
         self._sync_workspace_width()
 
-        # ── composer tools: project selector, browse folder, agent selector
-        self.project_combo = MaterialComboBox(self.chat_dock, size="small")
-        self.project_combo.setObjectName("workspaceComposerProjectCombo")
-        metrics.min_width(self.project_combo, 140)
-        metrics.max_width(self.project_combo, 220)
-        metrics.fixed_height(self.project_combo, 32)
-        self.project_combo.currentIndexChanged.connect(
-            self._on_project_index_changed
-        )
-        self.chat_dock.add_composer_tool(self.project_combo)
-
-        self.project_browse_button = make_icon_button(
-            "folder_open",
-            tr("workspace.chat.browse_project"),
-            self._on_project_browse_clicked,
-            parent=self.chat_dock,
-            object_name="workspaceComposerBrowseButton",
-            icon_size=16,
-        )
-        metrics.fixed_size(self.project_browse_button, 32, 32)
-        self.chat_dock.add_composer_tool(self.project_browse_button)
-
+        # ── composer tool: agent selector
         self.agent_combo = MaterialComboBox(self.chat_dock, size="small")
         self.agent_combo.setObjectName("workspaceAgentCombo")
         metrics.min_width(self.agent_combo, 112)
@@ -548,9 +511,6 @@ class WorkspaceChatPage(Page):
         }
 
     def current_project_path(self) -> str:
-        data = self.project_combo.currentData()
-        if isinstance(data, str) and data and data != BROWSE_PROJECT_VALUE:
-            return data
         return self._selected_path
 
     def current_agent_id(self) -> str:
@@ -559,54 +519,10 @@ class WorkspaceChatPage(Page):
             return data
         return self._selected_agent_id
 
-    def set_project_options(
-        self, projects: list[dict[str, str]], selected_path: str | None = None
-    ) -> None:
-        """Populate the in-composer project selector with known projects."""
-        self._projects = [dict(item) for item in projects if isinstance(item, dict)]
-        selected = str(
-            selected_path if selected_path is not None else (self._selected_path or "")
-        )
-        self._selecting_project = True
-        self.project_combo.blockSignals(True)
-        try:
-            self.project_combo.clear()
-            self.project_combo.addItem(
-                tr("workspace.chat.select_project"), ""
-            )
-            seen: set[str] = set()
-            for item in self._projects:
-                path = str(item.get("path") or "")
-                if not path or path in seen:
-                    continue
-                seen.add(path)
-                name = str(item.get("name") or path.rsplit("/", 1)[-1] or path)
-                self.project_combo.addItem(name, path)
-            self.project_combo.addItem(
-                tr("workspace.chat.browse_project"), BROWSE_PROJECT_VALUE
-            )
-            index = self.project_combo.findData(selected) if selected else -1
-            self.project_combo.setCurrentIndex(index if index >= 0 else 0)
-            self._selected_path = str(self.project_combo.currentData() or "")
-        finally:
-            self.project_combo.blockSignals(False)
-            self._selecting_project = False
-        self._sync_project_prompt()
-        self._sync_actions()
-
-    def select_project_path(self, path: str) -> None:
-        target = str(path or "")
-        self._selecting_project = True
-        self.project_combo.blockSignals(True)
-        try:
-            index = self.project_combo.findData(target)
-            self.project_combo.setCurrentIndex(index if index >= 0 else 0)
-            self._selected_path = str(self.project_combo.currentData() or "")
-        finally:
-            self.project_combo.blockSignals(False)
-            self._selecting_project = False
-        self._sync_project_prompt()
-        self._sync_actions()
+    def set_selected_project_path(self, path: str) -> None:
+        """Track the active conversation's working project without a selector."""
+        self._selected_path = str(path or "")
+        self._sync_send_blocked()
 
     def set_agent_options(
         self, agents: list[tuple[str, str]], selected_id: str = ""
@@ -640,7 +556,6 @@ class WorkspaceChatPage(Page):
 
     def reset_state(self) -> None:
         """Clear workspace-specific state while keeping the page registered."""
-        self._projects = []
         self._conversations = []
         self._active_conversation_id = ""
         self._selected_path = ""
@@ -657,14 +572,11 @@ class WorkspaceChatPage(Page):
         self._error = ""
         self._selecting_agent = False
         self._markdown_open = False
-        self.project_combo.blockSignals(True)
         self.agent_combo.blockSignals(True)
         try:
-            self.project_combo.clear()
             self.agent_combo.clear()
             self.conversation_history.clear()
         finally:
-            self.project_combo.blockSignals(False)
             self.agent_combo.blockSignals(False)
         self.markdown_panel.hide()
         self.markdown_panel.clear()
@@ -734,16 +646,13 @@ class WorkspaceChatPage(Page):
     ) -> None:
         self._workspace_name = str(workspace_name or "")
         self._workspace_path = str(workspace_path or "")
+        self._selected_path = str(selected_path or "")
         self._loading = False
         self._error = ""
         self._busy = False
         self._set_loading_indicator(False)
         self.retranslate()
         self._sync_actions()
-
-    def select_project_path_for_conversation(self, path: str) -> None:
-        """Select the project without emitting a user-driven selection signal."""
-        self.select_project_path(path)
 
     def set_project_status(
         self,
@@ -797,9 +706,6 @@ class WorkspaceChatPage(Page):
         self.conversation_history.set_grouped_conversations(
             groups, self._active_conversation_id
         )
-
-    def conversation_delete_button(self, conversation_id: str) -> Any | None:
-        return self.conversation_history.conversation_delete_button(conversation_id)
 
     def update_conversation_title(self, conversation_id: str, title: str) -> None:
         for item in self._conversations:
@@ -943,26 +849,6 @@ class WorkspaceChatPage(Page):
         self.markdown_refresh_requested.emit()
 
     # ── internals ─────────────────────────────────────────────────────────
-    def _on_project_index_changed(self, _index: int) -> None:
-        if self._selecting_project:
-            return
-        data = self.project_combo.currentData()
-        if not isinstance(data, str) or not data:
-            self.project_changed.emit("")
-            return
-        if data == BROWSE_PROJECT_VALUE:
-            previous = self._selected_path
-            self.select_project_path(previous)
-            self.project_browse_requested.emit()
-            return
-        self._selected_path = data
-        self._sync_project_prompt()
-        self.project_selected.emit(data)
-        self.project_changed.emit(data)
-
-    def _on_project_browse_clicked(self) -> None:
-        self.project_browse_requested.emit()
-
     def _on_agent_index_changed(self, _index: int) -> None:
         agent_id = self.current_agent_id()
         self._selected_agent_id = agent_id
@@ -975,18 +861,9 @@ class WorkspaceChatPage(Page):
             self.chat_dock.set_agent(label)
         self.agent_combo.setAccessibleName(tr("workspace.chat.agent_label"))
 
-    def _sync_project_prompt(self) -> None:
-        """Block sending until an active conversation has a working project."""
-        has_project = bool(self.current_project_path())
-        self.chat_dock.set_send_blocked(not has_project)
-        self.project_combo.setProperty("needsProject", "false" if has_project else "true")
-        repolish(self.project_combo)
-        self.project_combo.setToolTip(tr("workspace.chat.select_project"))
-        self.project_combo.setAccessibleName(tr("workspace.chat.select_project"))
-        self.project_browse_button.setToolTip(tr("workspace.chat.browse_project"))
-        self.project_browse_button.setAccessibleName(
-            tr("workspace.chat.browse_project")
-        )
+    def _sync_send_blocked(self) -> None:
+        """Block sending until the active conversation has a working project."""
+        self.chat_dock.set_send_blocked(not bool(self._selected_path))
 
     def _render_status(self) -> None:
         if self._error:
@@ -1024,8 +901,6 @@ class WorkspaceChatPage(Page):
         self.docs_button.setEnabled(can_chat)
         self.conversation_history.set_enabled(can_chat)
         self.markdown_panel.set_enabled(can_chat)
-        self.project_combo.setEnabled(not self._busy and not has_error)
-        self.project_browse_button.setEnabled(not self._busy and not has_error)
         self.agent_combo.setEnabled(
             not self._busy
             and not self._selecting_agent
@@ -1041,7 +916,6 @@ class WorkspaceChatPage(Page):
         self.heading_label.setText(
             self._workspace_name or tr("workspace.chat.workbench")
         )
-        self.project_label.setText(tr("hub.project_label"))
         self.agent_label.setText(tr("workspace.chat.agent_label"))
         self.agent_combo.setAccessibleName(tr("workspace.chat.agent_label"))
         self.agent_combo.setToolTip(tr("workspace.chat.agent_label"))
@@ -1053,9 +927,9 @@ class WorkspaceChatPage(Page):
         self.docs_button.setToolTip(tr("workspace.chat.docs"))
         self.docs_button.setAccessibleName(tr("workspace.chat.docs"))
         self.settings_button.setText(tr("workspace.chat.settings"))
-        self._sync_project_prompt()
+        self._sync_send_blocked()
         self._render_status()
         self._sync_actions()
 
 
-__all__ = ["WorkspaceChatPage", "BROWSE_PROJECT_VALUE"]
+__all__ = ["WorkspaceChatPage"]

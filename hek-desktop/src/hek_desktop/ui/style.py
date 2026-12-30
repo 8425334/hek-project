@@ -627,6 +627,78 @@ def _build_app_qss_raw() -> str:
         color: {M3['on_primary_container']};
         font-weight: 600;
     }}
+    QFrame#knowledgeListPanel,
+    QFrame#knowledgeDetailPanel {{
+        background: {M3['surface_container_lowest']};
+        border: 1px solid {M3['outline_variant']};
+        border-radius: 8px;
+    }}
+    QListWidget#knowledgeEntryList {{
+        background: transparent;
+        border: none;
+        outline: 0;
+    }}
+    QListWidget#knowledgeEntryList::item {{
+        border: 1px solid transparent;
+        border-radius: 8px;
+        margin: 2px 0px;
+        padding: 0px;
+    }}
+    QListWidget#knowledgeEntryList::item:hover {{
+        background: {M3['surface_container_high']};
+    }}
+    QListWidget#knowledgeEntryList::item:selected {{
+        background: {M3['primary_container']};
+        border-color: {M3['primary']};
+    }}
+    QScrollArea#knowledgeDetailScroll,
+    QWidget#knowledgeDetailContent,
+    QWidget#knowledgeDetailMeta {{
+        background: transparent;
+        border: none;
+    }}
+    QFrame#knowledgeDetailDivider {{
+        background: {M3['outline_variant']};
+        border: none;
+    }}
+    QSplitter#knowledgeSplitter::handle {{ background: transparent; }}
+    QLabel#knowledgeDetailTitle {{ color: {M3['on_surface']}; }}
+    QLabel#knowledgeDetailSubtitle,
+    QLabel#knowledgeMetaKey,
+    QLabel#knowledgeHintLabel,
+    QLabel#knowledgeListStateLabel,
+    QLabel#knowledgeDetailStateLabel {{ color: {M3['on_surface_variant']}; }}
+    QLabel#knowledgeMetaValue {{ color: {M3['on_surface']}; }}
+    QDialog#knowledgeEditorDialog {{ background: {M3['surface']}; }}
+    QFrame#knowledgeEditorMetaPanel,
+    QFrame#knowledgeEditorFormPanel,
+    QFrame#knowledgeEditorPreviewPanel {{
+        background: {M3['surface_container_lowest']};
+        border: 1px solid {M3['outline_variant']};
+        border-radius: 8px;
+    }}
+    QScrollArea#knowledgeEditorFormScroll,
+    QWidget#knowledgeEditorFormContent,
+    QScrollArea#knowledgeEditorPreviewScroll,
+    QWidget#knowledgeEditorPreviewContent {{
+        background: transparent;
+        border: none;
+    }}
+    QPlainTextEdit#knowledgeEditorBodyEdit {{
+        background: {M3['surface_container_lowest']};
+        color: {M3['on_surface']};
+        border: 1px solid {M3['outline_variant']};
+        border-radius: 6px;
+        padding: 8px;
+        selection-background-color: {M3['primary_container']};
+        selection-color: {M3['on_primary_container']};
+    }}
+    QPlainTextEdit#knowledgeEditorBodyEdit:focus {{
+        border-color: {M3['primary']};
+    }}
+    QSplitter#knowledgeEditorSplitter::handle {{ background: transparent; }}
+    QLabel#knowledgeEditorTarget {{ color: {M3['on_surface_variant']}; }}
+    QLabel#knowledgeEditorError {{ color: {M3['error']}; }}
     
     QProgressBar {{ background: {M3['surface_variant']}; border: none; border-radius: 2px; }}
     QProgressBar::chunk {{ background: {M3['primary']}; border-radius: 2px; }}
@@ -651,6 +723,7 @@ def _build_app_qss_raw() -> str:
     {_dynamic_qss()}
     {_workspace_chat_qss()}
     {_new_conversation_dialog_qss()}
+    {_workspace_confirm_dialog_qss()}
     """
 
 
@@ -1008,18 +1081,24 @@ def _workspace_chat_qss() -> str:
         font-size: 11px;
         padding: 0px;
     }}
-    #workspaceChatPage QPushButton[conversationDelete="true"] {{
+    QFrame#conversationContextMenu {{
+        background: {M3['surface_container_lowest']};
+        border: 1px solid {M3['outline_variant']};
+        border-radius: 8px;
+    }}
+    QPushButton#conversationContextAction {{
         background: transparent;
         border: none;
-        border-radius: 12px;
-        padding: 0px;
-        color: {M3['workspace_muted']};
-    }}
-    #workspaceChatPage QPushButton[conversationDelete="true"]:hover {{
-        background: {M3['error_container']};
+        border-radius: 6px;
+        padding: 0px 12px;
+        text-align: left;
         color: {M3['error']};
+        font-size: 12px;
     }}
-    #workspaceChatPage QPushButton[conversationDelete="true"]:pressed {{
+    QPushButton#conversationContextAction:hover {{
+        background: {M3['error_container']};
+    }}
+    QPushButton#conversationContextAction:pressed {{
         background: {M3['error']};
         color: {M3['on_error']};
     }}
@@ -1046,35 +1125,6 @@ def _workspace_chat_qss() -> str:
     #workspaceChatPage QLabel#workspaceFieldLabel {{
         font-size: 11px;
         color: {M3['workspace_muted']};
-    }}
-    #workspaceChatPage QComboBox#workspaceComposerProjectCombo {{
-        background: {M3['workspace_panel']};
-        border: 1px solid {M3['workspace_border_strong']};
-        border-radius: 6px;
-        padding: 3px 24px 3px 8px;
-        font-size: 12px;
-        color: {M3['workspace_ink']};
-    }}
-    #workspaceChatPage QComboBox#workspaceComposerProjectCombo:hover {{
-        border-color: {M3['primary']};
-    }}
-    #workspaceChatPage QComboBox#workspaceComposerProjectCombo[needsProject="true"] {{
-        border: 1px solid {M3['primary']};
-        background: {M3['workspace_accent_soft']};
-        color: {M3['workspace_accent_ink']};
-    }}
-    #workspaceChatPage QComboBox#workspaceComposerProjectCombo::drop-down {{ width: 22px; }}
-    #workspaceChatPage QPushButton#workspaceComposerBrowseButton {{
-        background: transparent;
-        color: {M3['workspace_muted']};
-        border: 1px solid {M3['workspace_border']};
-        border-radius: 6px;
-        font-family: "Material Icons";
-    }}
-    #workspaceChatPage QPushButton#workspaceComposerBrowseButton:hover {{
-        background: {M3['workspace_subtle']};
-        color: {M3['workspace_accent_ink']};
-        border-color: {M3['primary']};
     }}
     #workspaceChatPage QComboBox#workspaceAgentCombo {{
         background: transparent;
@@ -1619,9 +1669,12 @@ def _dynamic_qss() -> str:
         " background: transparent; }"
     )
     rules.append(
-        f"QListView#materialComboPopup {{ background: {_rgba(M3['surface_container_lowest'], 0.9)};"
-        f" color: {M3['on_surface']}; border: 1px solid {_rgba(M3['outline_variant'], 0.85)};"
-        " border-radius: 6px; padding: 4px; outline: 0; }"
+        f"QFrame#materialComboPopupContainer {{ background: {M3['surface_container_lowest']};"
+        f" border: 1px solid {M3['outline_variant']}; border-radius: 6px; }}"
+    )
+    rules.append(
+        f"QListView#materialComboPopup {{ background: {M3['surface_container_lowest']};"
+        f" color: {M3['on_surface']}; border: none; outline: 0; }}"
     )
     rules.append("QListView#materialComboPopup::item { background: transparent; border: none; }")
     return "\n".join(rules)
