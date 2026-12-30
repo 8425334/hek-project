@@ -27,3 +27,10 @@ Thumbs.db
 .idea/
 .vscode/
 .opencode/
+.claude/
+.hek/
+.mcp.json
+AGENTS.md
+CLAUDE.md
+opencode.json
+openspec/
