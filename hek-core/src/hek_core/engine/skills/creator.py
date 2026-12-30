@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -12,9 +14,30 @@ from ...kernel.apply import bind_plan
 from ...kernel.operation import Action, Plan
 from ...kernel.paths import is_path_link
 from ...kernel.plan_store import apply_stored_plan, load_plan_record, save_plan
-from . import service, static_safety, store
+from . import risk, service, static_safety, store
 
 CREATE_APPLY_OPERATION = "skill.create.apply"
+DEFAULT_APPROVAL_TTL_SECONDS = 3600
+
+
+def _utc_after(seconds: int) -> str:
+    return (datetime.now(timezone.utc) + timedelta(seconds=int(seconds))).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
+    )
+
+
+def _is_expired_value(value: object) -> bool:
+    if not isinstance(value, str) or not value:
+        return False
+    try:
+        expires = datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return False
+    return datetime.now(timezone.utc) >= expires
+
+
+def new_approval_reference() -> str:
+    return "approval-" + secrets.token_urlsafe(24)
 
 
 def _first_blocked(diagnostics: list[dict[str, Any]]) -> dict[str, Any]:
@@ -153,11 +176,16 @@ def validate_skill_draft(
         update=False,
     )
     preview["safety"] = _safety_summary(manifest)
+    risk_summary = risk.build_risk_summary(
+        manifest, raw_files, source_type="draft", diagnostics=diagnostics
+    )
     return store.ok(
         valid=True,
         name=manifest["name"],
         version=manifest["version"],
         description=manifest["description"],
+        content_digest=risk_summary["content_digest"],
+        risk_summary=risk_summary,
         files=[
             {"path": relative, "bytes": len(raw_files[relative])}
             for relative in sorted(raw_files)
@@ -179,7 +207,9 @@ def _draft_record(
     session_id: str = "",
     conversation_id: str = "",
     request_id: str = "",
+    risk_summary: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    summary = risk_summary if isinstance(risk_summary, dict) else {}
     return {
         "schema_version": 1,
         "draft_id": f"draft-{uuid.uuid4().hex[:16]}",
@@ -190,6 +220,10 @@ def _draft_record(
         "conversation_id": str(conversation_id or ""),
         "request_id": str(request_id or ""),
         "request_root": "",
+        "approval_reference": new_approval_reference(),
+        "content_digest": str(summary.get("content_digest") or manifest.get("digest") or ""),
+        "risk_summary": summary,
+        "expires_at": _utc_after(DEFAULT_APPROVAL_TTL_SECONDS),
         "name": str(manifest["name"]),
         "version": str(manifest["version"]),
         "description": str(manifest["description"]),
@@ -357,6 +391,7 @@ def create_draft(
         relative: raw_files[relative].decode("utf-8")
         for relative in sorted(raw_files)
     }
+    risk_summary = risk.build_risk_summary(manifest, raw_files, source_type="draft")
     draft = _draft_record(
         scope=ctx["scope"],
         project_root=project_root_text,
@@ -365,6 +400,7 @@ def create_draft(
         session_id=session_id,
         conversation_id=conversation_id,
         request_id=request_id,
+        risk_summary=risk_summary,
     )
     if isinstance(summary, dict) and summary:
         draft["summary"]["request_summary"] = {
@@ -392,6 +428,13 @@ def create_draft(
         description=draft["description"],
         summary=draft["summary"],
         preview=preview,
+        approval_reference=draft["approval_reference"],
+        content_digest=draft["content_digest"],
+        risk_summary=draft["risk_summary"],
+        expires_at=draft["expires_at"],
+        requires_explicit_approval=bool(
+            draft["risk_summary"].get("requires_explicit_approval")
+        ),
         safety=_safety_summary(manifest),
         safety_summary=_safety_summary(manifest),
         files=[
@@ -406,9 +449,18 @@ def _require_draft_binding(
     draft: dict[str, Any],
     *,
     session_id: str = "",
+    approval_reference: str = "",
 ) -> list[dict[str, Any]]:
     if draft.get("status") != "pending":
         return [store.diag("skill.draft-not-found", f"skill draft is not pending: {draft.get('draft_id')}")]
+    draft_expires = draft.get("expires_at")
+    if _is_expired_value(draft_expires):
+        return [
+            store.diag(
+                "skill.draft-not-found",
+                f"skill draft has expired: {draft.get('draft_id')}",
+            )
+        ]
     bound_session = str(draft.get("session_id") or "")
     if bound_session and session_id and bound_session != session_id:
         return [store.diag("skill.approval-invalid", "skill draft belongs to a different Desktop session")]
@@ -449,6 +501,45 @@ def _require_draft_binding(
                     "skill draft confirmation request belongs to a different Desktop session",
                 )
             ]
+        params = record.get("params") if isinstance(record.get("params"), dict) else {}
+        req_reference = str(
+            record.get("approval_reference") or params.get("approval_reference") or ""
+        )
+        req_digest = str(
+            record.get("content_digest") or params.get("content_digest") or ""
+        )
+        if req_reference:
+            draft_reference = str(draft.get("approval_reference") or "")
+            if draft_reference and draft_reference != req_reference:
+                return [
+                    store.diag(
+                        "skill.approval-invalid",
+                        "skill draft approval reference does not match the pending request",
+                    )
+                ]
+            if not approval_reference:
+                return [
+                    store.diag(
+                        "skill.approval-invalid",
+                        "approval_reference is required for this skill draft",
+                    )
+                ]
+            if approval_reference != req_reference:
+                return [
+                    store.diag(
+                        "skill.approval-invalid",
+                        "approval_reference does not match the pending request",
+                    )
+                ]
+        if req_digest:
+            draft_digest = str(draft.get("content_digest") or "")
+            if draft_digest and draft_digest != req_digest:
+                return [
+                    store.diag(
+                        "skill.approval-invalid",
+                        "skill draft content digest does not match the pending request",
+                    )
+                ]
     return []
 
 
@@ -458,11 +549,14 @@ def skill_create_plan(
     scope: str | None = None,
     project_root: Path | str | None = None,
     session_id: str = "",
+    approval_reference: str = "",
 ) -> dict[str, Any]:
     draft = load_draft(draft_id)
     if draft is None:
         return _blocked_plan([store.diag("skill.draft-not-found", f"skill draft not found: {draft_id}")])
-    binding_diagnostics = _require_draft_binding(draft, session_id=session_id)
+    binding_diagnostics = _require_draft_binding(
+        draft, session_id=session_id, approval_reference=approval_reference
+    )
     if binding_diagnostics:
         return _blocked_plan(binding_diagnostics)
     selected_scope = str(scope or draft.get("scope") or "global").strip().lower()
@@ -482,6 +576,19 @@ def skill_create_plan(
     manifest, raw_files, diagnostics = _validate_draft_files(selected_scope, draft_root, files)
     if diagnostics or manifest is None or raw_files is None:
         return _blocked_plan(diagnostics or [store.diag("skill.draft-invalid", "invalid skill draft")], scope=selected_scope)
+    computed_digest = str(manifest.get("digest") or "")
+    stored_digest = str(draft.get("content_digest") or "")
+    if stored_digest and computed_digest != stored_digest:
+        return _blocked_plan(
+            [
+                store.diag(
+                    "plan.changed",
+                    "skill draft content changed after proposal; request a new review",
+                )
+            ],
+            scope=selected_scope,
+        )
+    risk_summary = risk.build_risk_summary(manifest, raw_files, source_type="draft")
     ctx, scope_diagnostics = _scope_context(selected_scope, draft_root)
     if ctx is None or any(item.get("level") == "blocked" for item in scope_diagnostics):
         return _blocked_plan(scope_diagnostics or [store.diag("skill.scope-invalid", "invalid skill scope")], scope=selected_scope)
@@ -541,6 +648,10 @@ def skill_create_plan(
         missing_env=missing_env,
     )
     preview["safety"] = _safety_summary(manifest)
+    preview["risk_summary"] = risk_summary
+    effective_reference = str(
+        draft.get("approval_reference") or approval_reference or ""
+    )
     extra = {
         "operation_kind": "create",
         "scope": ctx["scope"],
@@ -548,6 +659,9 @@ def skill_create_plan(
         "draft_id": str(draft["draft_id"]),
         "request_id": str(draft.get("request_id") or ""),
         "session_id": str(draft.get("session_id") or ""),
+        "approval_reference": effective_reference,
+        "content_digest": computed_digest,
+        "risk_summary": risk_summary,
         "preview": preview,
     }
     save_plan(Path(ctx["root"]), plan, operation=CREATE_APPLY_OPERATION, extra=extra)
@@ -560,6 +674,10 @@ def skill_create_plan(
         "scope": ctx["scope"],
         "plan_id": plan.plan_id,
         "draft_id": str(draft["draft_id"]),
+        "approval_reference": effective_reference,
+        "content_digest": computed_digest,
+        "risk_summary": risk_summary,
+        "expires_at": str(draft.get("expires_at") or ""),
         "plan": plan.to_dict(),
         "preview": preview,
         "diagnostics": list(plan.warnings),
@@ -574,6 +692,7 @@ def skill_create_apply(
     project_root: Path | str | None = None,
     session_id: str = "",
     draft_id: str = "",
+    approval_reference: str = "",
 ) -> dict[str, Any]:
     if confirm is not True:
         return store.blocked("operation.confirm-required", "apply requires explicit confirmation (confirm=true)")
@@ -604,11 +723,33 @@ def skill_create_apply(
     draft = load_draft(bound_draft_id)
     if draft is None:
         return store.blocked("skill.draft-not-found", f"skill draft not found: {bound_draft_id}")
-    binding_diagnostics = _require_draft_binding(draft, session_id=session_id)
+    binding_diagnostics = _require_draft_binding(
+        draft, session_id=session_id, approval_reference=approval_reference
+    )
     if binding_diagnostics:
         return _blocked_plan(binding_diagnostics)
     if draft.get("status") != "pending":
         return store.blocked("skill.draft-not-found", f"skill draft is not pending: {bound_draft_id}")
+    plan_reference = str(extra.get("approval_reference") or "")
+    if plan_reference:
+        draft_reference = str(draft.get("approval_reference") or "")
+        if draft_reference and draft_reference != plan_reference:
+            return store.blocked(
+                "skill.approval-invalid",
+                "plan approval reference no longer matches the skill draft",
+            )
+        if approval_reference and approval_reference != plan_reference:
+            return store.blocked(
+                "skill.approval-invalid",
+                "approval_reference does not match the skill create plan",
+            )
+    plan_digest = str(extra.get("content_digest") or "")
+    draft_digest = str(draft.get("content_digest") or "")
+    if plan_digest and draft_digest and plan_digest != draft_digest:
+        return store.blocked(
+            "plan.changed",
+            "skill draft content changed after planning; create a new plan",
+        )
     ctx, scope_diagnostics = _scope_context(
         expected_scope,
         extra.get("project_root") or project_root,
@@ -649,6 +790,10 @@ def skill_create_apply(
                     "receipt_id": receipt_id,
                     "name": draft.get("name"),
                     "scope": expected_scope,
+                    "approval_reference": str(draft.get("approval_reference") or ""),
+                    "content_digest": str(draft.get("content_digest") or ""),
+                    "risk_summary": draft.get("risk_summary") or {},
+                    "result_source": "user",
                 },
                 actor="desktop-gui",
             )
@@ -660,6 +805,9 @@ def skill_create_apply(
     response["draft_status"] = "installed"
     response["preview"] = extra.get("preview")
     response["scope"] = expected_scope
+    response["approval_reference"] = str(draft.get("approval_reference") or "")
+    response["content_digest"] = str(draft.get("content_digest") or "")
+    response["risk_summary"] = draft.get("risk_summary") or extra.get("risk_summary") or {}
     return response
 
 
@@ -670,6 +818,7 @@ __all__ = [
     "create_draft",
     "delete_draft",
     "load_draft",
+    "new_approval_reference",
     "skill_create_apply",
     "skill_create_plan",
     "validate_skill_draft",

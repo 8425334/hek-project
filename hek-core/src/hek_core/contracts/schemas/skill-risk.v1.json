@@ -1,0 +1,75 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "HEK v2 Skill Risk Summary v1",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "content_digest",
+    "source_type",
+    "files_count",
+    "scripts_count",
+    "script_risks",
+    "contains_scripts",
+    "contains_external_references",
+    "contains_dependency_download_commands",
+    "requires_environment_variables",
+    "declared_environment_keys",
+    "environment_groups",
+    "production_governed",
+    "static_risk_count",
+    "requires_explicit_approval",
+    "warnings"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "type": "integer", "const": 1 },
+    "content_digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "source_type": { "type": "string", "enum": ["draft", "import", "update"] },
+    "files_count": { "type": "integer", "minimum": 0, "maximum": 200 },
+    "scripts_count": { "type": "integer", "minimum": 0, "maximum": 16 },
+    "script_risks": {
+      "type": "object",
+      "required": ["read", "write"],
+      "additionalProperties": false,
+      "properties": {
+        "read": { "type": "integer", "minimum": 0, "maximum": 16 },
+        "write": { "type": "integer", "minimum": 0, "maximum": 16 }
+      }
+    },
+    "contains_scripts": { "type": "boolean" },
+    "contains_external_references": { "type": "boolean" },
+    "contains_dependency_download_commands": { "type": "boolean" },
+    "requires_environment_variables": { "type": "boolean" },
+    "declared_environment_keys": {
+      "type": "array",
+      "maxItems": 128,
+      "items": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]{0,63}$" }
+    },
+    "environment_groups": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "required": ["id", "level", "names"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "minLength": 1, "maxLength": 32 },
+          "level": { "type": "string", "maxLength": 32 },
+          "names": {
+            "type": "array",
+            "maxItems": 128,
+            "items": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]{0,63}$" }
+          }
+        }
+      }
+    },
+    "production_governed": { "type": "boolean" },
+    "static_risk_count": { "type": "integer", "minimum": 0 },
+    "requires_explicit_approval": { "type": "boolean" },
+    "warnings": {
+      "type": "array",
+      "maxItems": 50,
+      "items": { "type": "string", "minLength": 1, "maxLength": 500 }
+    }
+  }
+}

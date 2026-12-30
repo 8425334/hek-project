@@ -1467,6 +1467,7 @@ def _skill_create_plan(params: dict[str, Any], ctx: ServerContext) -> dict[str, 
         scope=params.get("scope") if isinstance(params.get("scope"), str) else None,
         project_root=_skill_project_root(params),
         session_id=str(params.get("session_id") or ""),
+        approval_reference=str(params.get("approval_reference") or ""),
     )
     return _envelope("skill.create.plan", result)
 
@@ -1483,10 +1484,52 @@ def _skill_create_apply(params: dict[str, Any], ctx: ServerContext) -> dict[str,
         project_root=_skill_project_root(params),
         session_id=str(params.get("session_id") or ""),
         draft_id=str(params.get("draft_id") or ""),
+        approval_reference=str(params.get("approval_reference") or ""),
     )
     if result.get("status") == "ok":
         ctx.event("receipt", {"operation": "skill.create.apply", "status": result.get("status")})
     return _envelope("skill.create.apply", result)
+
+
+@method("skill.update.plan")
+def _skill_update_plan(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
+    from ..engine.skills import skill_update
+
+    skill = _require_str(params, "skill")
+    base_revision = _require_str(params, "base_revision")
+    source = params.get("source")
+    if source is not None and not isinstance(source, str):
+        raise RpcError(-32602, "source must be a string path")
+    files = params.get("files") if isinstance(params.get("files"), dict) else None
+    edit = params.get("edit") if isinstance(params.get("edit"), dict) else None
+    result = skill_update.skill_update_plan(
+        skill,
+        base_revision=base_revision,
+        scope=str(params.get("scope") or "global"),
+        project_root=_skill_project_root(params),
+        mode=str(params.get("mode") or "replace"),
+        source=source,
+        files=files,
+        edit=edit,
+        locale=str(params.get("locale") or "en"),
+    )
+    return _envelope("skill.update.plan", result)
+
+
+@method("skill.update.apply")
+def _skill_update_apply(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
+    from ..engine.skills import skill_update
+
+    plan_id = _require_str(params, "plan_id")
+    result = skill_update.skill_update_apply(
+        plan_id,
+        confirm=params.get("confirm") is True,
+        scope=params.get("scope") if isinstance(params.get("scope"), str) else None,
+        project_root=_skill_project_root(params),
+    )
+    if result.get("status") == "ok":
+        ctx.event("receipt", {"operation": "skill.update.apply", "status": result.get("status")})
+    return _envelope("skill.update.apply", result)
 
 
 @method("lifecycle.sync-evidence.capture")

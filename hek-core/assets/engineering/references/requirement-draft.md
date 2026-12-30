@@ -4,7 +4,8 @@ HEK Desktop has no requirement management page or draft confirmation dialog. Req
 
 ## Before a requirement exists
 
-- Discuss and clarify the user's intent first. Read the workspace and project files read-only; ask structured questions through the active agent protocol (ACP elicitation or Claude built-in questions).
+- Discuss and clarify only the minimum needed to create the requirement: goal, scope, acceptance criteria and exclusions, participating projects, and the workflow profile choice. Read the workspace and project files read-only; ask structured questions through the active agent protocol (ACP elicitation or Claude built-in questions).
+- Defer detailed design interrogation until after the requirement exists (`references/plan-grill.md`). If the user asks to be grilled or to stress-test the plan/design before a requirement exists, confirm only this minimum summary and profile, create the requirement, then run the interrogation inside the active SDD phase. Explore the codebase and artifacts yourself before asking the user.
 - Do **not** run `openspec new change`, `openspec-propose`, or any command that creates or modifies files under `openspec/changes/`, `.hek/project/`, or `.hek/state/` before the requirement is created. Do not write `governance.json` or `.openspec.yaml`. Do not call removed MCP tools such as `hek_requirement_create`.
 - Do not choose or pin a workflow profile yourself. Explain the trade-offs briefly and ask the user to choose `simple`, `standard`, or `strict` via the native question tool.
 - Before calling the creation tool, present a concise summary for confirmation: `change_id`, description, goal, scope and acceptance criteria, participating projects (`member_paths`), and the user-selected workflow profile. Wait for the user to explicitly confirm.
@@ -23,3 +24,5 @@ HEK Desktop has no requirement management page or draft confirmation dialog. Req
 ## After the requirement is created
 
 Once the requirement exists (with the user-selected workflow profile pinned in `governance.json`), follow the normal engineering Skill and native OpenSpec lifecycle for that change: query the effective profile with `hek_workflow_profile`, then create the OpenSpec artifacts in schema order (`proposal`, `specs`, `design`, `tasks`) as required by the profile. Do not create a second requirement for the same intent and do not write artifacts before creation.
+
+When the user asked to be grilled or the design has unresolved material branches, read `references/plan-grill.md` and apply it inside the active SDD phase (EXPLORE/PROPOSE/DESIGN as the profile allows; `simple` uses it during PROPOSE). Capture the confirmed outcomes only through the normal artifacts (`design.md` `D<n>` decisions and `C<n>` confirmation items, `reflection.v1` `open_question` findings where required); never write a separate grill record file or bypass explicit developer confirmation.

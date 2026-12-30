@@ -29,6 +29,7 @@ GLOBAL_PLUGINS_REL = "plugins/skills"
 GLOBAL_STATE_REL = "v2/skills.json"
 GLOBAL_APPROVALS_REL = "v2/skill-approvals"
 GLOBAL_DRAFTS_REL = "v2/skill-drafts"
+GLOBAL_CREDENTIALS_REL = "v2/skill-credentials.json"
 GLOBAL_SECRETS_REL = "secrets"
 PROJECT_PLUGINS_REL = ".hek/plugins/skills"
 PROJECT_STATE_REL = ".hek/skills.yaml"
@@ -173,6 +174,10 @@ def global_approvals_dir() -> Path:
 
 def global_drafts_dir() -> Path:
     return global_dir() / GLOBAL_DRAFTS_REL
+
+
+def global_credentials_path() -> Path:
+    return global_dir() / GLOBAL_CREDENTIALS_REL
 
 
 def draft_path(draft_id: str) -> Path:
@@ -1306,6 +1311,7 @@ def now_iso() -> str:
 __all__ = [
     "ALLOWED_EXTENSIONS",
     "GLOBAL_APPROVALS_REL",
+    "GLOBAL_CREDENTIALS_REL",
     "GLOBAL_DRAFTS_REL",
     "GLOBAL_PLUGINS_REL",
     "GLOBAL_SECRETS_REL",
@@ -1333,6 +1339,7 @@ __all__ = [
     "empty_state",
     "file_digests",
     "global_approvals_dir",
+    "global_credentials_path",
     "global_plan_root",
     "global_plugins_dir",
     "global_secrets_path",

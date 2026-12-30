@@ -543,6 +543,8 @@ class SkillApiTests(unittest.TestCase):
                 "skill.draft.validate",
                 "skill.create.plan",
                 "skill.create.apply",
+                "skill.update.plan",
+                "skill.update.apply",
             ):
                 self.assertIn(name, methods())
 

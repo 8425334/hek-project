@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QFileDialog, QWidget
 from ..async_task import AsyncTaskSignals, submit
 from ..components.confirm_dialog import ConfirmDialog
 from ..components.settings.skills_section import SkillsSettingsSection
+from ..components.skills.skill_update_dialog import SkillUpdateDialog
 from ..i18n import current_language, tr
 from ..services.skills_service import SkillsService
 
@@ -57,6 +58,24 @@ class SkillsController(QObject):
         self._plan_seq = 0
         self._apply_seq = 0
         self._confirm_dialog: ConfirmDialog | None = None
+        self._update_dialog: SkillUpdateDialog | None = None
+        self._update_plan_id = ""
+        self._update_skill = ""
+        self._update_scope = "global"
+        self._update_project_root = ""
+        self._update_read_seq = 0
+        self._update_plan_seq = 0
+        self._update_apply_seq = 0
+        self._update_plan_meta: dict[int, dict[str, str]] = {}
+        self._update_read_signals = AsyncTaskSignals(self)
+        self._update_read_signals.finished.connect(self._on_update_read_finished)
+        self._update_read_signals.failed.connect(self._on_update_read_failed)
+        self._update_plan_signals = AsyncTaskSignals(self)
+        self._update_plan_signals.finished.connect(self._on_update_plan_finished)
+        self._update_plan_signals.failed.connect(self._on_update_plan_failed)
+        self._update_apply_signals = AsyncTaskSignals(self)
+        self._update_apply_signals.finished.connect(self._on_update_apply_finished)
+        self._update_apply_signals.failed.connect(self._on_update_apply_failed)
         self._load_signals = AsyncTaskSignals(self)
         self._load_signals.finished.connect(self._on_load_finished)
         self._load_signals.failed.connect(self._on_load_failed)
@@ -71,6 +90,8 @@ class SkillsController(QObject):
         self._section.refresh_requested.connect(self.load)
         self._section.create_skill_requested.connect(self._on_create_skill_requested)
         self._section.skill_env_save_requested.connect(self.save_skill_env)
+        self._section.skill_env_toggle_requested.connect(self.save_skill_env)
+        self._section.skill_update_requested.connect(self.open_update_dialog)
         self._section.import_file_requested.connect(
             lambda scope: self._choose_import_source(scope, directory=False)
         )
@@ -98,9 +119,14 @@ class SkillsController(QObject):
         self._load_seq += 1
         self._plan_seq += 1
         self._apply_seq += 1
+        self._update_read_seq += 1
+        self._update_plan_seq += 1
+        self._update_apply_seq += 1
+        self._update_plan_meta.clear()
         self._plan_meta.clear()
         self._apply_info_key.clear()
         self._close_confirm()
+        self._close_update_dialog()
         self._section.close_preview()
 
     # ── load ──────────────────────────────────────────────────────────────
@@ -149,12 +175,39 @@ class SkillsController(QObject):
     # ── environment variables ─────────────────────────────────────────────
     def save_skill_env(self, skill: str, values: dict[str, Any]) -> None:
         skill_name = str(skill or "")
-        updates = {
-            str(key): str(value)
-            for key, value in (values or {}).items()
-            if str(key) and str(value).strip()
-        }
-        if not skill_name or not updates:
+        raw = dict(values or {})
+        structured = any(
+            key in raw for key in ("set", "remove", "disable", "enable")
+        )
+        if structured:
+            updates: dict[str, Any] = {}
+            set_entries = raw.get("set")
+            if isinstance(set_entries, list):
+                cleaned_set = [
+                    dict(item)
+                    for item in set_entries
+                    if isinstance(item, dict)
+                    and str(item.get("env_key") or "").strip()
+                    and str(item.get("value") or "").strip()
+                ]
+                if cleaned_set:
+                    updates["set"] = cleaned_set
+            for key in ("remove", "disable", "enable"):
+                if isinstance(raw.get(key), list) and raw.get(key):
+                    updates[key] = list(raw.get(key) or [])
+            if not updates:
+                self._section.show_info(tr("settings.skills_env_no_changes"))
+                return
+        else:
+            updates = {
+                str(key): str(value)
+                for key, value in raw.items()
+                if str(key) and str(value).strip()
+            }
+            if not updates:
+                self._section.show_info(tr("settings.skills_env_no_changes"))
+                return
+        if not skill_name:
             self._section.show_info(tr("settings.skills_env_no_changes"))
             return
         service = self._service
@@ -164,6 +217,203 @@ class SkillsController(QObject):
             return service.save_env(skill_name, updates)
 
         self._submit_apply(work, "settings.skills_env_saved")
+
+    # ── update existing skill ─────────────────────────────────────────────
+    def open_update_dialog(self, skill: str, scope: str, base_revision: str) -> None:
+        if not str(skill or "").strip() or not str(base_revision or "").strip():
+            return
+        self._close_update_dialog()
+        dialog = SkillUpdateDialog(
+            self._parent_widget,
+            skill=skill,
+            scope=scope,
+            base_revision=base_revision,
+        )
+        dialog.preview_requested.connect(self._on_update_preview_requested)
+        dialog.confirm_requested.connect(self._on_update_confirm_requested)
+        dialog.browse_requested.connect(self._on_update_browse_requested)
+        dialog.finished.connect(
+            lambda _result, d=dialog: self._on_update_dialog_finished(d)
+        )
+        self._update_dialog = dialog
+        self._update_skill = str(skill)
+        self._update_scope = str(scope or "global")
+        self._update_project_root = (
+            self._project_root if self._update_scope == "project" else ""
+        )
+        self._update_plan_id = ""
+        self._update_plan_meta.clear()
+        self._update_read_seq += 1
+        seq = self._update_read_seq
+        service = self._service
+        root = self._project_root if self._update_scope == "project" else ""
+        skill_name = str(skill)
+        self._update_read_signals_meta = getattr(self, "_update_read_signals_meta", {})
+        self._update_read_signals_meta[seq] = skill_name
+
+        def work() -> dict[str, Any]:
+            return service.read_skill_file(root, skill_name, "SKILL.md")
+
+        submit(seq, work, self._update_read_signals)
+        dialog.open()
+
+    def _on_update_read_finished(self, seq: int, payload: object) -> None:
+        meta = getattr(self, "_update_read_signals_meta", {})
+        skill_name = meta.pop(seq, "")
+        dialog = self._update_dialog
+        if (
+            seq != self._update_read_seq
+            or dialog is None
+            or skill_name != self._update_skill
+        ):
+            return
+        if isinstance(payload, dict) and payload.get("status") == "ok":
+            dialog.set_edit_content(str(payload.get("content") or ""))
+
+    def _on_update_read_failed(self, seq: int, _error: object) -> None:
+        getattr(self, "_update_read_signals_meta", {}).pop(seq, None)
+
+    def _on_update_browse_requested(self, kind: str) -> None:
+        dialog = self._update_dialog
+        if dialog is None:
+            return
+        if kind == "folder":
+            path = QFileDialog.getExistingDirectory(
+                self._parent_widget, tr("skill_update.browse_folder")
+            )
+        else:
+            path, _selected = QFileDialog.getOpenFileName(
+                self._parent_widget,
+                tr("skill_update.browse_file"),
+                "",
+                "Skill pack (*.zip)",
+            )
+        if path:
+            dialog.set_source_path(path)
+
+    def _on_update_preview_requested(self, payload: object) -> None:
+        dialog = self._update_dialog
+        if dialog is None or not isinstance(payload, dict):
+            return
+        mode = str(payload.get("mode") or "edit")
+        source = str(payload.get("source") or "")
+        edit = payload.get("edit") if isinstance(payload.get("edit"), dict) else None
+        if mode == "replace" and not source:
+            dialog.set_plan(
+                {"status": "blocked", "error_code": "skill.update-invalid", "errors": [tr("skill_update.source")]}
+            )
+            return
+        self._update_plan_seq += 1
+        seq = self._update_plan_seq
+        skill_name = self._update_skill
+        scope = self._update_scope
+        project_root = self._update_project_root
+        base_revision = dialog.base_revision
+        locale = current_language()
+        service = self._service
+        self._update_plan_meta[seq] = {
+            "skill": skill_name,
+            "scope": scope,
+            "project_root": project_root,
+            "base_revision": base_revision,
+        }
+
+        def work() -> dict[str, Any]:
+            return service.update_plan(
+                skill_name,
+                base_revision,
+                mode=mode,
+                scope=scope,
+                project_root=project_root,
+                source=source if mode == "replace" else "",
+                edit=edit if mode == "edit" and isinstance(edit, dict) else None,
+                locale=locale,
+            )
+
+        submit(seq, work, self._update_plan_signals)
+
+    def _on_update_plan_finished(self, seq: int, payload: object) -> None:
+        meta = self._update_plan_meta.pop(seq, None)
+        dialog = self._update_dialog
+        if meta is None or dialog is None:
+            return
+        if seq != self._update_plan_seq or meta.get("skill") != self._update_skill:
+            return
+        if isinstance(payload, dict) and payload.get("status") == "preview":
+            self._update_plan_id = str(payload.get("plan_id") or "")
+            dialog.set_plan(payload)
+            return
+        self._update_plan_id = ""
+        dialog.set_plan(payload if isinstance(payload, dict) else {"status": "blocked"})
+
+    def _on_update_plan_failed(self, seq: int, error: object) -> None:
+        self._update_plan_meta.pop(seq, None)
+        dialog = self._update_dialog
+        if seq != self._update_plan_seq or dialog is None:
+            return
+        dialog.set_plan({"status": "blocked", "errors": [str(error) or tr("common.unknown_error")]})
+
+    def _on_update_confirm_requested(self) -> None:
+        dialog = self._update_dialog
+        if dialog is None or not self._update_plan_id:
+            return
+        self._update_apply_seq += 1
+        seq = self._update_apply_seq
+        plan_id = self._update_plan_id
+        scope = self._update_scope
+        project_root = self._update_project_root
+        service = self._service
+
+        def work() -> dict[str, Any]:
+            return service.update_apply(
+                plan_id,
+                confirm=True,
+                scope=scope,
+                project_root=project_root,
+            )
+
+        submit(seq, work, self._update_apply_signals)
+
+    def _on_update_apply_finished(self, seq: int, payload: object) -> None:
+        dialog = self._update_dialog
+        if seq != self._update_apply_seq or dialog is None:
+            return
+        if isinstance(payload, dict) and payload.get("status") == "ok":
+            self._update_plan_id = ""
+            self._section.clear_error()
+            self._section.show_info(tr("settings.skills_updated"))
+            dialog.accept()
+            self.skills_changed.emit()
+            self.load()
+            return
+        dialog.set_plan(payload if isinstance(payload, dict) else {"status": "blocked"})
+
+    def _on_update_apply_failed(self, seq: int, error: object) -> None:
+        dialog = self._update_dialog
+        if seq != self._update_apply_seq or dialog is None:
+            return
+        dialog.set_plan({"status": "blocked", "errors": [str(error) or tr("common.unknown_error")]})
+
+    def _on_update_dialog_finished(self, dialog: SkillUpdateDialog) -> None:
+        if self._update_dialog is dialog:
+            self._update_dialog = None
+            self._update_plan_id = ""
+        try:
+            dialog.deleteLater()
+        except RuntimeError:
+            pass
+
+    def _close_update_dialog(self) -> None:
+        dialog = self._update_dialog
+        if dialog is None:
+            return
+        self._update_dialog = None
+        self._update_plan_id = ""
+        try:
+            dialog.close()
+            dialog.deleteLater()
+        except RuntimeError:
+            pass
 
     # ── import ────────────────────────────────────────────────────────────
     def _choose_import_source(self, scope: str, *, directory: bool) -> None:

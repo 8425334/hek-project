@@ -14,7 +14,7 @@ from typing import Any
 from ...config import global_dir
 from ...kernel.paths import is_path_link
 from ...kernel.versioning import utc_now
-from . import store
+from . import env_config, risk, store
 
 
 def _engineering_skill():
@@ -51,47 +51,7 @@ def _sorted_public_action(skill_name: str, action: dict[str, Any]) -> dict[str, 
 
 def _env_groups(manifest: dict[str, Any]) -> list[dict[str, Any]]:
     """Return the variable groups actually required at runtime, grouped by env."""
-    safety = manifest.get("safety") if isinstance(manifest.get("safety"), dict) else {}
-    groups: list[dict[str, Any]] = []
-    if safety:
-        environments = safety.get("environments") if isinstance(safety.get("environments"), dict) else {}
-        by_env: dict[str, list[str]] = {}
-        for script in safety.get("scripts") or []:
-            if not isinstance(script, dict):
-                continue
-            env_required = script.get("env_required") if isinstance(script.get("env_required"), dict) else {}
-            for env_id, names in env_required.items():
-                if not isinstance(names, list):
-                    continue
-                bucket = by_env.setdefault(str(env_id), [])
-                for name in names:
-                    text = str(name)
-                    if text and text not in bucket:
-                        bucket.append(text)
-        for env_id in sorted(by_env):
-            names = by_env[env_id]
-            if not names:
-                continue
-            env_meta = environments.get(env_id) if isinstance(environments.get(env_id), dict) else {}
-            groups.append(
-                {
-                    "id": env_id,
-                    "level": str(env_meta.get("level") or ""),
-                    "names": list(names),
-                }
-            )
-        return groups
-    names: list[str] = []
-    for script in manifest.get("scripts") or []:
-        if not isinstance(script, dict):
-            continue
-        for name in script.get("env_required") or []:
-            text = str(name)
-            if text and text not in names:
-                names.append(text)
-    if names:
-        groups.append({"id": "default", "level": "", "names": names})
-    return groups
+    return risk.env_groups(manifest)
 
 
 def public_skill_entry(record: dict[str, Any]) -> dict[str, Any]:
@@ -143,6 +103,9 @@ def public_skill_entry(record: dict[str, Any]) -> dict[str, Any]:
         "scope": record["scope"],
         "enabled": bool(record.get("enabled", True)),
         "digest": manifest.get("digest", ""),
+        "revision": risk.skill_revision(
+            manifest, record.get("files") if isinstance(record.get("files"), dict) else {}
+        ),
         "legacy": bool(record.get("legacy", False)),
         "scripts": scripts,
         "actions": actions,
@@ -366,16 +329,11 @@ def list_skills(
     skills: list[dict[str, Any]] = []
     for name in sorted(records):
         entry = public_skill_entry(records[name])
-        env_names: list[str] = []
-        for group in entry.get("env_groups") or []:
-            if not isinstance(group, dict):
-                continue
-            for env_name in group.get("names") or []:
-                text = str(env_name)
-                if text and text not in env_names:
-                    env_names.append(text)
-        _values, missing_env = store.resolve_env_values(name, env_names)
+        groups = entry.get("env_groups") if isinstance(entry.get("env_groups"), list) else []
+        missing_env, env_status, env_bindings = env_config.skill_env_state(name, groups)
         entry["missing_env"] = missing_env
+        entry["env_status"] = env_status
+        entry["env_bindings"] = env_bindings
         skills.append(entry)
     return {
         "status": "ok",

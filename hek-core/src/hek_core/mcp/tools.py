@@ -716,6 +716,11 @@ def _skill_propose(arguments: dict[str, Any]) -> dict[str, Any]:
         for relative, content in sorted((draft.get("files") or {}).items())
     ]
     preview = creation.get("preview") if isinstance(creation.get("preview"), dict) else {}
+    risk_summary = (
+        dict(creation.get("risk_summary") or {})
+        if isinstance(creation.get("risk_summary"), dict)
+        else {}
+    )
     params: dict[str, Any] = {
         "draft_id": draft_id,
         "scope": str(creation.get("scope") or scope),
@@ -726,7 +731,12 @@ def _skill_propose(arguments: dict[str, Any]) -> dict[str, Any]:
         "summary": dict(creation.get("summary") or {}),
         "safety": dict(preview.get("safety") or {}),
         "diagnostics": list(creation.get("validation", {}).get("diagnostics") or []),
+        "approval_reference": str(creation.get("approval_reference") or ""),
+        "content_digest": str(creation.get("content_digest") or ""),
+        "risk_summary": risk_summary,
     }
+    if creation.get("expires_at"):
+        params["expires_at"] = str(creation.get("expires_at") or "")
     if scope == "project":
         params["project_root"] = project_root
     try:
@@ -764,6 +774,13 @@ def _skill_propose(arguments: dict[str, Any]) -> dict[str, Any]:
             "validation": {"ok": True, "diagnostics": []},
             "safety": params["safety"],
             "safety_summary": params["safety"],
+            "risk_summary": risk_summary,
+            "approval_reference": params["approval_reference"],
+            "content_digest": params["content_digest"],
+            "expires_at": str(creation.get("expires_at") or ""),
+            "requires_explicit_approval": bool(
+                risk_summary.get("requires_explicit_approval", True)
+            ),
             "files": draft_files,
             "requires_confirmation": True,
             "next": (

@@ -19,6 +19,7 @@ from .creator import (
 )
 from .env_config import save_skill_env
 from .runner import run_skill_script
+from .skill_update import skill_update_apply, skill_update_plan
 from .service import (
     skill_apply,
     skill_import_apply,
@@ -62,5 +63,7 @@ __all__ = [
     "skill_remove_plan",
     "skill_set_enabled_apply",
     "skill_set_enabled_plan",
+    "skill_update_apply",
+    "skill_update_plan",
     "validate_pack",
 ]

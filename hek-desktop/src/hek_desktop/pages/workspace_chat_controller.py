@@ -811,6 +811,31 @@ class WorkspaceChatController(QObject):
                 safety = params.get("safety") if isinstance(params.get("safety"), dict) else {}
                 if not safety and isinstance(draft, dict) and isinstance(draft.get("safety_policy"), dict):
                     safety = dict(draft["safety_policy"])
+                risk_summary = (
+                    params.get("risk_summary")
+                    if isinstance(params.get("risk_summary"), dict)
+                    else {}
+                )
+                if not risk_summary and isinstance(draft, dict) and isinstance(draft.get("risk_summary"), dict):
+                    risk_summary = dict(draft["risk_summary"])
+                approval_reference = str(
+                    params.get("approval_reference")
+                    or item.get("approval_reference")
+                    or (draft or {}).get("approval_reference")
+                    or ""
+                )
+                content_digest = str(
+                    params.get("content_digest")
+                    or item.get("content_digest")
+                    or (draft or {}).get("content_digest")
+                    or ""
+                )
+                expires_at = str(
+                    item.get("expires_at")
+                    or params.get("expires_at")
+                    or (draft or {}).get("expires_at")
+                    or ""
+                )
                 scope = str(params.get("scope") or (draft or {}).get("scope") or "global")
                 project_root = str(params.get("project_root") or (draft or {}).get("project_root") or "")
                 if scope != "project":
@@ -828,6 +853,10 @@ class WorkspaceChatController(QObject):
                     "description": str(params.get("description") or (draft or {}).get("description") or ""),
                     "summary": summary,
                     "safety": safety,
+                    "risk_summary": risk_summary,
+                    "approval_reference": approval_reference,
+                    "content_digest": content_digest,
+                    "expires_at": expires_at,
                     "diagnostics": list(params.get("diagnostics") or []),
                     "files": files,
                     "status": "pending",
@@ -915,6 +944,7 @@ class WorkspaceChatController(QObject):
                 pass
         self._skill_install_seq += 1
         seq = self._skill_install_seq
+        approval_reference = str(event.get("approval_reference") or "")
         self._skill_install_meta[seq] = {
             "conversation_id": conversation_id,
             "draft_id": draft_id,
@@ -930,6 +960,7 @@ class WorkspaceChatController(QObject):
                 scope=scope,
                 project_root=project_root,
                 session_id=session_id,
+                approval_reference=approval_reference,
             )
             if not isinstance(plan, dict) or plan.get("status") != "preview":
                 return plan if isinstance(plan, dict) else {"status": "blocked"}
@@ -940,6 +971,7 @@ class WorkspaceChatController(QObject):
                 project_root=project_root,
                 session_id=session_id,
                 draft_id=draft_id,
+                approval_reference=approval_reference,
             )
             return dict(applied) if isinstance(applied, dict) else {"status": "blocked"}
 

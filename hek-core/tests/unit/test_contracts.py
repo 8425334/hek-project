@@ -42,6 +42,8 @@ class ContractTests(unittest.TestCase):
             "requirement-draft.v1",
             "skill-pack.v1",
             "skill-safety.v1",
+            "skill-risk.v1",
+            "skill-credential-bindings.v1",
         ):
             self.assertIn(name, schemas)
 

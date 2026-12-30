@@ -893,6 +893,8 @@ def _validate_agent_normalize_result(result: Any) -> None:
 _SKILL_DRAFT_ID_RE = re.compile(r"^draft-[A-Za-z0-9_-]{8,80}$")
 _SKILL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 _SKILL_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$")
+_APPROVAL_REFERENCE_RE = re.compile(r"^approval-[A-Za-z0-9_-]{16,80}$")
+_CONTENT_DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 _MAX_SKILL_DRAFT_FILES = 200
 
 
@@ -971,6 +973,51 @@ def _validate_skill_create(root: Path, params: dict[str, Any]) -> dict[str, Any]
     }
     if project_root:
         cleaned["project_root"] = project_root
+    approval_reference = params.get("approval_reference")
+    content_digest = params.get("content_digest")
+    risk_summary = params.get("risk_summary")
+    trust_fields = (approval_reference, content_digest, risk_summary)
+    if any(item is not None for item in trust_fields):
+        if not all(item is not None for item in trust_fields):
+            raise RequestError(
+                "request.params-invalid",
+                "skill.create requires approval_reference, content_digest and risk_summary together",
+            )
+        if not isinstance(approval_reference, str) or not _APPROVAL_REFERENCE_RE.match(approval_reference):
+            raise RequestError("request.params-invalid", "skill.create approval_reference is invalid")
+        if not isinstance(content_digest, str) or not _CONTENT_DIGEST_RE.match(content_digest):
+            raise RequestError("request.params-invalid", "skill.create content_digest is invalid")
+        if not isinstance(risk_summary, dict):
+            raise RequestError("request.params-invalid", "skill.create risk_summary must be an object")
+        try:
+            from ..contracts import load_schema, validate_against_schema
+
+            schema = load_schema("skill-risk.v1")
+            schema_errors = validate_against_schema(schema, risk_summary)
+        except Exception as exc:  # noqa: BLE001
+            raise RequestError("request.params-invalid", f"skill risk contract unavailable: {exc}") from exc
+        if schema_errors:
+            raise RequestError(
+                "request.params-invalid",
+                "skill.create risk_summary invalid: " + "; ".join(schema_errors[:5]),
+            )
+        if str(risk_summary.get("content_digest") or "") != content_digest:
+            raise RequestError(
+                "request.params-invalid",
+                "skill.create content_digest does not match risk_summary",
+            )
+        cleaned["approval_reference"] = approval_reference
+        cleaned["content_digest"] = content_digest
+        cleaned["risk_summary"] = risk_summary
+    expires_at = params.get("expires_at")
+    if expires_at is not None:
+        if not isinstance(expires_at, str) or len(expires_at) != 20:
+            raise RequestError("request.params-invalid", "skill.create expires_at is invalid")
+        try:
+            datetime.strptime(expires_at, "%Y-%m-%dT%H:%M:%SZ")
+        except ValueError as exc:
+            raise RequestError("request.params-invalid", "skill.create expires_at is invalid") from exc
+        cleaned["expires_at"] = expires_at
     return cleaned
 
 
@@ -1221,6 +1268,32 @@ def create_request(
             )
     elif operation == "skill.create":
         session = validate_desktop_session(root_path, session_id, session_token)
+        # A newer proposal for the same session/scope/name supersedes older pending requests.
+        current_session = str(session.get("session_id") or session_id or "")
+        scope_value = str(cleaned.get("scope") or "")
+        name_value = str(cleaned.get("name") or "")
+        for existing_item in list_requests(
+            root_path, status="pending", session_id=current_session, operation="skill.create"
+        ):
+            existing_params = (
+                existing_item.get("params")
+                if isinstance(existing_item.get("params"), dict)
+                else {}
+            )
+            if (
+                str(existing_params.get("scope") or "") == scope_value
+                and str(existing_params.get("name") or "") == name_value
+            ):
+                try:
+                    decide_request(
+                        root_path,
+                        str(existing_item.get("request_id") or ""),
+                        "cancelled",
+                        error="superseded by a newer skill proposal",
+                        actor="system",
+                    )
+                except RequestError:
+                    pass
     request_id = f"req-{int(time.time() * 1000)}-{secrets.token_hex(4)}"
     now = utc_now()
     record: dict[str, Any] = {
@@ -1238,6 +1311,10 @@ def create_request(
         "result": None,
         "error": None,
     }
+    if operation == "skill.create":
+        for key in ("approval_reference", "content_digest", "risk_summary"):
+            if key in cleaned:
+                record[key] = cleaned[key]
     if operation in SESSION_BOUND_PROMPT_OPERATIONS and session is not None:
         record["session_id"] = str(session.get("session_id") or session_id or "")
         record["expires_at"] = _utc_after(
@@ -1247,7 +1324,10 @@ def create_request(
         record["session_id"] = str(session.get("session_id") or session_id or "")
     elif operation == "skill.create" and session is not None:
         record["session_id"] = str(session.get("session_id") or session_id or "")
-        record["expires_at"] = _utc_after(SKILL_CREATE_DEFAULT_TIMEOUT_SECONDS)
+        record["expires_at"] = str(
+            cleaned.get("expires_at")
+            or _utc_after(SKILL_CREATE_DEFAULT_TIMEOUT_SECONDS)
+        )
     path_dir = requests_dir(root_path)
     if path_dir.is_dir():
         existing = sorted(path_dir.glob("req-*.json"))
@@ -1658,6 +1738,29 @@ def decide_request(
         _validate_requirement_draft_result(result)
     if operation == "agent.normalize" and status == "approved":
         _validate_agent_normalize_result(result)
+    if operation == "skill.create" and status == "approved":
+        approval_reference = str(
+            record.get("approval_reference")
+            or (record.get("params") or {}).get("approval_reference")
+            or ""
+        )
+        if approval_reference:
+            if not isinstance(result, dict):
+                raise RequestError(
+                    "request.result-invalid",
+                    "approved skill.create requires a result object",
+                )
+            if str(result.get("approval_reference") or "") != approval_reference:
+                raise RequestError(
+                    "request.result-invalid",
+                    "approved skill.create result approval_reference does not match",
+                )
+            source = str(result.get("result_source") or "")
+            if source != "user" or str(actor or "") == "system":
+                raise RequestError(
+                    "request.result-invalid",
+                    "skill.create approval requires an explicit user decision",
+                )
     updated = _transition(
         root_path,
         request_id,

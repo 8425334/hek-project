@@ -23,7 +23,7 @@ from ...kernel.operation import operation_lock
 from ...kernel.paths import ensure_safe_target, is_path_link
 from ...kernel.process import python_executable, run_command
 from ...kernel.redact import redact_text
-from . import catalog, store
+from . import catalog, env_config, store
 from .store import diag
 
 _BASE_ENV_KEYS = (
@@ -623,7 +623,38 @@ def run_skill_script(
             data={"skill": skill_name, "script": script_id, "diagnostics": diagnostics},
             diagnostics=diagnostics,
         )
-    resolved_env, missing_env = store.resolve_env_values(skill_name, env_names)
+    resolved_env, env_statuses = env_config.resolve_skill_env(
+        skill_name, selected_environment, env_names
+    )
+    for status_value, code in (
+        ("invalid", "skill.credential-invalid"),
+        ("conflict", "skill.credential-conflict"),
+        ("disabled", "skill.credential-disabled"),
+    ):
+        problem_names = [
+            name for name in env_names if env_statuses.get(name) == status_value
+        ]
+        if problem_names:
+            diagnostics = [
+                diag(code, f"credential {status_value} for environment variable: {name}")
+                for name in problem_names
+            ]
+            return _blocked(
+                code,
+                f"credential {status_value} for {skill_name}/{script_id}: {', '.join(problem_names)}",
+                data={
+                    "skill": skill_name,
+                    "script": script_id,
+                    "environment": selected_environment,
+                    "env_status": env_statuses,
+                    "problem_env": problem_names,
+                    "diagnostics": diagnostics,
+                },
+                diagnostics=diagnostics,
+            )
+    missing_env = [
+        name for name in env_names if env_statuses.get(name) == "missing"
+    ]
     if missing_env:
         diagnostics = [
             diag("skill.env-missing", f"missing required environment variable: {name}")
@@ -635,7 +666,9 @@ def run_skill_script(
             data={
                 "skill": skill_name,
                 "script": script_id,
+                "environment": selected_environment,
                 "missing_env": missing_env,
+                "env_status": env_statuses,
                 "diagnostics": diagnostics,
             },
             diagnostics=diagnostics,
@@ -716,6 +749,9 @@ def run_skill_script(
         except OSError:
             pass
 
+    env_config.touch_skill_credentials(
+        skill_name, selected_environment, env_names
+    )
     secret_values = [value for value in resolved_env.values() if isinstance(value, str) and len(value) >= 4]
     raw_stdout = result.stdout or ""
     raw_stderr = result.stderr or ""

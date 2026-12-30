@@ -6,6 +6,7 @@ dialogs orchestration and state refreshes are owned by ``SkillsController``.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from PySide6.QtCore import Qt, Signal
@@ -171,6 +172,8 @@ class SkillsSettingsSection(QWidget):
     refresh_requested = Signal()
     create_skill_requested = Signal(str)
     skill_env_save_requested = Signal(str, dict)
+    skill_env_toggle_requested = Signal(str, dict)
+    skill_update_requested = Signal(str, str, str)
     import_file_requested = Signal(str)
     import_directory_requested = Signal(str)
     import_apply_requested = Signal(str, str, str)
@@ -429,6 +432,7 @@ class SkillsSettingsSection(QWidget):
         self.skill_checkboxes = {}
         self.action_checkboxes = {}
         self.env_inputs = {}
+        self._env_input_meta = {}
         result = self._result if isinstance(self._result, dict) else {}
         skills = result.get("skills") if isinstance(result.get("skills"), list) else []
         disabled_actions = set(
@@ -514,6 +518,17 @@ class SkillsSettingsSection(QWidget):
             )
             self.skill_checkboxes[name] = checkbox
             header.addWidget(checkbox)
+            revision = str(skill.get("revision") or "")
+            update_button = make_button(
+                tr("settings.skills_update"), "outlined", parent=card
+            )
+            update_button.setEnabled(bool(revision))
+            update_button.clicked.connect(
+                lambda _checked=False, n=name, s=source, r=revision: self.skill_update_requested.emit(
+                    n, s, r
+                )
+            )
+            header.addWidget(update_button)
             remove_button = make_button(tr("settings.skills_remove"), "outlined", parent=card)
             remove_button.clicked.connect(
                 lambda _checked=False, n=name, s=source: self.remove_requested.emit(n, s)
@@ -623,6 +638,8 @@ class SkillsSettingsSection(QWidget):
         groups = self._env_groups_for(skill)
         missing_raw = skill.get("missing_env") if isinstance(skill.get("missing_env"), list) else []
         missing = {str(item) for item in missing_raw}
+        env_status = skill.get("env_status") if isinstance(skill.get("env_status"), dict) else {}
+        env_bindings = skill.get("env_bindings") if isinstance(skill.get("env_bindings"), list) else []
         all_names = {
             name
             for group in groups
@@ -634,6 +651,10 @@ class SkillsSettingsSection(QWidget):
         if not groups:
             groups = [{"id": "default", "level": "", "names": sorted(missing)}]
             missing_required = sorted(missing)
+        counts: dict[str, int] = {}
+        for group in groups:
+            for var_name in group.get("names") or []:
+                counts[var_name] = counts.get(var_name, 0) + 1
         layout.addWidget(make_label(tr("settings.skills_env_title"), "label_medium", parent=card))
         layout.addWidget(
             make_label(
@@ -665,9 +686,11 @@ class SkillsSettingsSection(QWidget):
                 )
             )
         inputs_for_skill: dict[str, QLineEdit] = {}
+        meta_for_skill: dict[str, dict[str, str]] = {}
         seen: set[str] = set()
         for group in groups:
             group_id = str(group.get("id") or "default")
+            environment = "" if group_id == "default" else group_id
             level = str(group.get("level") or "")
             if group_id == "default":
                 group_label = tr("settings.skills_env_group_default")
@@ -678,11 +701,43 @@ class SkillsSettingsSection(QWidget):
                     level=level or group_id,
                 )
             layout.addWidget(make_label(group_label, "label_small", parent=card))
+            status_map = (
+                env_status.get(group_id)
+                if isinstance(env_status.get(group_id), dict)
+                else {}
+            )
             for var_name in group.get("names") or []:
-                if var_name in seen:
+                input_key = f"{group_id}:{var_name}"
+                if input_key in seen:
                     continue
-                seen.add(var_name)
-                configured = var_name not in missing
+                seen.add(input_key)
+                status_value = str(
+                    status_map.get(var_name)
+                    or ("configured" if var_name not in missing else "missing")
+                )
+                status_key = {
+                    "configured": "settings.skills_env_configured",
+                    "missing": "settings.skills_env_missing_badge",
+                    "disabled": "settings.skills_env_disabled",
+                    "conflict": "settings.skills_env_conflict",
+                    "invalid": "settings.skills_env_invalid",
+                }.get(status_value, "settings.skills_env_missing_badge")
+                status_color = (
+                    M3["success"] if status_value == "configured" else M3["warning"]
+                )
+                credential_key = self._credential_key_for(
+                    group_id, var_name, counts
+                )
+                binding = next(
+                    (
+                        item
+                        for item in env_bindings
+                        if isinstance(item, dict)
+                        and str(item.get("environment") or "") == environment
+                        and str(item.get("env_key") or "") == var_name
+                    ),
+                    None,
+                )
                 row = QHBoxLayout()
                 row.setContentsMargins(0, 0, 0, 0)
                 metrics.spacing(row, 8)
@@ -691,33 +746,80 @@ class SkillsSettingsSection(QWidget):
                     1,
                 )
                 status_label = make_label(
-                    tr(
-                        "settings.skills_env_configured"
-                        if configured
-                        else "settings.skills_env_missing_badge"
-                    ),
+                    tr(status_key),
                     "body_small",
-                    color=M3["success"] if configured else M3["warning"],
+                    color=status_color,
                     parent=card,
                 )
                 row.addWidget(status_label, 0)
+                if binding is not None:
+                    toggle = make_button(
+                        tr(
+                            "settings.skills_env_enable"
+                            if str(binding.get("status") or "active") == "disabled"
+                            else "settings.skills_env_disable"
+                        ),
+                        "outlined",
+                        None,
+                        parent=card,
+                    )
+                    toggle.setProperty("compact", "true")
+                    target_enable = str(binding.get("status") or "active") == "disabled"
+                    toggle.clicked.connect(
+                        lambda _checked=False,
+                        n=skill_name,
+                        e=environment,
+                        k=var_name,
+                        c=credential_key,
+                        target=target_enable: self._on_env_toggle_clicked(
+                            n,
+                            e,
+                            k,
+                            c,
+                            target,
+                        )
+                    )
+                    row.addWidget(toggle, 0)
                 layout.addLayout(row)
                 input_field = QLineEdit(card)
                 input_field.setObjectName("skillEnvInput")
                 input_field.setEchoMode(QLineEdit.EchoMode.Password)
                 input_field.setMaxLength(8192)
+                has_value = status_value in ("configured", "disabled")
                 input_field.setPlaceholderText(
                     tr(
                         "settings.skills_env_placeholder_configured"
-                        if configured
+                        if has_value
                         else "settings.skills_env_placeholder_missing"
                     )
                 )
-                input_field.setAccessibleName(var_name)
+                input_field.setAccessibleName(f"{group_id}.{var_name}")
                 layout.addWidget(input_field)
-                inputs_for_skill[var_name] = input_field
+                last_used = (
+                    binding.get("last_used_at")
+                    if isinstance(binding, dict)
+                    else None
+                )
+                if last_used:
+                    layout.addWidget(
+                        make_label(
+                            tr("settings.skills_env_last_used", time=str(last_used)),
+                            "body_small",
+                            color=M3["on_surface_variant"],
+                            parent=card,
+                            wrap=True,
+                        )
+                    )
+                inputs_for_skill[input_key] = input_field
+                meta_for_skill[input_key] = {
+                    "environment": environment,
+                    "env_key": var_name,
+                    "credential_key": credential_key,
+                }
         if inputs_for_skill:
             self.env_inputs[skill_name] = inputs_for_skill
+            self._env_input_meta = getattr(self, "_env_input_meta", {})
+            self._env_input_meta[skill_name] = meta_for_skill
             save_button = make_button(
                 tr("settings.skills_env_save"), "outlined", parent=card
             )
@@ -726,14 +828,53 @@ class SkillsSettingsSection(QWidget):
             )
             layout.addWidget(save_button, 0)
 
+    @staticmethod
+    def _credential_key_for(group_id: str, var_name: str, counts: dict[str, int]) -> str:
+        if counts.get(var_name, 0) <= 1:
+            return var_name
+        prefix = re.sub(r"[^A-Za-z0-9_]", "_", group_id or "default").upper()
+        if not prefix or not prefix[0].isalpha():
+            prefix = "ENV_" + prefix
+        key = f"{prefix}_{var_name}"
+        key = re.sub(r"[^A-Z0-9_]", "_", key)
+        return key[:64]
+
     def _on_env_save_clicked(self, skill_name: str) -> None:
         inputs = self.env_inputs.get(skill_name) or {}
-        values = {
-            var_name: field.text().strip()
-            for var_name, field in inputs.items()
-            if field.text().strip()
+        meta = (getattr(self, "_env_input_meta", {}) or {}).get(skill_name) or {}
+        entries: list[dict[str, Any]] = []
+        for key, field in inputs.items():
+            value = field.text().strip()
+            if not value:
+                continue
+            entry_meta = meta.get(key) or {}
+            entries.append(
+                {
+                    "environment": str(entry_meta.get("environment") or ""),
+                    "env_key": str(entry_meta.get("env_key") or key),
+                    "credential_key": str(entry_meta.get("credential_key") or key),
+                    "value": value,
+                }
+            )
+        self.skill_env_save_requested.emit(str(skill_name), {"set": entries})
+
+    def _on_env_toggle_clicked(
+        self,
+        skill_name: str,
+        environment: str,
+        env_key: str,
+        credential_key: str,
+        enable: bool,
+    ) -> None:
+        entry = {
+            "environment": environment,
+            "env_key": env_key,
+            "credential_key": credential_key,
         }
-        self.skill_env_save_requested.emit(str(skill_name), values)
+        self.skill_env_toggle_requested.emit(
+            str(skill_name),
+            {"enable": [entry]} if enable else {"disable": [entry]},
+        )
 
 
 __all__ = ["SkillsImportPreviewDialog", "SkillsSettingsSection"]

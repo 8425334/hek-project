@@ -28,8 +28,12 @@ The `common.design-review` gate validates active design-requiring changes for:
 
 The gate runs at review/sync stages; it checks structure, not whether the design is semantically sufficient — follow this checklist when authoring `design.md`.
 
+## Resolving open decisions
+
+When the user asks to be grilled/stress-test the plan or material design branches stay unresolved before confirmation, apply `references/plan-grill.md` (opt-in, read-only interrogation inside the active phase). Record each resolved branch as a `D<n>` decision with its rejected alternatives, and each deferred or accepted-assumption item as an open question, a `C<n>` confirmation item, or a `reflection.v1` `open_question` finding where the profile requires reflection. Grilling never replaces explicit developer confirmation.
+
 ## Diagram rules
 
 Use Mermaid fenced blocks so designs stay diffable; show boundaries and dependency direction in topology diagrams and the primary success plus material failure branches in runtime flows. Keep decisions evidence-based and traceable to verification.
 
-Related: `references/abstraction-first.md`, `references/ddd-modeling.md`, `references/backend.md`, `references/frontend.md`.
+Related: `references/abstraction-first.md`, `references/ddd-modeling.md`, `references/backend.md`, `references/frontend.md`, `references/plan-grill.md`.

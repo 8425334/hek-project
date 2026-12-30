@@ -85,7 +85,7 @@ actions:
 2. 脚本从 `sys.argv[1]` 读取 JSON 参数对象（已按 `args_schema` 校验）；stdout 输出结果，stderr 输出错误信息；退出码 0 表示成功，非 0 由 Core 映射为 `skill.script-failed`。
 3. 工作目录固定为项目根；超时由 `timeout_seconds` 控制，超时终止进程并返回 `skill.timeout`。
 4. 环境变量仅包含基础变量（`PATH`、`HOME`/`USERPROFILE`、`TMP`/`TEMP`、`LANG` 等）与 `env_required` 声明的变量；**不会**传入 `HEK_DESKTOP_SESSION_ID/TOKEN`、`HEK_GLOBAL_DIR` 或其他未声明变量。
-5. `env_required` 的值优先读取宿主环境变量，缺失时读取 `<HEK_GLOBAL_DIR>/secrets/<skill>.env`（简单 `KEY=VALUE` 行，不支持 shell 展开）；仍缺失则在启动前返回 `skill.env-missing`（只列出变量名）。
+5. `env_required` 的值优先读取宿主环境变量，缺失时读取 `<HEK_GLOBAL_DIR>/secrets/<skill>.env`（简单 `KEY=VALUE` 行，不支持 shell 展开）；仍缺失则在启动前返回 `skill.env-missing`（只列出变量名）。Desktop **设置 → 技能与扩展** 会在 Skill 卡片中按环境列出所需变量（`env_groups`），提供掩码输入框和“保存变量”按钮，低代码地写入该全局 `secrets/<skill>.env` 文件（不回显已保存值，保留其他键与注释，支持按 Skill/环境更新；非法变量名、多行值、过长值或符号链接路径返回 `skill.env-invalid`）。
 6. stdout/stderr 每流最多 65536 字符（超出追加 `[output truncated]` 且 `truncated: true`）；输出会使用注入的凭据值与常见密钥模式脱敏（`redacted: true`）。
 7. 绝不把凭据写进包、manifest 或日志；不要在 Skill 中放 `.env` 文件。
 
@@ -107,7 +107,7 @@ actions:
 
 ## 导入与管理
 
-- Desktop：设置 → **技能与扩展**：查看内置/全局/项目 Skill、脚本、`risk`、`env_required`、贡献的动作与缺失环境变量警告；**创建技能** 入口（全局/项目作用域，默认当前项目）进入工作台对话的 `skills-creator.create_skill` tag 流程；导入 zip 或文件夹 → 预览计划（文件、脚本、动作、冲突、旧版本）→ 确认应用 → 自动刷新聊天输入框 `+` 技能选择器；支持启停、动作开关与移除确认；无需重启。
+- Desktop：设置 → **技能与扩展**：查看内置/全局/项目 Skill、脚本、`risk`、`env_required`、贡献的动作与缺失环境变量警告；卡片内按环境提供环境变量低代码配置（掩码输入 + 保存，写入全局 `secrets/<skill>.env`）；**创建技能** 入口（全局/项目作用域，默认当前项目）进入工作台对话的 `skills-creator.create_skill` tag 流程；导入 zip 或文件夹 → 预览计划（文件、脚本、动作、冲突、旧版本）→ 确认应用 → 自动刷新聊天输入框 `+` 技能选择器；支持启停、动作开关与移除确认；无需重启。
 - CLI：`hek skills list|import|apply|enable|disable|remove`（见 `hek skills --help`；`import/remove/enable/disable` 默认只生成计划，`--confirm` 或后续 `hek skills apply --plan-id ... --confirm` 才应用）。
 - API：`skill.catalog`、`skill.import.plan/apply`、`skill.set-enabled.plan/apply`、`skill.remove.plan/apply`、`skill.draft.validate`、`skill.create.plan/apply`。
 - MCP：`hek_skill_list`、`hek_skill_read(skill, path, project_root?)`、`hek_skill_run(...)`、`hek_skill_propose(scope, project_root?, files, summary?, conversation_id?)`；资源 `hek://skill/<name>` 与 `hek://skill/<name>/<relative>`（`hek://skill/engineering` 保持兼容）。
@@ -156,6 +156,27 @@ scripts:
 - Agent 调用 `hek_skill_propose(scope, project_root?, files, summary?, conversation_id?)`：Core 校验结构/安全策略/静态风险，保存受控草案到 `<HEK_GLOBAL_DIR>/v2/skill-drafts/<draft_id>.json`（0600、数量/大小上限、不写项目仓库或目标 Skill 目录），并创建会话绑定的 `skill.create` Desktop 待确认请求；无有效 Desktop 会话返回 `desktop.channel-unavailable` 且不写请求/文件。
 - Desktop 轮询会话绑定 `skill.create` 请求并渲染 `skill_draft` 卡片：名称/版本/作用域/描述、环境安全矩阵、动作、脚本 `risk` 与按环境变量名、诊断、可展开文件列表与只读预览，以及 **安装技能 / 继续修改 / 取消**。点击安装通过 `skill.create.plan`（重校验、同名冲突阻断、快照绑定计划、零目标写入）与 `skill.create.apply(confirm=true)`（备份、原子写入、状态/digest、回执、失败回滚、草案标记已安装、请求 approved）执行；成功后刷新设置页列表与 `+` 动作目录。取消/继续修改会取消 pending 请求并标记草案 cancelled，过期/跨会话/重复 apply 被拒（`skill.draft-not-found`/`skill.approval-invalid`/`plan.changed`）。MVP 不覆盖同名已有 Skill（返回 `skill.name-conflict`）。
 - `skill.draft.validate` 仅校验并返回摘要/安全矩阵；`skill.create.plan/apply` 使用与 `skill.import` 一致的 `api-envelope.v1` 与确认规则。静态检查与生产策略是纵深防线，不宣称 OS 级沙箱，生产仍必须使用只读凭据与最小权限账号。
+
+## Skill 提案信任与一次性确认（skill-risk.v1）
+
+- 校验/提案返回结构化 `skill-risk.v1`（`contracts/schemas/skill-risk.v1.json`）：`content_digest`、`source_type`、文件/脚本数量、`script_risks`、外部引用/依赖下载命令标记、`requires_environment_variables`、`declared_environment_keys`、`environment_groups`、`production_governed`、`static_risk_count`、`requires_explicit_approval`、`warnings`；不含凭据值或完整文件内容，不执行脚本。
+- 草案保存 `approval_reference`（随机引用）、`content_digest`、`risk_summary`、`expires_at`；`hek_skill_propose` 同步写入会话绑定 `skill.create` 请求/响应。`skill.create.plan/apply` 必须校验同 session/scope/root/draft/content_digest/approval_reference，且 apply 单次消费；`approval_reference` 不匹配/缺失、内容变化、过期、重复 apply、跨会话均 fail-closed（`skill.approval-invalid`/`skill.draft-not-found`/`plan.changed`）。
+- 同 session/scope/name 的新提案会取消旧 pending 请求并取消旧草案，旧引用不可安装；过期请求转为 `expired` 并取消草案，`decided_by`/result 来源不会伪造用户批准。
+- 高风险/生产治理/脚本/更新草案必须由 Desktop `skill_draft` 卡片明确点击确认；通用 `user.prompt`、默认值、超时、取消/拒绝、系统事件不能授权受保护 Skill 安装。MCP/API/Desktop 的卡片/计划/回执/审计展示引用、摘要与风险分类，不泄露明文。
+- 旧 `skill.create` 请求缺少新字段时按原有会话/草案/计划校验兼容；旧 `skill-pack.v1`/导入/启停/移除与 `hek_skill_list/read/run` 不变。
+
+## Skill 凭据绑定与状态（skill-credential-bindings.v1）
+
+- 绑定元数据保存在 `<HEK_GLOBAL_DIR>/v2/skill-credentials.json`（`0600`、原子写；schema `contracts/schemas/skill-credential-bindings.v1.json`），记录每个 Skill 的 `environment`/`env_key`/`credential_key`/`status(active|disabled)`/时间戳/`last_used_at`，不保存值。值仍在 `<HEK_GLOBAL_DIR>/secrets/<skill>.env`（`KEY=VALUE`，原子写、`0600`、拒绝符号链接）；旧 `.env` 无元数据时自动推导 active 通配绑定（`credential_key = env_key`）保持兼容。
+- `catalog.list_skills` 暴露 `env_groups`、`env_status`（每环境每 key 的 `configured|missing|disabled|conflict|invalid`）、`env_bindings`（脱敏）和 `missing_env`（所有非 configured 的 key）。所有 Core API/MCP/Desktop/审计/诊断响应不包含任何 Secret 值或文件内容。
+- `save_skill_env` 支持旧式扁平 `{ENV_KEY: value}`（兼容，空值移除）和结构化 patch：`set`（list/dict，条目可带 `environment`/`env_key`/`credential_key`/`value`）、`remove`、`disable`、`enable`；保留未提交的 key/值/注释，写入失败回滚到旧值/旧绑定；非法名称/多行/超长值/符号链接返回 `skill.env-invalid`。
+- 运行时按选中环境解析绑定：宿主进程环境变量（按 `env_key`）优先，其后按 `credential_key` 读取全局值文件；`missing/disabled/conflict/invalid` 在 spawn 与创建审批前返回 `skill.env-missing`/`skill.credential-disabled`/`skill.credential-conflict`/`skill.credential-invalid`；只注入选中环境变量，不跨环境泄露；成功执行更新对应绑定 `last_used_at` 并审计（无明文）。
+
+## 已有 Skill 更新事务（revision + diff + edit/replace）
+
+- `catalog` 暴露每 Skill 的 `revision`（`sha256:...`，基于名称/描述/版本/入口与文件 path+content sha256，排除 enabled/disabled_actions）；更新必须显式调用 `skill.update.plan/apply` 或 API 同名方法并提供当前 `base_revision` 与 `mode: edit|replace`。缺/错 revision 返回 `skill.revision-invalid`/`skill.update-conflict`；内置 Skill（`engineering`/`workspace-actions`/`skills-creator` 等）返回 `skill.builtin-readonly`；无文件变化返回 `skill.update-unchanged`。
+- 更新计划重跑 `skill-pack.v1`/`safety.yaml`/静态安全检查，返回 `base_revision`/`new_revision`/`changes {added, modified, deleted, unchanged_count}`、文件结构/安全与 `skill-risk.v1`（`source_type: update`）及 `plan_id`，零目标写入；`edit` 只更新 `SKILL.md` 正文/frontmatter description 及 manifest description/version（保留 references/scripts/safety 与其他文件），`replace` 校验完整包并应用新增/修改/删除文件 diff。
+- `skill.update.apply` 需 `confirm=true`，校验 plan 快照/当前 revision/操作锁并复用备份、原子写入、失败回滚、receipt 与 state 更新，保留 enabled/disabled_actions；更新成功后 `skills_changed` 刷新列表与 `+` 动作。默认 `skill.create` 对同名 Skill 仍返回 `skill.name-conflict`，不隐式更新；MCP 不提供绕过 Desktop 的直接更新写入。
 
 ## 最小示例
 

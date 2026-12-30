@@ -7,6 +7,7 @@ or writes files; orchestration belongs to ``WorkspaceChatController``.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any
 
 from PySide6.QtCore import Qt, Signal
@@ -58,6 +59,8 @@ class SkillDraftCard(QFrame):
         self._status = str(event.get("status") or "pending")
         self._error = str(event.get("error") or "")
         self._receipt_id = str(event.get("receipt_id") or "")
+        self._expires_at = str(event.get("expires_at") or "")
+        self._expired = self._is_expired(self._expires_at)
         self.setObjectName("card")
         self.setProperty("skillDraft", True)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
@@ -92,6 +95,18 @@ class SkillDraftCard(QFrame):
     def status(self) -> str:
         return self._status
 
+    @staticmethod
+    def _is_expired(value: object) -> bool:
+        if not isinstance(value, str) or not value:
+            return False
+        try:
+            expires = datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(
+                tzinfo=timezone.utc
+            )
+        except ValueError:
+            return False
+        return datetime.now(timezone.utc) >= expires
+
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
         metrics.margins(layout, 14, 10, 14, 10)
@@ -114,6 +129,13 @@ class SkillDraftCard(QFrame):
         layout.addWidget(self.meta_label)
         self.description_label = make_label("", "body_small", color=M3["on_surface_variant"], parent=self, wrap=True)
         layout.addWidget(self.description_label)
+
+        self.risk_heading = make_label("", "label_medium", parent=self)
+        layout.addWidget(self.risk_heading)
+        self.risk_label = make_label("", "body_small", color=M3["on_surface_variant"], parent=self, wrap=True)
+        layout.addWidget(self.risk_label)
+        self.approval_label = make_label("", "body_small", color=M3["on_surface_variant"], parent=self, wrap=True)
+        layout.addWidget(self.approval_label)
 
         self.safety_heading = make_label("", "label_medium", parent=self)
         layout.addWidget(self.safety_heading)
@@ -207,12 +229,12 @@ class SkillDraftCard(QFrame):
         self.preview_view.setPlainText(self._file_contents.get(path, ""))
 
     def _on_install(self) -> None:
-        if self._status not in ("pending", "failed"):
+        if self._status not in ("pending", "failed") or self._expired:
             return
         self.install_requested.emit(self.draft_id, self.request_id)
 
     def _on_edit(self) -> None:
-        if self._status not in ("pending", "failed"):
+        if self._status not in ("pending", "failed") or self._expired:
             return
         self.edit_requested.emit(self.draft_id, self.request_id)
 
@@ -230,9 +252,14 @@ class SkillDraftCard(QFrame):
                 self._error = str(changes.get("error") or "")
             if "receipt_id" in changes:
                 self._receipt_id = str(changes.get("receipt_id") or "")
+            if "expires_at" in changes:
+                self._expires_at = str(changes.get("expires_at") or "")
+                self._expired = self._is_expired(self._expires_at)
         self._sync_state()
 
     def _status_text(self) -> str:
+        if self._status == "pending" and self._expired:
+            return tr("workspace.chat.skill_draft_expired")
         if self._status == "installing":
             return tr("workspace.chat.skill_draft_installing")
         if self._status == "installed":
@@ -245,7 +272,7 @@ class SkillDraftCard(QFrame):
 
     def _sync_state(self) -> None:
         self.status_label.setText(self._status_text())
-        editable = self._status in ("pending", "failed")
+        editable = self._status in ("pending", "failed") and not self._expired
         self.install_button.setEnabled(editable)
         self.edit_button.setEnabled(editable)
         self.cancel_button.setEnabled(self._status in ("pending", "failed", "installing"))
@@ -359,6 +386,56 @@ class SkillDraftCard(QFrame):
             )
         self.scripts_label.setText("\n".join(lines) if lines else tr("workspace.chat.skill_draft_none"))
 
+    def _render_risk(self) -> None:
+        risk_summary = self._event.get("risk_summary")
+        if not isinstance(risk_summary, dict) or not risk_summary:
+            summary = self._event.get("summary")
+            if isinstance(summary, dict) and isinstance(summary.get("risk_summary"), dict):
+                risk_summary = summary.get("risk_summary")
+        if not isinstance(risk_summary, dict) or not risk_summary:
+            self.risk_heading.setVisible(False)
+            self.risk_label.setVisible(False)
+        else:
+            self.risk_heading.setVisible(True)
+            self.risk_label.setVisible(True)
+            script_risks = (
+                risk_summary.get("script_risks")
+                if isinstance(risk_summary.get("script_risks"), dict)
+                else {}
+            )
+            lines = [
+                f"{tr('workspace.chat.skill_draft_risk_scripts')}: "
+                f"{risk_summary.get('scripts_count', 0)} "
+                f"({tr('workspace.chat.skill_draft_risk_read')} {script_risks.get('read', 0)}, "
+                f"{tr('workspace.chat.skill_draft_risk_write')} {script_risks.get('write', 0)})",
+                f"{tr('workspace.chat.skill_draft_risk_external')}: "
+                f"{_yes_no(risk_summary.get('contains_external_references'))}",
+                f"{tr('workspace.chat.skill_draft_risk_dependency')}: "
+                f"{_yes_no(risk_summary.get('contains_dependency_download_commands'))}",
+                f"{tr('workspace.chat.skill_draft_risk_env')}: "
+                f"{_join_list(risk_summary.get('declared_environment_keys'))}",
+                f"{tr('workspace.chat.skill_draft_risk_production')}: "
+                f"{_yes_no(risk_summary.get('production_governed'))}",
+                f"{tr('workspace.chat.skill_draft_risk_static')}: "
+                f"{risk_summary.get('static_risk_count', 0)}",
+                f"{tr('workspace.chat.skill_draft_risk_approval')}: "
+                f"{_yes_no(risk_summary.get('requires_explicit_approval'))}",
+            ]
+            self.risk_label.setText("\n".join(lines))
+        approval_reference = str(self._event.get("approval_reference") or "")
+        expires_at = self._expires_at
+        approval_lines: list[str] = []
+        if approval_reference:
+            approval_lines.append(
+                tr("workspace.chat.skill_draft_approval_ref", ref=approval_reference)
+            )
+        if expires_at:
+            approval_lines.append(
+                tr("workspace.chat.skill_draft_expires", time=expires_at)
+            )
+        self.approval_label.setText("\n".join(approval_lines))
+        self.approval_label.setVisible(bool(approval_lines))
+
     def retranslate(self, *_args: object) -> None:
         name = str(self._event.get("name") or "")
         version = str(self._event.get("version") or "")
@@ -380,6 +457,8 @@ class SkillDraftCard(QFrame):
             if description
             else tr("workspace.chat.skill_draft_none")
         )
+        self.risk_heading.setText(tr("workspace.chat.skill_draft_risk_title"))
+        self._render_risk()
         self.safety_heading.setText(tr("workspace.chat.skill_draft_safety"))
         self.actions_heading.setText(tr("workspace.chat.skill_draft_actions"))
         self.scripts_heading.setText(tr("workspace.chat.skill_draft_scripts"))

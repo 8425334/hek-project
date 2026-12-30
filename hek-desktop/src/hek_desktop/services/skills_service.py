@@ -27,6 +27,7 @@ class SkillsService:
             service_mod = importlib.import_module("hek_core.engine.skills.service")
             creator_mod = importlib.import_module("hek_core.engine.skills.creator")
             env_config_mod = importlib.import_module("hek_core.engine.skills.env_config")
+            update_mod = importlib.import_module("hek_core.engine.skills.skill_update")
             chat_mod = importlib.import_module("hek_core.engine.chat_actions")
         except Exception as exc:  # noqa: BLE001 - surface as domain error
             raise SkillsServiceError(f"HEK Core skills service is not available: {exc}") from exc
@@ -46,6 +47,8 @@ class SkillsService:
             skill_create_plan=creator_mod.skill_create_plan,
             skill_create_apply=creator_mod.skill_create_apply,
             save_skill_env=env_config_mod.save_skill_env,
+            skill_update_plan=update_mod.skill_update_plan,
+            skill_update_apply=update_mod.skill_update_apply,
         )
         return self._core
 
@@ -212,12 +215,76 @@ class SkillsService:
     def cancel_draft(self, draft_id: str) -> bool:
         return bool(self._require("cancel_draft")(str(draft_id or "")))
 
-    def save_env(self, skill: str, values: dict[str, str]) -> dict[str, Any]:
+    def read_skill_file(
+        self,
+        root: str | Path | None,
+        skill: str,
+        relative: str = "SKILL.md",
+    ) -> dict[str, Any]:
+        root_arg = Path(root) if str(root or "").strip() else None
         return dict(
-            self._require("save_skill_env")(
+            self._require("read_skill_file")(
+                root_arg,
                 str(skill or ""),
-                {str(key): str(value) for key, value in (values or {}).items()},
+                str(relative or "SKILL.md"),
             )
+        )
+
+    def update_plan(
+        self,
+        skill: str,
+        base_revision: str,
+        *,
+        mode: str = "replace",
+        scope: str = "global",
+        project_root: str = "",
+        source: str = "",
+        files: dict[str, Any] | None = None,
+        edit: dict[str, Any] | None = None,
+        locale: str = "en",
+    ) -> dict[str, Any]:
+        return dict(
+            self._require("skill_update_plan")(
+                str(skill or ""),
+                base_revision=str(base_revision or ""),
+                scope=str(scope or "global"),
+                project_root=project_root or None,
+                mode=str(mode or "replace"),
+                source=source or None,
+                files=dict(files) if isinstance(files, dict) else None,
+                edit=dict(edit) if isinstance(edit, dict) else None,
+                locale=str(locale or "en"),
+            )
+        )
+
+    def update_apply(
+        self,
+        plan_id: str,
+        *,
+        confirm: bool = False,
+        scope: str = "global",
+        project_root: str = "",
+    ) -> dict[str, Any]:
+        return dict(
+            self._require("skill_update_apply")(
+                str(plan_id or ""),
+                confirm=confirm is True,
+                scope=str(scope or "global"),
+                project_root=project_root or None,
+            )
+        )
+
+    def save_env(self, skill: str, values: dict[str, Any]) -> dict[str, Any]:
+        raw = dict(values or {})
+        if any(key in raw for key in ("set", "remove", "disable", "enable")):
+            payload = raw
+        else:
+            payload = {
+                str(key): str(value)
+                for key, value in raw.items()
+            }
+        return dict(
+            self._require("save_skill_env")(str(skill or ""), payload)
         )
 
     def create_plan(
@@ -227,6 +294,7 @@ class SkillsService:
         scope: str = "global",
         project_root: str = "",
         session_id: str = "",
+        approval_reference: str = "",
     ) -> dict[str, Any]:
         return dict(
             self._require("skill_create_plan")(
@@ -234,6 +302,7 @@ class SkillsService:
                 scope=str(scope or "global"),
                 project_root=project_root or None,
                 session_id=str(session_id or ""),
+                approval_reference=str(approval_reference or ""),
             )
         )
 
@@ -246,6 +315,7 @@ class SkillsService:
         project_root: str = "",
         session_id: str = "",
         draft_id: str = "",
+        approval_reference: str = "",
     ) -> dict[str, Any]:
         return dict(
             self._require("skill_create_apply")(
@@ -255,6 +325,7 @@ class SkillsService:
                 project_root=project_root or None,
                 session_id=str(session_id or ""),
                 draft_id=str(draft_id or ""),
+                approval_reference=str(approval_reference or ""),
             )
         )
 
