@@ -46,6 +46,7 @@ MAX_OPTION_DESCRIPTION = 500
 USER_PROMPT_DEFAULT_TIMEOUT_SECONDS = 600
 USER_PROMPT_MIN_TIMEOUT_SECONDS = 10
 USER_PROMPT_MAX_TIMEOUT_SECONDS = 3600
+SKILL_CREATE_DEFAULT_TIMEOUT_SECONDS = 3600
 
 OPERATIONS = (
     "onboarding.install",
@@ -53,6 +54,7 @@ OPERATIONS = (
     "agent.permission",
     "requirement.draft",
     "agent.normalize",
+    "skill.create",
 )
 AGENT_NORMALIZE_CATEGORIES = (
     "root_entry",
@@ -884,6 +886,90 @@ def _validate_agent_normalize_result(result: Any) -> None:
                 raise RequestError("request.params-invalid", f"unsupported agent: {raw}")
 
 
+_SKILL_DRAFT_ID_RE = re.compile(r"^draft-[A-Za-z0-9_-]{8,80}$")
+_SKILL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+_SKILL_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$")
+_MAX_SKILL_DRAFT_FILES = 200
+
+
+def _validate_skill_create(root: Path, params: dict[str, Any]) -> dict[str, Any]:
+    draft_id = str(params.get("draft_id") or "").strip()
+    if not _SKILL_DRAFT_ID_RE.match(draft_id):
+        raise RequestError("request.params-invalid", "skill.create requires a valid draft_id")
+    scope = str(params.get("scope") or "").strip().lower()
+    if scope not in ("global", "project"):
+        raise RequestError("request.params-invalid", "skill.create scope must be global or project")
+    project_root = params.get("project_root")
+    if project_root is not None:
+        if not isinstance(project_root, str) or len(project_root) > MAX_DRAFT_PATH:
+            raise RequestError("request.params-invalid", "skill.create project_root is invalid")
+        project_root = project_root.strip()
+    if scope == "project":
+        if not project_root:
+            raise RequestError("request.params-invalid", "project-scoped skill.create requires project_root")
+        try:
+            resolved = _norm_root(project_root)
+        except OSError as exc:
+            raise RequestError("request.params-invalid", f"invalid project_root: {exc}") from exc
+        if not resolved.is_dir():
+            raise RequestError("project.root-missing", f"project directory does not exist: {project_root}")
+        project_root = str(resolved)
+    name = str(params.get("name") or "").strip()
+    if not _SKILL_NAME_RE.match(name):
+        raise RequestError("request.params-invalid", "skill.create requires a valid skill name")
+    version = str(params.get("version") or "").strip()
+    if not _SKILL_VERSION_RE.match(version):
+        raise RequestError("request.params-invalid", "skill.create requires a valid SemVer version")
+    description = params.get("description")
+    if not isinstance(description, str) or not description.strip() or len(description) > 500:
+        raise RequestError("request.params-invalid", "skill.create description must be 1-500 characters")
+    raw_files = params.get("files")
+    if not isinstance(raw_files, list) or len(raw_files) > _MAX_SKILL_DRAFT_FILES:
+        raise RequestError("request.params-invalid", "skill.create files must be a bounded list")
+    files: list[dict[str, Any]] = []
+    total = 0
+    for item in raw_files:
+        if not isinstance(item, dict):
+            raise RequestError("request.params-invalid", "skill.create file entries must be objects")
+        path = str(item.get("path") or "").strip()
+        if not path or len(path) > 200 or "\\" in path or path.startswith("/") or ".." in path.split("/"):
+            raise RequestError("request.params-invalid", f"skill.create file path is invalid: {path!r}")
+        size = item.get("bytes")
+        if isinstance(size, bool) or not isinstance(size, int) or size < 0 or size > 512 * 1024:
+            raise RequestError("request.params-invalid", f"skill.create file size is invalid: {path!r}")
+        total += size
+        if total > 2 * 1024 * 1024:
+            raise RequestError("request.params-invalid", "skill.create draft files exceed size limit")
+        digest = item.get("sha256")
+        entry: dict[str, Any] = {"path": path, "bytes": size}
+        if isinstance(digest, str) and digest:
+            entry["sha256"] = digest[:128]
+        files.append(entry)
+    summary = params.get("summary")
+    if summary is not None and not isinstance(summary, dict):
+        raise RequestError("request.params-invalid", "skill.create summary must be an object")
+    safety = params.get("safety")
+    if safety is not None and not isinstance(safety, dict):
+        raise RequestError("request.params-invalid", "skill.create safety must be an object")
+    diagnostics = params.get("diagnostics")
+    if diagnostics is not None and not isinstance(diagnostics, list):
+        raise RequestError("request.params-invalid", "skill.create diagnostics must be a list")
+    cleaned: dict[str, Any] = {
+        "draft_id": draft_id,
+        "scope": scope,
+        "name": name,
+        "version": version,
+        "description": description,
+        "files": files,
+        "summary": summary or {},
+        "safety": safety or {},
+        "diagnostics": list(diagnostics or [])[:50],
+    }
+    if project_root:
+        cleaned["project_root"] = project_root
+    return cleaned
+
+
 def _validate_params(root: Path, operation: str, params: Any) -> dict[str, Any]:
     if params is None:
         params = {}
@@ -899,6 +985,8 @@ def _validate_params(root: Path, operation: str, params: Any) -> dict[str, Any]:
         return _validate_requirement_draft(root, params)
     if operation == "agent.normalize":
         return _validate_agent_normalize(root, params)
+    if operation == "skill.create":
+        return _validate_skill_create(root, params)
     raise RequestError("request.operation-invalid", f"unsupported operation: {operation}")
 
 
@@ -1053,6 +1141,7 @@ def end_desktop_session(session_id: str, *, error: str = "desktop session ended"
                         "user.prompt",
                         "agent.permission",
                         "requirement.draft",
+                        "skill.create",
                     ):
                         continue
                     try:
@@ -1126,6 +1215,8 @@ def create_request(
                 "desktop.draft-busy",
                 "this Desktop session already has a pending requirement draft",
             )
+    elif operation == "skill.create":
+        session = validate_desktop_session(root_path, session_id, session_token)
     request_id = f"req-{int(time.time() * 1000)}-{secrets.token_hex(4)}"
     now = utc_now()
     record: dict[str, Any] = {
@@ -1150,6 +1241,9 @@ def create_request(
         )
     elif operation == "requirement.draft" and session is not None:
         record["session_id"] = str(session.get("session_id") or session_id or "")
+    elif operation == "skill.create" and session is not None:
+        record["session_id"] = str(session.get("session_id") or session_id or "")
+        record["expires_at"] = _utc_after(SKILL_CREATE_DEFAULT_TIMEOUT_SECONDS)
     path_dir = requests_dir(root_path)
     if path_dir.is_dir():
         existing = sorted(path_dir.glob("req-*.json"))
@@ -1202,7 +1296,10 @@ def list_requests(
             continue
         if (
             record.get("status") == "pending"
-            and record.get("operation") in SESSION_BOUND_PROMPT_OPERATIONS
+            and (
+                record.get("operation") in SESSION_BOUND_PROMPT_OPERATIONS
+                or record.get("operation") == "skill.create"
+            )
             and _is_expired(record)
         ):
             try:
@@ -1211,9 +1308,10 @@ def list_requests(
                     str(record["request_id"]),
                     allowed_from=("pending",),
                     target="expired",
-                    error="prompt expired before user answered",
+                    error="request expired before user decided",
                     actor="system",
                 )
+                _cancel_skill_draft_for_request(record)
             except RequestError:
                 record = _read_record(path) or record
         if status is not None and record.get("status") != status:
@@ -1257,7 +1355,10 @@ def get_request(root: Path | str, request_id: str) -> dict[str, Any]:
     record = _load_request(root_path, request_id)
     if (
         record.get("status") == "pending"
-        and record.get("operation") in SESSION_BOUND_PROMPT_OPERATIONS
+        and (
+            record.get("operation") in SESSION_BOUND_PROMPT_OPERATIONS
+            or record.get("operation") == "skill.create"
+        )
         and _is_expired(record)
     ):
         try:
@@ -1266,12 +1367,28 @@ def get_request(root: Path | str, request_id: str) -> dict[str, Any]:
                 request_id,
                 allowed_from=("pending",),
                 target="expired",
-                error="prompt expired before user answered",
+                error="request expired before user decided",
                 actor="system",
             )
+            _cancel_skill_draft_for_request(record)
         except RequestError:
             record = _load_request(root_path, request_id)
     return record
+
+
+def _cancel_skill_draft_for_request(record: dict[str, Any]) -> None:
+    if record.get("operation") != "skill.create":
+        return
+    params = record.get("params") if isinstance(record.get("params"), dict) else {}
+    draft_id = str(params.get("draft_id") or "")
+    if not draft_id:
+        return
+    try:
+        from .skills import creator as skill_creator
+
+        skill_creator.cancel_draft(draft_id)
+    except Exception:  # noqa: BLE001 - draft cleanup is best-effort
+        pass
 
 
 def _transition(
@@ -1501,7 +1618,7 @@ def decide_request(
     operation = str(record.get("operation") or "")
     if operation in ("user.prompt", "agent.permission"):
         allowed_statuses = ("answered", "cancelled", "expired", "failed")
-    elif operation == "requirement.draft":
+    elif operation in ("requirement.draft", "skill.create"):
         allowed_statuses = ("approved", "rejected", "failed", "cancelled")
     else:
         allowed_statuses = ("approved", "rejected", "failed")
@@ -1520,7 +1637,7 @@ def decide_request(
         _validate_requirement_draft_result(result)
     if operation == "agent.normalize" and status == "approved":
         _validate_agent_normalize_result(result)
-    return _transition(
+    updated = _transition(
         root_path,
         request_id,
         allowed_from=("pending",),
@@ -1529,6 +1646,9 @@ def decide_request(
         error=error,
         actor=actor,
     )
+    if operation == "skill.create" and status in ("rejected", "cancelled", "failed", "expired"):
+        _cancel_skill_draft_for_request(updated)
+    return updated
 
 
 def cancel_request(root: Path | str, request_id: str, *, actor: str = "mcp-agent") -> dict[str, Any]:

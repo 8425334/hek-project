@@ -168,6 +168,7 @@ class SkillsSettingsSection(QWidget):
     """Render built-in/imported Skills and emit management intent signals."""
 
     refresh_requested = Signal()
+    create_skill_requested = Signal(str)
     import_file_requested = Signal(str)
     import_directory_requested = Signal(str)
     import_apply_requested = Signal(str, str, str)
@@ -198,6 +199,11 @@ class SkillsSettingsSection(QWidget):
             "", "body_small", color=M3["on_surface_variant"], parent=self, wrap=True
         )
         layout.addWidget(self.hint_label)
+        self.project_hint_label = make_label(
+            "", "body_small", color=M3["warning"], parent=self, wrap=True
+        )
+        self.project_hint_label.setVisible(False)
+        layout.addWidget(self.project_hint_label)
 
         toolbar_card = QFrame(self)
         toolbar_card.setObjectName("card")
@@ -213,9 +219,11 @@ class SkillsSettingsSection(QWidget):
         metrics.min_width(self.scope_combo, 140)
         toolbar.addWidget(self.scope_combo)
         toolbar.addStretch(1)
-        self.import_zip_button = make_button("", "primary", parent=toolbar_card)
+        self.create_skill_button = make_button("", "primary", parent=toolbar_card)
+        self.import_zip_button = make_button("", "outlined", parent=toolbar_card)
         self.import_folder_button = make_button("", "outlined", parent=toolbar_card)
         self.refresh_button = make_button("", "outlined", parent=toolbar_card)
+        toolbar.addWidget(self.create_skill_button)
         toolbar.addWidget(self.import_zip_button)
         toolbar.addWidget(self.import_folder_button)
         toolbar.addWidget(self.refresh_button)
@@ -244,6 +252,9 @@ class SkillsSettingsSection(QWidget):
         self.scroll.setWidget(self.list_host)
         layout.addWidget(self.scroll, 1)
 
+        self.create_skill_button.clicked.connect(
+            lambda: self.create_skill_requested.emit(self.current_scope())
+        )
         self.import_zip_button.clicked.connect(
             lambda: self.import_file_requested.emit(self.current_scope())
         )
@@ -258,12 +269,37 @@ class SkillsSettingsSection(QWidget):
         return str(data) if isinstance(data, str) and data else "global"
 
     def set_project_root(self, root: str) -> None:
-        self._project_root = str(root or "")
+        self._project_root = str(root or "").strip()
+        has_project = bool(self._project_root)
+        self._set_project_scope_enabled(has_project)
+        self.project_hint_label.setVisible(not has_project)
+        if has_project:
+            self.scope_combo.setCurrentIndex(1)
+        elif self.current_scope() == "project":
+            self.scope_combo.setCurrentIndex(0)
+
+    def _set_project_scope_enabled(self, enabled: bool) -> None:
+        try:
+            item = self.scope_combo.model().item(1)
+            if item is not None:
+                item.setEnabled(bool(enabled))
+            self.scope_combo.setItemData(
+                1,
+                tr("settings.skills_scope_project") if enabled else tr("settings.skills_scope_project_unavailable"),
+                Qt.ItemDataRole.ToolTipRole,
+            )
+        except Exception:  # noqa: BLE001 - model item availability is best-effort
+            pass
 
     def set_loading(self, loading: bool) -> None:
         self._loading = bool(loading)
         enabled = not self._loading
-        for button in (self.import_zip_button, self.import_folder_button, self.refresh_button):
+        for button in (
+            self.create_skill_button,
+            self.import_zip_button,
+            self.import_folder_button,
+            self.refresh_button,
+        ):
             button.setEnabled(enabled)
         if self._loading:
             self.status_label.setText(tr("settings.skills_loading"))
@@ -360,6 +396,10 @@ class SkillsSettingsSection(QWidget):
         self.scope_label.setText(tr("settings.skills_scope_label"))
         self.scope_combo.setItemText(0, tr("settings.skills_scope_global"))
         self.scope_combo.setItemText(1, tr("settings.skills_scope_project"))
+        self.project_hint_label.setText(tr("settings.skills_create_needs_project"))
+        self.project_hint_label.setVisible(not bool(self._project_root))
+        self._set_project_scope_enabled(bool(self._project_root))
+        self.create_skill_button.setText(tr("settings.skills_create"))
         self.import_zip_button.setText(tr("settings.skills_import_zip"))
         self.import_folder_button.setText(tr("settings.skills_import_folder"))
         self.refresh_button.setText(tr("settings.skills_refresh"))

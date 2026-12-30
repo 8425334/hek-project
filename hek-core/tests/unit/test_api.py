@@ -463,6 +463,7 @@ class SkillApiTests(unittest.TestCase):
             self.assertEqual(
                 [item["id"] for item in catalog["data"]["actions"]],
                 [
+                    "skills-creator.create_skill",
                     "workspace-actions.requirement_create",
                     "workspace-actions.requirement_explore",
                     "workspace-actions.code_analysis",
@@ -539,6 +540,9 @@ class SkillApiTests(unittest.TestCase):
                 "skill.verify",
                 "skill.record-event",
                 "skill.metrics",
+                "skill.draft.validate",
+                "skill.create.plan",
+                "skill.create.apply",
             ):
                 self.assertIn(name, methods())
 

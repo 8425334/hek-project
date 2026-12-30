@@ -635,6 +635,145 @@ def _skill_run(arguments: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+def _skill_propose(arguments: dict[str, Any]) -> dict[str, Any]:
+    """Validate a Skill draft, store it, and queue a session-bound Desktop request."""
+    import hashlib
+
+    from ..engine import desktop_requests
+    from ..engine.skills import creator as skill_creator
+
+    scope = str(arguments.get("scope") or "global").strip().lower()
+    if scope not in ("global", "project"):
+        return envelope_error(
+            "skill.propose",
+            "scope must be project or global",
+            error_code="skill.scope-invalid",
+            status="blocked",
+            exit_code=2,
+        )
+    raw_project_root = arguments.get("project_root") or arguments.get("path")
+    if raw_project_root is not None and not isinstance(raw_project_root, str):
+        return envelope_error(
+            "skill.propose",
+            "project_root must be a string",
+            error_code="request.params-invalid",
+            status="blocked",
+            exit_code=2,
+        )
+    project_root = str(raw_project_root or "").strip() or os.getcwd()
+    files = arguments.get("files")
+    if not isinstance(files, dict) or not files:
+        return envelope_error(
+            "skill.propose",
+            "files must be a non-empty object mapping relative paths to text content",
+            error_code="skill.draft-invalid",
+            status="blocked",
+            exit_code=2,
+        )
+    session_id = os.environ.get("HEK_DESKTOP_SESSION_ID") or ""
+    session_token = os.environ.get("HEK_DESKTOP_SESSION_TOKEN") or ""
+    try:
+        desktop_requests.validate_desktop_session(
+            Path(project_root),
+            session_id,
+            session_token,
+        )
+    except desktop_requests.RequestError as exc:
+        return _desktop_request_error("skill.propose", exc)
+    except Exception as exc:  # noqa: BLE001
+        return envelope_error(
+            "skill.propose",
+            str(exc) or "Desktop session channel is unavailable",
+            error_code="desktop.channel-unavailable",
+            status="blocked",
+            exit_code=2,
+        )
+    creation = skill_creator.create_draft(
+        scope=scope,
+        project_root=project_root if scope == "project" else None,
+        files=files,
+        summary=arguments.get("summary") if isinstance(arguments.get("summary"), dict) else None,
+        session_id=session_id,
+        conversation_id=str(arguments.get("conversation_id") or ""),
+    )
+    if creation.get("status") != "ok":
+        return envelope_error(
+            "skill.propose",
+            list(creation.get("errors") or ["invalid skill draft"]),
+            error_code=str(creation.get("error_code") or "skill.draft-invalid"),
+            status="blocked",
+            exit_code=2,
+            data=creation.get("data") or creation,
+        )
+    draft_id = str(creation.get("draft_id") or "")
+    draft = skill_creator.load_draft(draft_id) or {}
+    draft_files = [
+        {
+            "path": relative,
+            "bytes": len(str(content).encode("utf-8")),
+            "sha256": "sha256:" + hashlib.sha256(str(content).encode("utf-8")).hexdigest(),
+        }
+        for relative, content in sorted((draft.get("files") or {}).items())
+    ]
+    preview = creation.get("preview") if isinstance(creation.get("preview"), dict) else {}
+    params: dict[str, Any] = {
+        "draft_id": draft_id,
+        "scope": str(creation.get("scope") or scope),
+        "name": str(creation.get("name") or ""),
+        "version": str(creation.get("version") or ""),
+        "description": str(creation.get("description") or ""),
+        "files": draft_files,
+        "summary": dict(creation.get("summary") or {}),
+        "safety": dict(preview.get("safety") or {}),
+        "diagnostics": list(creation.get("validation", {}).get("diagnostics") or []),
+    }
+    if scope == "project":
+        params["project_root"] = project_root
+    try:
+        record = desktop_requests.create_request(
+            Path(project_root),
+            "skill.create",
+            params,
+            requester="mcp-agent",
+            session_id=session_id,
+            session_token=session_token,
+        )
+    except desktop_requests.RequestError as exc:
+        skill_creator.delete_draft(draft_id)
+        return _desktop_request_error("skill.propose", exc)
+    except Exception as exc:  # noqa: BLE001
+        skill_creator.delete_draft(draft_id)
+        return _desktop_request_error("skill.propose", exc)
+    request_id = str(record.get("request_id") or "")
+    skill_creator.bind_draft_request(
+        draft_id,
+        request_id,
+        session_id=session_id,
+        request_root=str(Path(project_root)),
+    )
+    return envelope_ok(
+        "skill.propose",
+        {
+            "status": "pending",
+            "draft_id": draft_id,
+            "request_id": request_id,
+            "scope": params["scope"],
+            "name": params["name"],
+            "version": params["version"],
+            "summary": params["summary"],
+            "validation": {"ok": True, "diagnostics": []},
+            "safety": params["safety"],
+            "safety_summary": params["safety"],
+            "files": draft_files,
+            "requires_confirmation": True,
+            "next": (
+                "Skill draft stored; ask the user to review the Skill Draft card in HEK Desktop. "
+                "Poll hek_desktop_request_status for the install result; never write Skill files directly."
+            ),
+        },
+    )
+
+
 _register(
     "hek_desktop_request_install",
     (
@@ -792,6 +931,28 @@ _register(
     },
     ["skill", "script"],
     handler=_skill_run,
+)
+_register(
+    "hek_skill_propose",
+    (
+        "Propose a bounded Skill pack draft for user review in HEK Desktop. Validates manifest, "
+        "SKILL.md, references, scripts and optional safety.yaml (test/production policy), stores "
+        "the draft outside target Skill directories, and queues a session-bound skill.create "
+        "request. Never installs files or executes scripts; requires an active Desktop session. "
+        "Use skills-creator guidance to clarify safety before proposing."
+    ),
+    {
+        "scope": {"type": "string", "enum": ["project", "global"], "description": "Install scope."},
+        "project_root": {"type": "string", "description": "Project root for project scope (default: current directory)."},
+        "files": {
+            "type": "object",
+            "description": "Draft files mapping relative path to UTF-8 text (manifest.yaml, SKILL.md, references, optional safety.yaml/scripts).",
+        },
+        "summary": {"type": "object", "description": "Optional bounded summary metadata."},
+        "conversation_id": {"type": "string", "description": "Optional originating conversation id."},
+    },
+    ["scope", "files"],
+    handler=_skill_propose,
 )
 _register(
     "hek_project_check",

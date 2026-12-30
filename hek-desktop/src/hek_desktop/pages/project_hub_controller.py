@@ -44,6 +44,7 @@ class ProjectHubController(QObject):
     status_message = Signal(str, int)
     settings_requested = Signal()
     workspace_changed = Signal(str)
+    skills_changed = Signal()
 
     def __init__(
         self,
@@ -155,6 +156,7 @@ class ProjectHubController(QObject):
                 self._on_chat_directory_selected
             )
             self._chat.active_project_changed.connect(self._on_active_project_changed)
+            self._chat.skills_changed.connect(self.skills_changed.emit)
         self._refresh_project_options()
         self._chat.show_active()
         workspaces = self._safe_list_workspaces()

@@ -50,6 +50,7 @@ from ...theme import (
     theme_manager,
 )
 from ..markdown_message import MarkdownMessageView
+from ..skills.skill_draft_card import SkillDraftCard
 from ...ui import metrics
 from ...ui.spinner import RingSpinner
 from ...ui.style import (
@@ -369,6 +370,9 @@ class AgentDock(QFrame):
     action_requested = Signal(str, object)
     option_selected = Signal(str, str)
     link_activated = Signal(str)
+    skill_draft_install_requested = Signal(str, str)
+    skill_draft_edit_requested = Signal(str, str)
+    skill_draft_cancel_requested = Signal(str, str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -414,6 +418,7 @@ class AgentDock(QFrame):
         self._action_bar_height_animation: QParallelAnimationGroup | None = None
         self._active_category = ""
         self._category_buttons: dict[str, QPushButton] = {}
+        self._draft_cards: dict[str, SkillDraftCard] = {}
         self.permission_prompt_buttons: dict[str, QPushButton] = {}
         self._build_ui()
         language_manager.language_changed.connect(self.retranslate)
@@ -1725,6 +1730,7 @@ class AgentDock(QFrame):
         self._progress_event = None
         self._progress_target_text = ""
         self._progress_shown_text = ""
+        self._draft_cards.clear()
         try:
             _clear_layout(self.feed_layout)
             self._stream_label = None
@@ -1774,6 +1780,8 @@ class AgentDock(QFrame):
             return self._build_stream_card(event)
         if kind == "progress":
             return self._build_progress_card(event)
+        if kind == "skill_draft":
+            return self._build_skill_draft_card(event)
         if kind == "thinking":
             return self._build_thinking_row(str(event.get("text") or ""))
         if kind == "error":
@@ -2461,6 +2469,39 @@ class AgentDock(QFrame):
             1,
         )
         return row
+
+    def _build_skill_draft_card(self, event: dict[str, Any]) -> QWidget:
+        card = SkillDraftCard(self.feed, event)
+        draft_id = str(event.get("draft_id") or "")
+        if draft_id:
+            self._draft_cards[draft_id] = card
+        card.install_requested.connect(
+            lambda draft, request: self.skill_draft_install_requested.emit(draft, request)
+        )
+        card.edit_requested.connect(
+            lambda draft, request: self.skill_draft_edit_requested.emit(draft, request)
+        )
+        card.cancel_requested.connect(
+            lambda draft, request: self.skill_draft_cancel_requested.emit(draft, request)
+        )
+        return card
+
+    def update_skill_draft_state(self, draft_id: str, changes: dict[str, Any]) -> None:
+        key = str(draft_id or "")
+        if not key or not isinstance(changes, dict):
+            return
+        for event in self._events:
+            if (
+                str(event.get("type") or "") == "skill_draft"
+                and str(event.get("draft_id") or "") == key
+            ):
+                event.update(changes)
+        card = self._draft_cards.get(key)
+        if card is not None:
+            try:
+                card.update_state(changes)
+            except RuntimeError:
+                self._draft_cards.pop(key, None)
 
     def _build_error_card(self, text: str) -> QWidget:
         card = QFrame(self.feed)

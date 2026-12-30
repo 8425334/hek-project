@@ -1345,6 +1345,32 @@ def _workspace_chat_qss() -> str:
         background: {M3['workspace_accent_soft']};
         color: {M3['workspace_accent_ink']};
     }}
+    #workspaceChatPage QListWidget#skillDraftFileList {{
+        background: transparent;
+        border: 1px solid {M3['outline_variant']};
+        border-radius: 6px;
+        outline: none;
+        padding: 2px;
+    }}
+    #workspaceChatPage QListWidget#skillDraftFileList::item {{
+        padding: 4px 6px;
+        border-radius: 4px;
+        color: {M3['workspace_ink']};
+        font-size: 12px;
+    }}
+    #workspaceChatPage QListWidget#skillDraftFileList::item:selected {{
+        background: {M3['workspace_accent_soft']};
+        color: {M3['workspace_accent_ink']};
+    }}
+    #workspaceChatPage QPlainTextEdit#skillDraftFilePreview {{
+        background: {M3['surface_container_low']};
+        border: 1px solid {M3['outline_variant']};
+        border-radius: 6px;
+        padding: 6px;
+        color: {M3['workspace_ink']};
+        font-family: monospace;
+        font-size: 12px;
+    }}
     #workspaceChatPage QStackedWidget#markdownStack {{
         background: transparent;
         border: none;

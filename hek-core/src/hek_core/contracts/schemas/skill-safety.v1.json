@@ -1,0 +1,135 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "HEK v2 Skill Safety Policy v1",
+  "type": "object",
+  "required": ["schema_version", "environments"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "type": "integer", "const": 1 },
+    "environments": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "level",
+          "read_only",
+          "requires_approval",
+          "allowed_operations",
+          "forbidden_operations",
+          "limits"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "level": {
+            "type": "string",
+            "enum": ["development", "test", "staging", "production"]
+          },
+          "read_only": { "type": "boolean" },
+          "requires_approval": { "type": "boolean" },
+          "allowed_operations": {
+            "type": "array",
+            "maxItems": 64,
+            "items": { "type": "string", "minLength": 1, "maxLength": 64 }
+          },
+          "forbidden_operations": {
+            "type": "array",
+            "maxItems": 64,
+            "items": { "type": "string", "minLength": 1, "maxLength": 64 }
+          },
+          "limits": {
+            "type": "object",
+            "required": [
+              "timeout_seconds",
+              "max_rows",
+              "max_time_range_minutes",
+              "max_output_chars",
+              "max_concurrency"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "timeout_seconds": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 300
+              },
+              "max_rows": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 100000
+              },
+              "max_time_range_minutes": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 10080
+              },
+              "max_output_chars": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 65536
+              },
+              "max_concurrency": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 8
+              }
+            }
+          },
+          "target_requirements": {
+            "type": "array",
+            "maxItems": 16,
+            "items": { "type": "string", "minLength": 1, "maxLength": 64 }
+          }
+        }
+      }
+    },
+    "actions": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "type": "object",
+        "required": ["id", "environments"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,47}$" },
+          "environments": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 16,
+            "items": { "type": "string", "minLength": 1, "maxLength": 32 }
+          },
+          "risk": { "type": "string", "enum": ["read", "write"] },
+          "requires_approval": { "type": "boolean" }
+        }
+      }
+    },
+    "scripts": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "required": ["id", "environments"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$" },
+          "environments": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 16,
+            "items": { "type": "string", "minLength": 1, "maxLength": 32 }
+          },
+          "env_required": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "maxItems": 16,
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Z][A-Z0-9_]{0,63}$"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

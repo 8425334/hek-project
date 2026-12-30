@@ -1445,6 +1445,50 @@ def _skill_remove_apply(params: dict[str, Any], ctx: ServerContext) -> dict[str,
     return _envelope("skill.remove.apply", result)
 
 
+@method("skill.draft.validate")
+def _skill_draft_validate(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
+    from ..engine.skills import creator as skill_creator
+
+    result = skill_creator.validate_skill_draft(
+        scope=str(params.get("scope") or "global"),
+        project_root=_skill_project_root(params),
+        files=params.get("files"),
+    )
+    return _envelope("skill.draft.validate", result)
+
+
+@method("skill.create.plan")
+def _skill_create_plan(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
+    from ..engine.skills import creator as skill_creator
+
+    draft_id = _require_str(params, "draft_id")
+    result = skill_creator.skill_create_plan(
+        draft_id,
+        scope=params.get("scope") if isinstance(params.get("scope"), str) else None,
+        project_root=_skill_project_root(params),
+        session_id=str(params.get("session_id") or ""),
+    )
+    return _envelope("skill.create.plan", result)
+
+
+@method("skill.create.apply")
+def _skill_create_apply(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
+    from ..engine.skills import creator as skill_creator
+
+    plan_id = _require_str(params, "plan_id")
+    result = skill_creator.skill_create_apply(
+        plan_id,
+        confirm=params.get("confirm") is True,
+        scope=params.get("scope") if isinstance(params.get("scope"), str) else None,
+        project_root=_skill_project_root(params),
+        session_id=str(params.get("session_id") or ""),
+        draft_id=str(params.get("draft_id") or ""),
+    )
+    if result.get("status") == "ok":
+        ctx.event("receipt", {"operation": "skill.create.apply", "status": result.get("status")})
+    return _envelope("skill.create.apply", result)
+
+
 @method("lifecycle.sync-evidence.capture")
 def _lifecycle_sync_evidence_capture(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
     from ..engine.lifecycle import sync_evidence

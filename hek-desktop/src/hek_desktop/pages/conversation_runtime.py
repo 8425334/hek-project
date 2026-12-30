@@ -14,7 +14,7 @@ from typing import Any, Callable
 
 from ..services.tool_call_filter import should_hide_tool_call, visible_tool_labels
 
-CHAT_EVENT_TYPES = ("user", "agent", "error", "progress")
+CHAT_EVENT_TYPES = ("user", "agent", "error", "progress", "skill_draft")
 _NOISE_LINE_RE = re.compile(r"(?m)^\s*\[(?:status|tool)\][^\n]*\n?")
 
 
@@ -187,6 +187,29 @@ class ConversationDock:
             except RuntimeError:
                 self._ui = None
         self._notify_change()
+
+    def update_skill_draft(self, draft_id: str, **changes: Any) -> bool:
+        key = str(draft_id or "")
+        if not key or not changes:
+            return False
+        changed = False
+        for event in self._events:
+            if (
+                str(event.get("type") or "") == "skill_draft"
+                and str(event.get("draft_id") or "") == key
+            ):
+                event.update(changes)
+                changed = True
+        if changed:
+            if self._ui is not None:
+                updater = getattr(self._ui, "update_skill_draft_state", None)
+                if callable(updater):
+                    try:
+                        updater(key, dict(changes))
+                    except RuntimeError:
+                        self._ui = None
+            self._notify_change()
+        return changed
 
     def record_tool_call(self, group_id: str, tool: str) -> None:
         gid = str(group_id or "")

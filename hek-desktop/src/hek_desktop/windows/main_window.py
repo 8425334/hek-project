@@ -367,6 +367,7 @@ class MainWindow(QMainWindow):
         self.project_hub_controller.status_message.connect(self._show_status)
         self.project_hub_controller.settings_requested.connect(self._open_settings)
         self.project_hub_controller.workspace_changed.connect(self._remember_workspace)
+        self.project_hub_controller.skills_changed.connect(self._on_skills_changed)
         self.settings_dialog_controller = SettingsDialogController(
             self,
             self._settings,
@@ -378,17 +379,49 @@ class MainWindow(QMainWindow):
         self.settings_dialog_controller.skills_changed.connect(
             self._on_skills_changed
         )
+        self.settings_dialog_controller.create_skill_requested.connect(
+            self._on_create_skill_requested
+        )
 
     def _on_skills_changed(self) -> None:
         try:
             chat_controller = self.project_hub_controller.chat_controller
         except Exception:  # noqa: BLE001 - controller may not be ready yet
-            return
-        refresh = getattr(chat_controller, "refresh_auxiliary_actions", None)
-        if callable(refresh):
+            chat_controller = None
+        if chat_controller is not None:
+            refresh = getattr(chat_controller, "refresh_auxiliary_actions", None)
+            if callable(refresh):
+                try:
+                    refresh()
+                except Exception:  # noqa: BLE001 - refresh is best-effort
+                    pass
+        skills_controller = (
+            self.settings_dialog_controller.skills_controller
+            if getattr(self, "settings_dialog_controller", None) is not None
+            else None
+        )
+        if skills_controller is not None:
             try:
-                refresh()
+                skills_controller.load()
             except Exception:  # noqa: BLE001 - refresh is best-effort
+                pass
+
+    def _on_create_skill_requested(self, scope: str, project_root: str) -> None:
+        try:
+            self.settings_dialog_controller.close()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            chat_controller = self.project_hub_controller.chat_controller
+        except Exception:  # noqa: BLE001
+            return
+        if chat_controller is None:
+            return
+        starter = getattr(chat_controller, "start_skill_creator", None)
+        if callable(starter):
+            try:
+                starter(scope, project_root)
+            except Exception:  # noqa: BLE001 - entry is best-effort
                 pass
 
     def _knowledge_project_targets(self) -> list[dict[str, Any]]:

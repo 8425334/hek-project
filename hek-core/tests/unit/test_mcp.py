@@ -112,6 +112,7 @@ class McpToolTests(unittest.TestCase):
             "hek_skill_read",
             "hek_skill_list",
             "hek_skill_run",
+            "hek_skill_propose",
             "hek_project_check",
             "hek_onboarding_state_show",
             "hek_onboarding_state_begin",
@@ -189,7 +190,20 @@ class McpToolTests(unittest.TestCase):
             expected_skill_uris.add(
                 "hek://skill/workspace-actions" if relative == "SKILL.md" else f"hek://skill/workspace-actions/{relative}"
             )
+        for relative in (
+            "SKILL.md",
+            "manifest.yaml",
+            "references/pack-format.md",
+            "references/safety-guide.md",
+            "references/ops-runbook.md",
+            "references/script-guide.md",
+            "references/examples.md",
+        ):
+            expected_skill_uris.add(
+                "hek://skill/skills-creator" if relative == "SKILL.md" else f"hek://skill/skills-creator/{relative}"
+            )
         self.assertTrue(any(uri.startswith("hek://skill/workspace-actions") for uri in uris))
+        self.assertTrue(any(uri.startswith("hek://skill/skills-creator") for uri in uris))
         self.assertEqual(uris - {GUIDE_URI}, expected_skill_uris)
         workspace_entry = read_resource("hek://skill/workspace-actions")["contents"][0]
         self.assertIn("Workspace Actions", workspace_entry["text"])

@@ -29,7 +29,7 @@ def _install_pack(base: Path, *, name: str, version: str = "1.0.0", actions: lis
 
 
 class ChatActionsCatalogTests(unittest.TestCase):
-    def test_default_catalog_has_three_builtin_actions(self) -> None:
+    def test_default_catalog_has_four_builtin_actions(self) -> None:
         with tempfile.TemporaryDirectory() as directory, isolated_env():
             root = Path(directory) / "project"
             root.mkdir()
@@ -39,21 +39,34 @@ class ChatActionsCatalogTests(unittest.TestCase):
             self.assertEqual(
                 [item["id"] for item in actions],
                 [
+                    "skills-creator.create_skill",
                     "workspace-actions.requirement_create",
                     "workspace-actions.requirement_explore",
                     "workspace-actions.code_analysis",
                 ],
             )
-            self.assertEqual([item["order"] for item in actions], [10, 20, 30])
-            self.assertEqual([item["icon"] for item in actions], ["add_task", "explore", "code"])
-            self.assertEqual(actions[0]["skill"], "workspace-actions")
-            self.assertEqual(actions[0]["source"], "builtin")
-            self.assertEqual(actions[0]["kind"], "prompt")
-            self.assertEqual(actions[0]["title"], {"i18n_key": "workspace.chat.aux_requirement_create"})
-            self.assertEqual(actions[0]["description"], {"i18n_key": "workspace.chat.aux_requirement_create_desc"})
-            self.assertEqual(actions[0]["prompt_i18n_key"], "workspace.chat.prompt_requirement_create")
-            self.assertIsNone(actions[0]["prompt"])
-            self.assertEqual(actions[0]["reference"], "references/requirement-create.md")
+            self.assertEqual([item["order"] for item in actions], [5, 10, 20, 30])
+            self.assertEqual(
+                [item["icon"] for item in actions],
+                ["auto_fix", "add_task", "explore", "code"],
+            )
+            creator = actions[0]
+            self.assertEqual(creator["skill"], "skills-creator")
+            self.assertEqual(creator["source"], "builtin")
+            self.assertEqual(creator["kind"], "prompt")
+            self.assertEqual(creator["title"], {"i18n_key": "workspace.chat.aux_skill_creator"})
+            self.assertEqual(creator["description"], {"i18n_key": "workspace.chat.aux_skill_creator_desc"})
+            self.assertEqual(creator["prompt_i18n_key"], "workspace.chat.prompt_skill_creator")
+            self.assertIsNone(creator["prompt"])
+            self.assertEqual(creator["reference"], "references/pack-format.md")
+            self.assertEqual(actions[1]["skill"], "workspace-actions")
+            self.assertEqual(actions[1]["source"], "builtin")
+            self.assertEqual(actions[1]["kind"], "prompt")
+            self.assertEqual(actions[1]["title"], {"i18n_key": "workspace.chat.aux_requirement_create"})
+            self.assertEqual(actions[1]["description"], {"i18n_key": "workspace.chat.aux_requirement_create_desc"})
+            self.assertEqual(actions[1]["prompt_i18n_key"], "workspace.chat.prompt_requirement_create")
+            self.assertIsNone(actions[1]["prompt"])
+            self.assertEqual(actions[1]["reference"], "references/requirement-create.md")
 
     def test_imported_action_merges_by_order_and_respects_disable(self) -> None:
         with tempfile.TemporaryDirectory() as directory, isolated_env():
@@ -89,6 +102,7 @@ class ChatActionsCatalogTests(unittest.TestCase):
                 ids,
                 [
                     "internal-troubleshoot.investigate",
+                    "skills-creator.create_skill",
                     "workspace-actions.requirement_create",
                     "workspace-actions.requirement_explore",
                     "workspace-actions.code_analysis",
@@ -112,7 +126,7 @@ class ChatActionsCatalogTests(unittest.TestCase):
             self.assertEqual(service.skill_set_enabled_apply(plan["plan_id"], confirm=True)["status"], "ok")
             ids_after = [item["id"] for item in chat_actions.catalog_chat_actions(root, locale="en")["actions"]]
             self.assertNotIn("internal-troubleshoot.wrap_up", ids_after)
-            self.assertEqual(len(ids_after), 4)
+            self.assertEqual(len(ids_after), 5)
 
             # disabling the imported skill removes all its actions
             skill_plan = service.skill_set_enabled_plan(
@@ -125,6 +139,7 @@ class ChatActionsCatalogTests(unittest.TestCase):
             self.assertEqual(
                 ids_disabled,
                 [
+                    "skills-creator.create_skill",
                     "workspace-actions.requirement_create",
                     "workspace-actions.requirement_explore",
                     "workspace-actions.code_analysis",
@@ -279,7 +294,7 @@ class ChatActionsCatalogTests(unittest.TestCase):
             (bad / "SKILL.md").write_text("---\nname: bad-pack\ndescription: x\n---\nbody\n", encoding="utf-8")
             result = chat_actions.catalog_chat_actions(root)
             self.assertEqual(result["status"], "ok")
-            self.assertEqual(len(result["actions"]), 3)
+            self.assertEqual(len(result["actions"]), 4)
             self.assertIn("skill.state-missing", [item["code"] for item in result["diagnostics"]])
 
 

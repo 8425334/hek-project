@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QObject, QUrl, Signal
+from PySide6.QtCore import QObject, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QFileDialog, QWidget
 
@@ -40,6 +40,7 @@ from ..services.markdown_service import (
     resolve_markdown_link,
 )
 from ..services.session_insight_service import SessionInsightService
+from ..services.skills_service import SkillsService
 from .agent_session_controller import AgentSessionController
 from .conversation_runtime import ConversationDock
 
@@ -111,6 +112,7 @@ class WorkspaceChatController(QObject):
     agent_selected = Signal(str)
     project_directory_selected = Signal(str)
     active_project_changed = Signal(str)
+    skills_changed = Signal()
 
     def __init__(
         self,
@@ -121,6 +123,7 @@ class WorkspaceChatController(QObject):
         desktop_request_service: DesktopRequestService | None = None,
         selection_service: AgentSelectionService | None = None,
         chat_actions_service: ChatActionsService | None = None,
+        skills_service: SkillsService | None = None,
         default_workspace_provider: Callable[[], dict[str, str]] | None = None,
     ) -> None:
         super().__init__(parent_widget)
@@ -130,6 +133,7 @@ class WorkspaceChatController(QObject):
         self._store = conversation_store or ConversationStore()
         self._selection = selection_service or AgentSelectionService()
         self._chat_actions_service = chat_actions_service or ChatActionsService()
+        self._skills_service = skills_service or SkillsService()
         self._dock = dialog.chat_dock
         self._key = WORKBENCH_KEY
         self._bound = True
@@ -180,6 +184,15 @@ class WorkspaceChatController(QObject):
         self._dock.permission_mode_changed.connect(
             self._on_dock_permission_mode_changed
         )
+        self._dock.skill_draft_install_requested.connect(
+            self._on_skill_draft_install_requested
+        )
+        self._dock.skill_draft_edit_requested.connect(
+            self._on_skill_draft_edit_requested
+        )
+        self._dock.skill_draft_cancel_requested.connect(
+            self._on_skill_draft_cancel_requested
+        )
         self._agent = self._ensure_session(self.active_id)["controller"]
         self._agent_seq = 0
         self._selection_signals = AsyncTaskSignals(self)
@@ -209,6 +222,16 @@ class WorkspaceChatController(QObject):
         self._aux_actions_signals = AsyncTaskSignals(self)
         self._aux_actions_signals.finished.connect(self._on_auxiliary_actions_finished)
         self._aux_actions_signals.failed.connect(self._on_auxiliary_actions_failed)
+        self._seen_skill_requests: set[str] = set()
+        self._skill_install_seq = 0
+        self._skill_install_meta: dict[int, dict[str, str]] = {}
+        self._skill_install_signals = AsyncTaskSignals(self)
+        self._skill_install_signals.finished.connect(self._on_skill_install_finished)
+        self._skill_install_signals.failed.connect(self._on_skill_install_failed)
+        self._skill_poll_timer = QTimer(self)
+        self._skill_poll_timer.setInterval(1000)
+        self._skill_poll_timer.timeout.connect(self._poll_skill_requests)
+        self._skill_poll_timer.start()
         language_manager.language_changed.connect(self._on_language_changed)
         self.refresh_auxiliary_actions()
 
@@ -685,6 +708,399 @@ class WorkspaceChatController(QObject):
             return
         self._apply_active_permission_mode(mode, update_dock=False)
 
+    # ── Skills Creator: skill.create requests, draft card & install ───────
+    @staticmethod
+    def _skill_error_text(payload: object) -> str:
+        if isinstance(payload, dict):
+            errors = payload.get("errors")
+            if isinstance(errors, list) and errors:
+                return str(errors[0])
+            if payload.get("error_code"):
+                return str(payload.get("error_code"))
+            diagnostics = payload.get("diagnostics")
+            if isinstance(diagnostics, list):
+                for item in diagnostics:
+                    if isinstance(item, dict) and item.get("message"):
+                        return str(item["message"])
+        if payload is not None:
+            text = str(payload)
+            if text:
+                return text
+        return tr("common.unknown_error")
+
+    def _poll_skill_requests(self) -> None:
+        if not self._bound:
+            return
+        service = self._request_service
+        if service is None:
+            return
+        lister = getattr(service, "list_skill_requests", None)
+        if not callable(lister):
+            return
+        for conversation_id, session in list(self._sessions.items()):
+            controller = session.get("controller")
+            dock = session.get("dock")
+            if controller is None or dock is None:
+                continue
+            session_id = str(getattr(controller, "session_id", "") or "")
+            if not session_id:
+                continue
+            conversation = self._conversation_by_id(conversation_id) or {}
+            root = str(conversation.get("project_path") or "")
+            if not root:
+                continue
+            try:
+                items = lister(root, session_id=session_id, status="pending")
+            except Exception:  # noqa: BLE001 - polling is best-effort
+                continue
+            if not isinstance(items, list):
+                continue
+            existing = {
+                str(item.get("request_id") or "")
+                for item in (dock.events if hasattr(dock, "events") else [])
+                if isinstance(item, dict) and str(item.get("type") or "") == "skill_draft"
+            }
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                if str(item.get("operation") or "") != "skill.create":
+                    continue
+                if str(item.get("session_id") or "") != session_id:
+                    continue
+                request_id = str(item.get("request_id") or "")
+                if not request_id or request_id in self._seen_skill_requests:
+                    continue
+                if request_id in existing:
+                    self._seen_skill_requests.add(request_id)
+                    continue
+                self._seen_skill_requests.add(request_id)
+                params = item.get("params") if isinstance(item.get("params"), dict) else {}
+                draft_id = str(params.get("draft_id") or "")
+                draft: dict[str, Any] | None = None
+                try:
+                    draft = self._skills_service.load_draft(draft_id) if draft_id else None
+                except Exception:  # noqa: BLE001 - draft preview is best-effort
+                    draft = None
+                files: list[dict[str, Any]] = []
+                if isinstance(draft, dict) and isinstance(draft.get("files"), dict):
+                    for path, content in sorted(draft["files"].items()):
+                        text = str(content)
+                        files.append(
+                            {
+                                "path": str(path),
+                                "bytes": len(text.encode("utf-8")),
+                                "content": text,
+                            }
+                        )
+                elif isinstance(params.get("files"), list):
+                    files = [dict(entry) for entry in params["files"] if isinstance(entry, dict)]
+                summary = params.get("summary") if isinstance(params.get("summary"), dict) else {}
+                if not summary and isinstance(draft, dict) and isinstance(draft.get("summary"), dict):
+                    summary = dict(draft["summary"])
+                safety = params.get("safety") if isinstance(params.get("safety"), dict) else {}
+                if not safety and isinstance(draft, dict) and isinstance(draft.get("safety_policy"), dict):
+                    safety = dict(draft["safety_policy"])
+                scope = str(params.get("scope") or (draft or {}).get("scope") or "global")
+                project_root = str(params.get("project_root") or (draft or {}).get("project_root") or "")
+                if scope != "project":
+                    project_root = str(project_root or root)
+                event = {
+                    "type": "skill_draft",
+                    "draft_id": draft_id,
+                    "request_id": request_id,
+                    "scope": scope,
+                    "project_root": project_root,
+                    "context_root": root,
+                    "session_id": session_id,
+                    "name": str(params.get("name") or (draft or {}).get("name") or ""),
+                    "version": str(params.get("version") or (draft or {}).get("version") or ""),
+                    "description": str(params.get("description") or (draft or {}).get("description") or ""),
+                    "summary": summary,
+                    "safety": safety,
+                    "diagnostics": list(params.get("diagnostics") or []),
+                    "files": files,
+                    "status": "pending",
+                }
+                try:
+                    dock.append_event(event)
+                except Exception:  # noqa: BLE001 - dock may be detached
+                    continue
+
+    def _find_skill_draft_event(
+        self, conversation_id: str, draft_id: str
+    ) -> dict[str, Any] | None:
+        session = self._sessions.get(conversation_id)
+        dock = session.get("dock") if session is not None else None
+        events = dock.events if dock is not None and hasattr(dock, "events") else []
+        for item in events:
+            if (
+                isinstance(item, dict)
+                and str(item.get("type") or "") == "skill_draft"
+                and str(item.get("draft_id") or "") == draft_id
+            ):
+                return dict(item)
+        return None
+
+    def _update_skill_draft_event(
+        self, conversation_id: str, draft_id: str, **changes: Any
+    ) -> None:
+        session = self._sessions.get(conversation_id)
+        dock = session.get("dock") if session is not None else None
+        if dock is None:
+            return
+        updater = getattr(dock, "update_skill_draft", None)
+        try:
+            if callable(updater):
+                updater(draft_id, **changes)
+            else:
+                dock.append_event(
+                    {
+                        "type": "skill_draft",
+                        "draft_id": draft_id,
+                        **changes,
+                    }
+                )
+        except Exception:  # noqa: BLE001 - UI update is best-effort
+            pass
+
+    def _on_skill_draft_install_requested(self, draft_id: str, request_id: str) -> None:
+        if not self._bound:
+            return
+        draft_id = str(draft_id or "")
+        request_id = str(request_id or "")
+        conversation_id = self.active_id
+        session = self._sessions.get(conversation_id) or {}
+        controller = session.get("controller")
+        dock = session.get("dock")
+        event = self._find_skill_draft_event(conversation_id, draft_id)
+        if controller is None or event is None:
+            return
+        session_id = str(getattr(controller, "session_id", "") or "")
+        if not session_id:
+            message = tr("workspace.chat.skill_draft_no_session")
+            self._update_skill_draft_event(conversation_id, draft_id, status="failed", error=message)
+            self.status_message.emit(message, 5000)
+            return
+        scope = str(event.get("scope") or "global")
+        context_root = str(
+            event.get("context_root")
+            or (self._conversation_by_id(conversation_id) or {}).get("project_path")
+            or ""
+        )
+        project_root = (
+            str(event.get("project_root") or context_root)
+            if scope == "project"
+            else ""
+        )
+        name = str(event.get("name") or "")
+        self._update_skill_draft_event(
+            conversation_id, draft_id, status="installing", error=""
+        )
+        if dock is not None:
+            try:
+                dock.start_agent_progress(self._agent_label_for(conversation_id))
+                dock.set_agent_progress(tr("workspace.chat.skill_install_progress"))
+            except Exception:  # noqa: BLE001 - progress is best-effort
+                pass
+        self._skill_install_seq += 1
+        seq = self._skill_install_seq
+        self._skill_install_meta[seq] = {
+            "conversation_id": conversation_id,
+            "draft_id": draft_id,
+            "request_id": request_id,
+            "scope": scope,
+            "name": name,
+        }
+        service = self._skills_service
+
+        def work() -> dict[str, Any]:
+            plan = service.create_plan(
+                draft_id,
+                scope=scope,
+                project_root=project_root,
+                session_id=session_id,
+            )
+            if not isinstance(plan, dict) or plan.get("status") != "preview":
+                return plan if isinstance(plan, dict) else {"status": "blocked"}
+            applied = service.create_apply(
+                str(plan.get("plan_id") or ""),
+                confirm=True,
+                scope=scope,
+                project_root=project_root,
+                session_id=session_id,
+                draft_id=draft_id,
+            )
+            return dict(applied) if isinstance(applied, dict) else {"status": "blocked"}
+
+        submit(seq, work, self._skill_install_signals)
+
+    def _agent_label_for(self, conversation_id: str) -> str:
+        session = self._sessions.get(conversation_id)
+        if session is not None:
+            return str(session.get("agent_label") or "")
+        return ""
+
+    def _on_skill_install_finished(self, seq: int, payload: object) -> None:
+        meta = self._skill_install_meta.pop(seq, None)
+        if meta is None or not self._bound:
+            return
+        if seq != self._skill_install_seq:
+            return
+        conversation_id = meta["conversation_id"]
+        draft_id = meta["draft_id"]
+        name = meta.get("name") or ""
+        session = self._sessions.get(conversation_id) or {}
+        dock = session.get("dock")
+        if dock is not None:
+            try:
+                dock.finish_agent_progress()
+            except Exception:  # noqa: BLE001
+                pass
+        payload_dict = payload if isinstance(payload, dict) else {}
+        if payload_dict.get("status") == "ok":
+            receipt_id = str(payload_dict.get("receipt_id") or "")
+            self._update_skill_draft_event(
+                conversation_id,
+                draft_id,
+                status="installed",
+                error="",
+                receipt_id=receipt_id,
+            )
+            self.status_message.emit(
+                tr("workspace.chat.skill_install_success", name=name), 5000
+            )
+            self.skills_changed.emit()
+            self.refresh_auxiliary_actions()
+            return
+        error = self._skill_error_text(payload)
+        self._update_skill_draft_event(
+            conversation_id, draft_id, status="failed", error=error
+        )
+        self.status_message.emit(
+            tr("workspace.chat.skill_install_failed", error=error), 6000
+        )
+
+    def _on_skill_install_failed(self, seq: int, error: object) -> None:
+        meta = self._skill_install_meta.pop(seq, None)
+        if meta is None or not self._bound or seq != self._skill_install_seq:
+            return
+        conversation_id = meta["conversation_id"]
+        draft_id = meta["draft_id"]
+        session = self._sessions.get(conversation_id) or {}
+        dock = session.get("dock")
+        if dock is not None:
+            try:
+                dock.finish_agent_progress()
+            except Exception:  # noqa: BLE001
+                pass
+        detail = self._skill_error_text(error)
+        self._update_skill_draft_event(
+            conversation_id, draft_id, status="failed", error=detail
+        )
+        self.status_message.emit(
+            tr("workspace.chat.skill_install_failed", error=detail), 6000
+        )
+
+    def _release_skill_request(
+        self,
+        event: dict[str, Any],
+        *,
+        cancelled: bool,
+    ) -> None:
+        draft_id = str(event.get("draft_id") or "")
+        request_id = str(event.get("request_id") or "")
+        context_root = str(
+            event.get("context_root")
+            or (self._conversation_by_id(self.active_id) or {}).get("project_path")
+            or ""
+        )
+        request_service = self._request_service
+        if request_service is not None and request_id and context_root:
+            try:
+                if cancelled:
+                    request_service.cancel_skill_request(context_root, request_id)
+                else:
+                    request_service.reject_skill_request(context_root, request_id)
+            except Exception:  # noqa: BLE001 - request may already be decided
+                pass
+        try:
+            self._skills_service.cancel_draft(draft_id)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _on_skill_draft_cancel_requested(self, draft_id: str, request_id: str) -> None:
+        if not self._bound:
+            return
+        conversation_id = self.active_id
+        event = self._find_skill_draft_event(conversation_id, draft_id)
+        if event is None:
+            return
+        self._release_skill_request(event, cancelled=True)
+        name = str(event.get("name") or draft_id)
+        self._update_skill_draft_event(
+            conversation_id, draft_id, status="cancelled", error=""
+        )
+        session = self._sessions.get(conversation_id) or {}
+        dock = session.get("dock")
+        if dock is not None:
+            try:
+                dock.append_event(
+                    {
+                        "type": "activity",
+                        "icon": "delete",
+                        "text": tr("workspace.chat.skill_draft_cancelled_msg", name=name),
+                    }
+                )
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _on_skill_draft_edit_requested(self, draft_id: str, request_id: str) -> None:
+        if not self._bound:
+            return
+        conversation_id = self.active_id
+        event = self._find_skill_draft_event(conversation_id, draft_id)
+        if event is None:
+            return
+        self._release_skill_request(event, cancelled=False)
+        self._update_skill_draft_event(
+            conversation_id, draft_id, status="cancelled", error=""
+        )
+        session = self._sessions.get(conversation_id) or {}
+        controller = session.get("controller")
+        name = str(event.get("name") or draft_id)
+        feedback = tr("workspace.chat.skill_draft_edit_text", name=name)
+        if controller is not None and not getattr(controller, "busy", False):
+            controller.send(
+                feedback,
+                action_id="skills-creator.create_skill",
+                action_label=tr("workspace.chat.aux_skill_creator"),
+                action_icon="auto_fix",
+                agent_message=tr(
+                    "workspace.chat.prompt_skill_creator_revise",
+                    name=name,
+                    input=feedback,
+                ),
+            )
+        else:
+            self._dock.set_auxiliary_action("skills-creator.create_skill")
+            self._dock.input_field.setText(feedback)
+            self._dock.input_field.setFocus()
+
+    def start_skill_creator(self, scope: str = "", project_root: str = "") -> None:
+        if not self._bound:
+            return
+        self._dock.set_auxiliary_action("skills-creator.create_skill")
+        scope_value = str(scope or "").strip().lower()
+        hint = ""
+        if scope_value == "global":
+            hint = tr("workspace.chat.skill_creator_scope_global")
+        elif scope_value == "project":
+            path = str(project_root or self.active_project_path() or "")
+            hint = tr("workspace.chat.skill_creator_scope_project", path=path)
+        if hint:
+            self._dock.input_field.setText(hint)
+        self._dock.input_field.setFocus()
+
     def _detach_ui_session(self) -> None:
         previous = self._sessions.get(self._ui_session_id)
         if previous is not None:
@@ -897,6 +1313,12 @@ class WorkspaceChatController(QObject):
         self._agent_seq += 1
         self._markdown_files_seq += 1
         self._markdown_doc_seq += 1
+        self._skill_install_seq += 1
+        self._skill_install_meta.clear()
+        try:
+            self._skill_poll_timer.stop()
+        except Exception:  # noqa: BLE001
+            pass
         self._save_current()
         for session in list(self._sessions.values()):
             try:

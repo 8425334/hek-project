@@ -15,7 +15,8 @@ internal-troubleshoot/
 - `manifest.yaml` 与 `SKILL.md` 必需；`SKILL.md` 必须以 YAML frontmatter 开头，声明 `name`（与 manifest 一致）与 `description`。
 - 允许文件类型：`.md`、`.yaml`、`.yml`、`.json`、`.txt`、`.py`；禁止符号链接、`.env*` / `secrets/` 凭据文件、二进制文件。
 - 限制：总大小 ≤ 2 MiB，文件数 ≤ 200，单文件 ≤ 512 KiB，单个路径 ≤ 200 字符。
-- Skill 名：`^[a-z0-9][a-z0-9-]{0,63}$`；保留名：内置名（`engineering`、`workspace-actions` 等）与 `openspec-*`。
+- Skill 名：`^[a-z0-9][a-z0-9-]{0,63}$`；保留名：内置名（`engineering`、`skills-creator`、`workspace-actions` 等）与 `openspec-*`。
+- 可选 `safety.yaml`（`skill-safety.v1`）声明 test/production 等环境的安全策略、动作/脚本环境绑定和按环境隔离的 `env_required` 变量名；没有 `safety.yaml` 的旧包继续按原行为运行。
 
 ## manifest.yaml
 
@@ -106,10 +107,55 @@ actions:
 
 ## 导入与管理
 
-- Desktop：设置 → **技能与扩展**：查看内置/全局/项目 Skill、脚本、`risk`、`env_required`、贡献的动作与缺失环境变量警告；导入 zip 或文件夹 → 预览计划（文件、脚本、动作、冲突、旧版本）→ 确认应用 → 自动刷新聊天输入框 `+` 技能选择器；支持启停、动作开关与移除确认；无需重启。
+- Desktop：设置 → **技能与扩展**：查看内置/全局/项目 Skill、脚本、`risk`、`env_required`、贡献的动作与缺失环境变量警告；**创建技能** 入口（全局/项目作用域，默认当前项目）进入工作台对话的 `skills-creator.create_skill` tag 流程；导入 zip 或文件夹 → 预览计划（文件、脚本、动作、冲突、旧版本）→ 确认应用 → 自动刷新聊天输入框 `+` 技能选择器；支持启停、动作开关与移除确认；无需重启。
 - CLI：`hek skills list|import|apply|enable|disable|remove`（见 `hek skills --help`；`import/remove/enable/disable` 默认只生成计划，`--confirm` 或后续 `hek skills apply --plan-id ... --confirm` 才应用）。
-- API：`skill.catalog`、`skill.import.plan/apply`、`skill.set-enabled.plan/apply`、`skill.remove.plan/apply`。
-- MCP：`hek_skill_list`、`hek_skill_read(skill, path, project_root?)`、`hek_skill_run(...)`；资源 `hek://skill/<name>` 与 `hek://skill/<name>/<relative>`（`hek://skill/engineering` 保持兼容）。
+- API：`skill.catalog`、`skill.import.plan/apply`、`skill.set-enabled.plan/apply`、`skill.remove.plan/apply`、`skill.draft.validate`、`skill.create.plan/apply`。
+- MCP：`hek_skill_list`、`hek_skill_read(skill, path, project_root?)`、`hek_skill_run(...)`、`hek_skill_propose(scope, project_root?, files, summary?, conversation_id?)`；资源 `hek://skill/<name>` 与 `hek://skill/<name>/<relative>`（`hek://skill/engineering` 保持兼容）。
+
+## 安全策略（safety.yaml / skill-safety.v1）
+
+包内可选 `safety.yaml` 与 `manifest.yaml` 一起校验、进入 digest 与备份；无该文件的既有 `skill-pack.v1` 包行为不变。结构：
+
+```yaml
+schema_version: 1
+environments:
+  test:
+    level: test
+    read_only: true
+    requires_approval: false
+    allowed_operations: [select, explain]
+    forbidden_operations: [insert, update, delete, drop, alter, truncate, restart, kill, shell_write]
+    limits: {timeout_seconds: 60, max_rows: 500, max_time_range_minutes: 120, max_output_chars: 32000, max_concurrency: 1}
+  prod:
+    level: production
+    read_only: true
+    requires_approval: true
+    allowed_operations: [select, explain, show_status]
+    forbidden_operations: [insert, update, delete, drop, alter, truncate, restart, kill, shell_write, shell]
+    limits: {timeout_seconds: 15, max_rows: 100, max_time_range_minutes: 15, max_output_chars: 16000, max_concurrency: 1}
+    target_requirements: [read_only_credentials]
+actions:
+  - id: triage_database
+    environments: [test, prod]
+    risk: read
+scripts:
+  - id: query_db_checks
+    environments: [test, prod]
+    env_required:
+      test: [OPS_TEST_DB_DSN]
+      prod: [OPS_PROD_DB_DSN]
+```
+
+- 未知字段、悬空 action/script id、非法环境 id、非法 limits 或重复条目以 `skill.safety-invalid` 拒绝；`production` 级别必须 `read_only: true`、`requires_approval: true`、forbidden 覆盖写/DDL/DML/restart/kill/shell 且声明全部限制。
+- 运行时（`hek_skill_run` / runner）对带 `safety.yaml` 的 Skill 强制在参数中传 `env`（如 `arguments={"env": "prod", "check": "slow_queries"}`）：未知/缺失环境返回 `skill.environment-invalid`；未绑定或不允许的脚本/环境返回 `skill.safety-denied`；只读环境拒绝 `risk: write`；需审批环境复用两段式 `user.prompt` 审批并绑定 skill/script/digest/env/args/session 且单次消费；只解析并注入选中环境的 `env_required` 变量，不跨环境泄露；生效超时取脚本声明与策略上限较小值，输出上限同样取较小值并继续脱敏/截断；审计记录 `environment` 与策略结果（无明文/凭据）。
+- 静态安全扫描仅检查文本/规则，不导入或执行草案脚本：生产绑定脚本含 DDL/DML 写语句、restart/kill、破坏性删除、shell/未声明子进程执行、或生产参数接受未受限 SQL/shell 字符串（应为 enum/const/pattern 固定检查项）时返回带文件/行/pattern 的 `skill.static-risk`。
+
+## Skills Creator（内置引导 Skill 与草案事务）
+
+- 内置 `skills-creator`（`hek-core/assets/skills/skills-creator/`，贡献动作 `skills-creator.create_skill`）在 `+` 操作栏 Skills 分类与设置页 **创建技能** 入口出现；`SKILL.md`/references 强制先澄清场景、环境、资源、禁止操作、凭据变量名、输出与审批限制，再提交草案，绝不直接写 Skill 目录。
+- Agent 调用 `hek_skill_propose(scope, project_root?, files, summary?, conversation_id?)`：Core 校验结构/安全策略/静态风险，保存受控草案到 `<HEK_GLOBAL_DIR>/v2/skill-drafts/<draft_id>.json`（0600、数量/大小上限、不写项目仓库或目标 Skill 目录），并创建会话绑定的 `skill.create` Desktop 待确认请求；无有效 Desktop 会话返回 `desktop.channel-unavailable` 且不写请求/文件。
+- Desktop 轮询会话绑定 `skill.create` 请求并渲染 `skill_draft` 卡片：名称/版本/作用域/描述、环境安全矩阵、动作、脚本 `risk` 与按环境变量名、诊断、可展开文件列表与只读预览，以及 **安装技能 / 继续修改 / 取消**。点击安装通过 `skill.create.plan`（重校验、同名冲突阻断、快照绑定计划、零目标写入）与 `skill.create.apply(confirm=true)`（备份、原子写入、状态/digest、回执、失败回滚、草案标记已安装、请求 approved）执行；成功后刷新设置页列表与 `+` 动作目录。取消/继续修改会取消 pending 请求并标记草案 cancelled，过期/跨会话/重复 apply 被拒（`skill.draft-not-found`/`skill.approval-invalid`/`plan.changed`）。MVP 不覆盖同名已有 Skill（返回 `skill.name-conflict`）。
+- `skill.draft.validate` 仅校验并返回摘要/安全矩阵；`skill.create.plan/apply` 使用与 `skill.import` 一致的 `api-envelope.v1` 与确认规则。静态检查与生产策略是纵深防线，不宣称 OS 级沙箱，生产仍必须使用只读凭据与最小权限账号。
 
 ## 最小示例
 

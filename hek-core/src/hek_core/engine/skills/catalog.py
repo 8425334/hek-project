@@ -70,6 +70,26 @@ def public_skill_entry(record: dict[str, Any]) -> dict[str, Any]:
             key=lambda item: (int(item.get("order", 100)), item["id"]),
         )
     ]
+    safety = manifest.get("safety") if isinstance(manifest.get("safety"), dict) else {}
+    safety_summary = {}
+    if safety:
+        safety_summary = {
+            "environments": {
+                env_id: {
+                    "level": env.get("level", ""),
+                    "read_only": bool(env.get("read_only")),
+                    "requires_approval": bool(env.get("requires_approval")),
+                    "allowed_operations": list(env.get("allowed_operations") or []),
+                    "forbidden_operations": list(env.get("forbidden_operations") or []),
+                    "limits": dict(env.get("limits") or {}),
+                    "target_requirements": list(env.get("target_requirements") or []),
+                }
+                for env_id, env in (safety.get("environments") or {}).items()
+                if isinstance(env, dict)
+            },
+            "actions": [dict(item) for item in safety.get("actions") or [] if isinstance(item, dict)],
+            "scripts": [dict(item) for item in safety.get("scripts") or [] if isinstance(item, dict)],
+        }
     return {
         "name": name,
         "version": manifest.get("version", ""),
@@ -81,6 +101,7 @@ def public_skill_entry(record: dict[str, Any]) -> dict[str, Any]:
         "legacy": bool(record.get("legacy", False)),
         "scripts": scripts,
         "actions": actions,
+        "safety": safety_summary,
     }
 
 

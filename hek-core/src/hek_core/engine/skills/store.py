@@ -28,6 +28,7 @@ from ...kernel.yaml import YamlError, dump_yaml, parse_yaml
 GLOBAL_PLUGINS_REL = "plugins/skills"
 GLOBAL_STATE_REL = "v2/skills.json"
 GLOBAL_APPROVALS_REL = "v2/skill-approvals"
+GLOBAL_DRAFTS_REL = "v2/skill-drafts"
 GLOBAL_SECRETS_REL = "secrets"
 PROJECT_PLUGINS_REL = ".hek/plugins/skills"
 PROJECT_STATE_REL = ".hek/skills.yaml"
@@ -59,6 +60,13 @@ PROMPT_VAR_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 REFERENCE_RE = re.compile(r"^references/[A-Za-z0-9][A-Za-z0-9_.-]*\.md$")
 
 SCHEMA_ID = "skill-pack.v1"
+SAFETY_SCHEMA_ID = "skill-safety.v1"
+SAFETY_ENVIRONMENT_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+MAX_DRAFT_COUNT = 100
+MAX_DRAFT_FILES = 200
+MAX_DRAFT_FILE_BYTES = 512 * 1024
+MAX_DRAFT_TOTAL_BYTES = 2 * 1024 * 1024
+MAX_DRAFT_JSON_BYTES = 2 * 1024 * 1024
 SCHEMA_KEYWORDS = {
     "type",
     "required",
@@ -160,6 +168,17 @@ def global_state_path() -> Path:
 
 def global_approvals_dir() -> Path:
     return global_dir() / GLOBAL_APPROVALS_REL
+
+
+def global_drafts_dir() -> Path:
+    return global_dir() / GLOBAL_DRAFTS_REL
+
+
+def draft_path(draft_id: str) -> Path:
+    safe = str(draft_id or "").strip()
+    if not re.match(r"^draft-[A-Za-z0-9_-]{8,80}$", safe):
+        raise ValueError(f"invalid draft id: {draft_id!r}")
+    return global_drafts_dir() / f"{safe}.json"
 
 
 def global_secrets_path(skill: str) -> Path:
@@ -1026,6 +1045,213 @@ def load_manifest_text(text: str) -> tuple[dict[str, Any] | None, list[dict[str,
     return manifest, []
 
 
+def _has_any_operation(operations: list[str], tokens: tuple[str, ...]) -> bool:
+    normalized = {str(item).strip().lower() for item in operations}
+    return any(
+        token in normalized
+        or any(token in item or item in token for item in normalized)
+        for token in tokens
+    )
+
+
+def validate_safety_policy(
+    raw: Any,
+    manifest: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    """Validate and normalize a skill-safety.v1 policy document."""
+    diagnostics: list[dict[str, Any]] = []
+    if not isinstance(raw, dict):
+        return None, [diag("skill.safety-invalid", "safety.yaml must be a mapping", file="safety.yaml")]
+    if raw.get("schema_version") != 1:
+        return None, [
+            diag(
+                "skill.schema-unsupported",
+                f"unsupported skill safety schema_version: {raw.get('schema_version')!r}",
+                file="safety.yaml",
+            )
+        ]
+    try:
+        schema = load_schema(SAFETY_SCHEMA_ID)
+    except Exception as exc:  # noqa: BLE001
+        return None, [diag("skill.safety-invalid", f"skill safety contract unavailable: {exc}", file="safety.yaml")]
+    schema_errors = validate_against_schema(schema, raw)
+    if schema_errors:
+        return None, [
+            diag("skill.safety-invalid", message, file="safety.yaml")
+            for message in schema_errors
+        ]
+    environments_raw = raw.get("environments")
+    if not isinstance(environments_raw, dict) or not environments_raw:
+        return None, [diag("skill.safety-invalid", "safety.yaml must declare at least one environment", file="safety.yaml")]
+    if len(environments_raw) > 16:
+        diagnostics.append(diag("skill.safety-invalid", "safety.yaml may declare at most 16 environments", file="safety.yaml"))
+    environments: dict[str, dict[str, Any]] = {}
+    for env_id, env_raw in sorted(environments_raw.items()):
+        if not isinstance(env_id, str) or not SAFETY_ENVIRONMENT_ID_RE.match(env_id):
+            diagnostics.append(diag("skill.safety-invalid", f"invalid environment id: {env_id!r}", file="safety.yaml"))
+            continue
+        if not isinstance(env_raw, dict):
+            diagnostics.append(diag("skill.safety-invalid", f"environment {env_id!r} must be a mapping", file="safety.yaml"))
+            continue
+        allowed = [str(item) for item in env_raw.get("allowed_operations") or []]
+        forbidden = [str(item) for item in env_raw.get("forbidden_operations") or []]
+        limits_raw = env_raw.get("limits") if isinstance(env_raw.get("limits"), dict) else {}
+        limits = {
+            "timeout_seconds": int(limits_raw.get("timeout_seconds") or 0),
+            "max_rows": int(limits_raw.get("max_rows") or 0),
+            "max_time_range_minutes": int(limits_raw.get("max_time_range_minutes") or 0),
+            "max_output_chars": int(limits_raw.get("max_output_chars") or 0),
+            "max_concurrency": int(limits_raw.get("max_concurrency") or 0),
+        }
+        level = str(env_raw.get("level") or "test").lower()
+        read_only = bool(env_raw.get("read_only"))
+        requires_approval = bool(env_raw.get("requires_approval"))
+        if level == "production":
+            if not read_only:
+                diagnostics.append(diag("skill.safety-invalid", f"production environment {env_id!r} must set read_only: true", file="safety.yaml"))
+            if not requires_approval:
+                diagnostics.append(diag("skill.safety-invalid", f"production environment {env_id!r} must set requires_approval: true", file="safety.yaml"))
+            for label, tokens in (
+                ("DDL", ("ddl", "drop", "alter", "truncate", "create")),
+                ("DML/write", ("dml", "insert", "update", "delete", "write")),
+                ("restart/kill", ("restart", "kill", "stop")),
+                ("shell mutation", ("shell", "shell_write", "exec")),
+            ):
+                if not _has_any_operation(forbidden, tokens):
+                    diagnostics.append(
+                        diag(
+                            "skill.safety-invalid",
+                            f"production environment {env_id!r} forbidden_operations must cover {label}",
+                            file="safety.yaml",
+                        )
+                    )
+            for key, minimum in (
+                ("timeout_seconds", 1),
+                ("max_rows", 1),
+                ("max_time_range_minutes", 1),
+                ("max_output_chars", 1),
+                ("max_concurrency", 1),
+            ):
+                if limits[key] < minimum:
+                    diagnostics.append(
+                        diag(
+                            "skill.safety-invalid",
+                            f"production environment {env_id!r} limit {key} must be positive",
+                            file="safety.yaml",
+                        )
+                    )
+        environments[env_id] = {
+            "level": level,
+            "read_only": read_only,
+            "requires_approval": requires_approval,
+            "allowed_operations": allowed,
+            "forbidden_operations": forbidden,
+            "limits": limits,
+            "target_requirements": [str(item) for item in env_raw.get("target_requirements") or []],
+        }
+
+    manifest_actions = {
+        str(item.get("id") or "")
+        for item in (manifest or {}).get("actions") or []
+        if isinstance(item, dict)
+    }
+    manifest_scripts = {
+        str(item.get("id") or ""): item
+        for item in (manifest or {}).get("scripts") or []
+        if isinstance(item, dict)
+    }
+    normalized_actions: list[dict[str, Any]] = []
+    seen_actions: set[str] = set()
+    for index, action in enumerate(raw.get("actions") or []):
+        if not isinstance(action, dict):
+            diagnostics.append(diag("skill.safety-invalid", f"actions[{index}] must be an object", file="safety.yaml"))
+            continue
+        action_id = str(action.get("id") or "")
+        if action_id in seen_actions:
+            diagnostics.append(diag("skill.safety-invalid", f"duplicate safety action id: {action_id}", file="safety.yaml"))
+            continue
+        seen_actions.add(action_id)
+        if manifest_actions and action_id not in manifest_actions:
+            diagnostics.append(diag("skill.safety-invalid", f"safety action is not declared in manifest: {action_id}", file="safety.yaml"))
+        action_envs = [str(item) for item in action.get("environments") or []]
+        if not action_envs or any(item not in environments for item in action_envs):
+            diagnostics.append(diag("skill.safety-invalid", f"action {action_id!r} references an unknown environment", file="safety.yaml"))
+        risk = str(action.get("risk") or "read")
+        normalized_actions.append(
+            {
+                "id": action_id,
+                "environments": action_envs,
+                "risk": risk,
+                "requires_approval": bool(action.get("requires_approval")),
+            }
+        )
+    normalized_scripts: list[dict[str, Any]] = []
+    seen_scripts: set[str] = set()
+    for index, script in enumerate(raw.get("scripts") or []):
+        if not isinstance(script, dict):
+            diagnostics.append(diag("skill.safety-invalid", f"scripts[{index}] must be an object", file="safety.yaml"))
+            continue
+        script_id = str(script.get("id") or "")
+        if script_id in seen_scripts:
+            diagnostics.append(diag("skill.safety-invalid", f"duplicate safety script id: {script_id}", file="safety.yaml"))
+            continue
+        seen_scripts.add(script_id)
+        if manifest_scripts and script_id not in manifest_scripts:
+            diagnostics.append(diag("skill.safety-invalid", f"safety script is not declared in manifest: {script_id}", file="safety.yaml"))
+        script_envs = [str(item) for item in script.get("environments") or []]
+        if not script_envs or any(item not in environments for item in script_envs):
+            diagnostics.append(diag("skill.safety-invalid", f"script {script_id!r} references an unknown environment", file="safety.yaml"))
+        script_manifest = manifest_scripts.get(script_id) or {}
+        if str(script_manifest.get("risk") or "read") == "write":
+            for env_id in script_envs:
+                if environments.get(env_id, {}).get("read_only"):
+                    diagnostics.append(
+                        diag(
+                            "skill.safety-invalid",
+                            f"write-risk script {script_id!r} is bound to read-only environment {env_id!r}",
+                            file="safety.yaml",
+                        )
+                    )
+        env_required_raw = script.get("env_required") if isinstance(script.get("env_required"), dict) else {}
+        env_required: dict[str, list[str]] = {}
+        for env_id, names in sorted(env_required_raw.items()):
+            if env_id not in environments:
+                diagnostics.append(diag("skill.safety-invalid", f"script {script_id!r} env_required references unknown environment {env_id!r}", file="safety.yaml"))
+                continue
+            cleaned_names: list[str] = []
+            if isinstance(names, list):
+                for name in names:
+                    if not isinstance(name, str) or not ENV_NAME_RE.match(name):
+                        diagnostics.append(diag("skill.safety-invalid", f"invalid environment variable name in script {script_id!r}: {name!r}", file="safety.yaml"))
+                        continue
+                    if name not in cleaned_names:
+                        cleaned_names.append(name)
+            env_required[env_id] = cleaned_names
+        normalized_scripts.append(
+            {
+                "id": script_id,
+                "environments": script_envs,
+                "env_required": env_required,
+            }
+        )
+    if diagnostics:
+        return None, _dedupe_diagnostics(diagnostics)
+    return {
+        "schema_version": 1,
+        "environments": environments,
+        "actions": normalized_actions,
+        "scripts": normalized_scripts,
+    }, []
+
+
+def load_safety_policy_text(text: str) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    try:
+        raw = parse_yaml(text)
+    except YamlError as exc:
+        return None, [diag("skill.safety-invalid", f"safety.yaml is not valid YAML: {exc}", file="safety.yaml")]
+    return raw, []
+
+
 def validate_pack(
     files: dict[str, bytes],
     *,
@@ -1044,6 +1270,17 @@ def validate_pack(
     diagnostics.extend(manifest_diagnostics)
     if diagnostics or manifest is None:
         return None, _dedupe_diagnostics(diagnostics)
+    if "safety.yaml" in files:
+        safety_text = files["safety.yaml"].decode("utf-8", errors="replace")
+        raw_safety, safety_parse_diagnostics = load_safety_policy_text(safety_text)
+        diagnostics.extend(safety_parse_diagnostics)
+        if raw_safety is not None and not safety_parse_diagnostics:
+            safety, safety_diagnostics = validate_safety_policy(raw_safety, manifest)
+            diagnostics.extend(safety_diagnostics)
+            if safety is not None and not safety_diagnostics:
+                manifest["safety"] = safety
+        if diagnostics:
+            return None, _dedupe_diagnostics(diagnostics)
     manifest["digest"] = pack_digest(files)
     manifest["files"] = file_digests(files)
     return manifest, []
@@ -1068,13 +1305,20 @@ def now_iso() -> str:
 __all__ = [
     "ALLOWED_EXTENSIONS",
     "GLOBAL_APPROVALS_REL",
+    "GLOBAL_DRAFTS_REL",
     "GLOBAL_PLUGINS_REL",
     "GLOBAL_SECRETS_REL",
     "GLOBAL_STATE_REL",
+    "MAX_DRAFT_COUNT",
+    "MAX_DRAFT_FILES",
+    "MAX_DRAFT_FILE_BYTES",
+    "MAX_DRAFT_JSON_BYTES",
+    "MAX_DRAFT_TOTAL_BYTES",
     "PROJECT_PLUGINS_REL",
     "PROJECT_STATE_REL",
     "PROMPT_VARIABLES",
     "RESERVED_SKILL_NAMES",
+    "SAFETY_SCHEMA_ID",
     "SCHEMA_ID",
     "blocked",
     "builtin_pack_dir",

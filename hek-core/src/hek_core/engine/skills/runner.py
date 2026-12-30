@@ -93,13 +93,21 @@ def _record_dir(record: dict[str, Any]) -> Path:
     return Path(".").resolve()
 
 
-def _script_fingerprint(skill: str, script_id: str, script_digest: str, arguments: dict[str, Any]) -> str:
+def _script_fingerprint(
+    skill: str,
+    script_id: str,
+    script_digest: str,
+    arguments: dict[str, Any],
+    *,
+    environment: str = "",
+) -> str:
     payload = json.dumps(
         {
             "skill": skill,
             "script": script_id,
             "script_digest": script_digest,
             "arguments": arguments,
+            "environment": str(environment or ""),
         },
         ensure_ascii=False,
         sort_keys=True,
@@ -200,6 +208,8 @@ def _create_approval(
     script_digest: str,
     args_fingerprint: str,
     requester: str,
+    environment: str = "",
+    approval_reason: str = "",
 ) -> dict[str, Any]:
     from .. import desktop_requests
 
@@ -208,7 +218,12 @@ def _create_approval(
     session_id = os.environ.get("HEK_DESKTOP_SESSION_ID") or ""
     session_token = os.environ.get("HEK_DESKTOP_SESSION_TOKEN") or ""
     secrets = list(resolved_env.values())
-    title = f"Run write-risk skill script: {skill}/{script_id}"
+    if approval_reason:
+        title = f"{approval_reason}: {skill}/{script_id}"
+    else:
+        title = f"Run write-risk skill script: {skill}/{script_id}"
+    if environment:
+        title = f"{title} [{environment}]"
     if len(title) > APPROVAL_TITLE_MAX:
         title = title[:APPROVAL_TITLE_MAX]
     message = f"Arguments: {_arguments_summary(arguments, secrets)}"
@@ -245,6 +260,7 @@ def _create_approval(
         "session_id": str(request.get("session_id") or session_id),
         "project_root": str(root),
         "requester": requester,
+        "environment": str(environment or ""),
         "created_at": store.now_iso(),
         "consumed_at": None,
     }
@@ -264,6 +280,7 @@ def _create_approval(
             "skill": skill,
             "script": script_id,
             "poll": "hek_desktop_request_status",
+            "environment": str(environment or ""),
             "message": "User confirmation required in HEK Desktop; poll request status and retry with approval_request_id.",
         }
     )
@@ -314,6 +331,7 @@ def _verify_approval(
     script_digest: str,
     args_fingerprint: str,
     requester: str,
+    environment: str = "",
 ) -> tuple[dict[str, Any] | None, str, str]:
     """Verify and consume an approval.
 
@@ -381,6 +399,7 @@ def _verify_approval(
                 or record.get("script") != script_id
                 or record.get("script_digest") != script_digest
                 or record.get("args_fingerprint") != args_fingerprint
+                or str(record.get("environment") or "") != str(environment or "")
                 or record.get("session_id") != current_session
                 or not current_session
                 or os.path.normcase(str(record.get("project_root") or "")) != os.path.normcase(str(root))
@@ -524,6 +543,77 @@ def run_skill_script(
             "arguments must be an object",
             data={"skill": skill_name, "script": script_id},
         )
+    safety = manifest.get("safety") if isinstance(manifest.get("safety"), dict) else None
+    selected_environment = ""
+    selected_policy: dict[str, Any] = {}
+    effective_timeout = int(script_data.get("timeout_seconds") or 60)
+    max_output_chars = MAX_OUTPUT_CHARS
+    env_names = list(script_data.get("env_required") or [])
+    requires_approval = False
+    if safety:
+        env_value = args.get("env")
+        if not isinstance(env_value, str) or not env_value.strip():
+            return _blocked(
+                "skill.environment-invalid",
+                f"skill {skill_name!r} requires an explicit 'env' argument",
+                data={"skill": skill_name, "script": script_id, "available_environments": sorted((safety.get("environments") or {}).keys())},
+            )
+        selected_environment = env_value.strip()
+        environments = safety.get("environments") if isinstance(safety.get("environments"), dict) else {}
+        selected_policy = environments.get(selected_environment) if isinstance(environments.get(selected_environment), dict) else {}
+        if not selected_policy:
+            return _blocked(
+                "skill.environment-invalid",
+                f"unknown environment {selected_environment!r} for skill {skill_name!r}",
+                data={"skill": skill_name, "script": script_id, "available_environments": sorted(environments.keys())},
+            )
+        script_policies = [
+            item for item in safety.get("scripts") or []
+            if isinstance(item, dict) and item.get("id") == script_id
+        ]
+        if not script_policies:
+            return _blocked(
+                "skill.safety-denied",
+                f"script {script_id!r} is not permitted by the safety policy",
+                data={"skill": skill_name, "script": script_id, "environment": selected_environment},
+            )
+        if script_policies:
+            script_policy = script_policies[0]
+            allowed_envs = [str(item) for item in script_policy.get("environments") or []]
+            if selected_environment not in allowed_envs:
+                return _blocked(
+                    "skill.safety-denied",
+                    f"script {script_id!r} is not permitted in environment {selected_environment!r}",
+                    data={"skill": skill_name, "script": script_id, "environment": selected_environment},
+                )
+            env_required_map = script_policy.get("env_required") if isinstance(script_policy.get("env_required"), dict) else {}
+            if selected_environment in env_required_map:
+                env_names = [str(item) for item in env_required_map.get(selected_environment) or []]
+            else:
+                env_names = []
+            if script_policy.get("requires_approval"):
+                requires_approval = True
+        risk = str(script_data.get("risk") or "read")
+        if selected_policy.get("read_only") and risk == "write":
+            return _blocked(
+                "skill.safety-denied",
+                f"write-risk script {script_id!r} is not allowed in read-only environment {selected_environment!r}",
+                data={"skill": skill_name, "script": script_id, "environment": selected_environment},
+            )
+        requires_approval = requires_approval or bool(selected_policy.get("requires_approval"))
+        limits = selected_policy.get("limits") if isinstance(selected_policy.get("limits"), dict) else {}
+        try:
+            policy_timeout = int(limits.get("timeout_seconds") or 0)
+        except (TypeError, ValueError):
+            policy_timeout = 0
+        if policy_timeout > 0:
+            effective_timeout = min(effective_timeout, policy_timeout)
+        try:
+            policy_output = int(limits.get("max_output_chars") or 0)
+        except (TypeError, ValueError):
+            policy_output = 0
+        if policy_output > 0:
+            max_output_chars = min(MAX_OUTPUT_CHARS, policy_output)
     schema_errors = validate_against_schema(script_data.get("args_schema") or {"type": "object"}, args)
     if schema_errors:
         diagnostics = [diag("skill.args-invalid", message) for message in schema_errors]
@@ -533,7 +623,6 @@ def run_skill_script(
             data={"skill": skill_name, "script": script_id, "diagnostics": diagnostics},
             diagnostics=diagnostics,
         )
-    env_names = list(script_data.get("env_required") or [])
     resolved_env, missing_env = store.resolve_env_values(skill_name, env_names)
     if missing_env:
         diagnostics = [
@@ -553,9 +642,18 @@ def run_skill_script(
         )
     script_path_rel = str(script_data.get("path") or "")
     script_digest = str((manifest.get("files") or {}).get(script_path_rel) or "")
-    args_fingerprint = _script_fingerprint(skill_name, script_id, script_digest, args)
+    args_fingerprint = _script_fingerprint(
+        skill_name,
+        script_id,
+        script_digest,
+        args,
+        environment=selected_environment,
+    )
     risk = str(script_data.get("risk") or "read")
-    if risk == "write":
+    approval_reason = ""
+    if requires_approval:
+        approval_reason = "Confirm skill script execution" if selected_environment else "Run write-risk skill script"
+    if risk == "write" or requires_approval:
         if approval_request_id is None:
             return _create_approval(
                 root_path,
@@ -566,6 +664,8 @@ def run_skill_script(
                 script_digest=script_digest,
                 args_fingerprint=args_fingerprint,
                 requester=actor,
+                environment=selected_environment,
+                approval_reason=approval_reason,
             )
         error_result, _code, _message = _verify_approval(
             root_path,
@@ -576,6 +676,7 @@ def run_skill_script(
             script_digest=script_digest,
             args_fingerprint=args_fingerprint,
             requester=actor,
+            environment=selected_environment,
         )
         if error_result is not None:
             return error_result
@@ -600,13 +701,13 @@ def run_skill_script(
         }
         env["PYTHONIOENCODING"] = "utf-8"
         env.update(resolved_env)
-        timeout = int(script_data.get("timeout_seconds") or 60)
+        timeout = effective_timeout
         result = run_command(
             [python_executable(), str(script_path), str(args_path)],
             cwd=root_path,
             env=env,
             timeout=timeout,
-            max_output=MAX_OUTPUT_CHARS,
+            max_output=max_output_chars,
             redact=False,
         )
     finally:
@@ -638,6 +739,18 @@ def run_skill_script(
         "truncated": bool(result.truncated),
         "redacted": bool(redacted),
     }
+    if selected_environment:
+        audit_detail["environment"] = selected_environment
+        audit_detail["policy_read_only"] = bool(selected_policy.get("read_only"))
+        audit_detail["policy_requires_approval"] = bool(
+            selected_policy.get("requires_approval")
+        )
+        data["environment"] = selected_environment
+        data["safety_policy"] = {
+            "read_only": bool(selected_policy.get("read_only")),
+            "requires_approval": bool(selected_policy.get("requires_approval")),
+            "limits": dict(selected_policy.get("limits") or {}),
+        }
     if approval_request_id is not None:
         audit_detail["approval_request_id"] = str(approval_request_id)
     if result.timed_out:

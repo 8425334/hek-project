@@ -39,6 +39,7 @@ class SettingsDialogController(QObject):
     """Opens the modal SettingsDialog and persists global preferences."""
 
     skills_changed = Signal()
+    create_skill_requested = Signal(str, str)
 
     def __init__(
         self,
@@ -123,6 +124,9 @@ class SettingsDialogController(QObject):
             project_root=self._active_project_path(),
         )
         self._skills_controller.skills_changed.connect(self.skills_changed.emit)
+        self._skills_controller.create_skill_requested.connect(
+            self.create_skill_requested.emit
+        )
         dialog.workspace_section.project_selected.connect(
             self._on_workspace_project_selected
         )

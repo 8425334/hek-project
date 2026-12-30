@@ -1,0 +1,16 @@
+schema_version: 1
+name: skills-creator
+version: 1.0.0
+description: Guided authoring of safe HEK Skill packs from conversation scenarios
+entry: SKILL.md
+actions:
+  - id: create_skill
+    kind: prompt
+    labels:
+      title_i18n_key: workspace.chat.aux_skill_creator
+      description_i18n_key: workspace.chat.aux_skill_creator_desc
+    icon: auto_fix
+    order: 5
+    prompt:
+      i18n_key: workspace.chat.prompt_skill_creator
+    reference: references/pack-format.md

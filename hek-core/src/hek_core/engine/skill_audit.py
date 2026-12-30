@@ -28,6 +28,9 @@ SKILL_EVENTS = (
 RUN_SKILL_EVENTS = ("run", "run-failed", "run-denied")
 _RUN_DETAIL_FIELDS = (
     "script",
+    "environment",
+    "policy_read_only",
+    "policy_requires_approval",
     "exit_code",
     "duration_ms",
     "truncated",

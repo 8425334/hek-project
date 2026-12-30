@@ -348,13 +348,21 @@ class BuiltinSkillTests(unittest.TestCase):
             root.mkdir()
             listing = catalog.list_skills(root)
             names = [item["name"] for item in listing["skills"]]
-            self.assertEqual(names, ["engineering", "workspace-actions"])
+            self.assertEqual(names, ["engineering", "skills-creator", "workspace-actions"])
             eng = listing["skills"][0]
             self.assertTrue(eng["legacy"])
             self.assertEqual(eng["source"], "builtin")
             self.assertEqual(eng["scripts"], [])
             self.assertEqual(eng["actions"], [])
-            wa = listing["skills"][1]
+            creator = listing["skills"][1]
+            self.assertEqual(creator["source"], "builtin")
+            self.assertEqual([action["id"] for action in creator["actions"]], [
+                "skills-creator.create_skill",
+            ])
+            self.assertEqual(creator["actions"][0]["title"], {
+                "i18n_key": "workspace.chat.aux_skill_creator",
+            })
+            wa = listing["skills"][2]
             self.assertEqual([action["id"] for action in wa["actions"]], [
                 "workspace-actions.requirement_create",
                 "workspace-actions.requirement_explore",
@@ -574,7 +582,14 @@ class SkillImportTransactionTests(unittest.TestCase):
             self.assertEqual(applied["status"], "ok", applied.get("errors"))
             actions = chat_actions.catalog_chat_actions(root, locale="en")
             ids = [item["id"] for item in actions["actions"]]
-            self.assertEqual(ids, ["workspace-actions.requirement_create", "workspace-actions.requirement_explore"])
+            self.assertEqual(
+                ids,
+                [
+                    "skills-creator.create_skill",
+                    "workspace-actions.requirement_create",
+                    "workspace-actions.requirement_explore",
+                ],
+            )
             self.assertEqual(actions["disabled_actions"], ["workspace-actions.code_analysis"])
             unknown = service.skill_set_enabled_plan(scope="global", action_id="workspace-actions.nope", enabled=False)
             self.assertEqual(unknown["status"], "blocked")
@@ -587,7 +602,7 @@ class SkillImportTransactionTests(unittest.TestCase):
             )
             self.assertEqual(service.skill_set_enabled_apply(enable_plan["plan_id"], confirm=True)["status"], "ok")
             ids2 = [item["id"] for item in chat_actions.catalog_chat_actions(root)["actions"]]
-            self.assertEqual(len(ids2), 3)
+            self.assertEqual(len(ids2), 4)
 
     def test_rollback_on_apply_failure(self) -> None:
         from hek_core.kernel import apply as kernel_apply

@@ -166,6 +166,40 @@ class DesktopRequestService:
                 pass
         return cancelled
 
+    def list_skill_requests(
+        self,
+        project_root: str | Path,
+        *,
+        session_id: str = "",
+        status: str = "pending",
+    ) -> list[dict[str, Any]]:
+        kwargs: dict[str, Any] = {"status": status, "operation": "skill.create"}
+        if session_id:
+            kwargs["session_id"] = session_id
+        try:
+            items = self._requests().list_requests(Path(project_root), **kwargs)
+        except Exception:  # noqa: BLE001 - request lookup is best-effort
+            return []
+        return [dict(item) for item in items if isinstance(item, dict)]
+
+    def cancel_skill_request(
+        self,
+        project_root: str | Path,
+        request_id: str,
+        *,
+        error: str = "skill draft cancelled by user in HEK Desktop",
+    ) -> dict[str, Any]:
+        return self.decide(project_root, request_id, "cancelled", error=error)
+
+    def reject_skill_request(
+        self,
+        project_root: str | Path,
+        request_id: str,
+        *,
+        error: str = "skill draft released for editing in HEK Desktop",
+    ) -> dict[str, Any]:
+        return self.decide(project_root, request_id, "cancelled", error=error)
+
     def list_session_prompts(
         self,
         project_root: str | Path,

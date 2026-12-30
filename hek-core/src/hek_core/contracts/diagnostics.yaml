@@ -83,6 +83,13 @@ execution.invalid: blocked | Execution evidence is missing or invalid | Record c
 production.invalid: blocked | Production change record is missing or invalid | Complete the production record and close it with rollout evidence before archive
 sync-evidence.invalid: blocked | Sync evidence is invalid | Record pre-sync snapshots and source/destination digests in sync-evidence.json
 skill.event-invalid: blocked | Invalid skill telemetry event | Use one of loaded, selected, verified, fallback or completed
+skill.safety-invalid: blocked | Skill safety policy is invalid | Provide a valid skill-safety.v1 safety.yaml with production read-only, approval, forbidden operations and bounded limits
+skill.static-risk: blocked | Skill draft contains a dangerous production script pattern | Use bounded read-only checks and bounded enum/check-id arguments without write or shell execution
+skill.draft-invalid: blocked | Skill draft is invalid | Provide manifest.yaml, SKILL.md, bounded UTF-8 files and valid metadata
+skill.draft-not-found: blocked | Skill draft was not found or is no longer pending | Submit a new draft through hek_skill_propose
+skill.name-conflict: blocked | Skill already exists in the selected scope | Choose a different skill name or remove the existing skill first
+skill.environment-invalid: blocked | Skill environment selection is invalid | Pass an env argument matching one of the environments declared in safety.yaml
+skill.safety-denied: blocked | Skill action is denied by its safety policy | Use an allowed read-only script/environment or follow the required approval flow
 
 # requirement draft / creation
 requirement.draft-invalid: blocked | Requirement draft is invalid | Provide a valid change_id, description, summary and bounded fields

@@ -37,6 +37,7 @@ class SkillsController(QObject):
     """Owns async Skill management flows for ``SkillsSettingsSection``."""
 
     skills_changed = Signal()
+    create_skill_requested = Signal(str, str)
 
     def __init__(
         self,
@@ -68,6 +69,7 @@ class SkillsController(QObject):
         self._plan_meta: dict[int, tuple[str, str]] = {}
         self._apply_info_key: dict[int, str] = {}
         self._section.refresh_requested.connect(self.load)
+        self._section.create_skill_requested.connect(self._on_create_skill_requested)
         self._section.import_file_requested.connect(
             lambda scope: self._choose_import_source(scope, directory=False)
         )
@@ -130,6 +132,18 @@ class SkillsController(QObject):
             return
         self._section.set_loading(False)
         self._section.show_error(_error_text(error))
+
+    # ── create skill entry ────────────────────────────────────────────────
+    def _on_create_skill_requested(self, scope: str) -> None:
+        scope_value = str(scope or "global").strip().lower()
+        if scope_value not in ("global", "project"):
+            scope_value = "global"
+        project_root = self._project_root if scope_value == "project" else ""
+        if scope_value == "project" and not project_root:
+            self._section.show_error(tr("settings.skills_create_needs_project"))
+            return
+        self._section.clear_error()
+        self.create_skill_requested.emit(scope_value, project_root)
 
     # ── import ────────────────────────────────────────────────────────────
     def _choose_import_source(self, scope: str, *, directory: bool) -> None:

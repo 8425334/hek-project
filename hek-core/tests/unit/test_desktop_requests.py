@@ -454,5 +454,98 @@ class DesktopRequestQueueTests(unittest.TestCase):
             self.assertEqual(cancelled["decided_by"], "desktop-session")
 
 
+class SkillCreateRequestTests(unittest.TestCase):
+    def _params(self, draft_id: str, root: Path) -> dict:
+        return {
+            "draft_id": draft_id,
+            "scope": "project",
+            "project_root": str(root),
+            "name": "sample-skill",
+            "version": "1.0.0",
+            "description": "Sample skill draft",
+            "files": [{"path": "manifest.yaml", "bytes": 120}, {"path": "SKILL.md", "bytes": 80}],
+            "summary": {"name": "sample-skill"},
+            "safety": {},
+            "diagnostics": [],
+        }
+
+    def test_skill_create_requires_session_validates_payload_and_expires(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, isolated_env():
+            root = Path(directory) / "skill-request"
+            root.mkdir()
+            draft_id = "draft-12345678"
+            params = self._params(draft_id, root)
+            with self.assertRaises(dr.RequestError) as ctx:
+                dr.create_request(root, "skill.create", params)
+            self.assertEqual(ctx.exception.code, "desktop.channel-unavailable")
+            session = dr.create_desktop_session(root)
+            sid = session["session_id"]
+            token = session["token"]
+            for bad in (
+                {},
+                {**params, "draft_id": "bad"},
+                {**params, "scope": "workspace"},
+                {**params, "scope": "project", "project_root": ""},
+                {**params, "files": [{"path": "../evil.md", "bytes": 1}]},
+                {**params, "files": [{"path": "a.md", "bytes": 10**9}]},
+                {**params, "diagnostics": "nope"},
+            ):
+                with self.subTest(bad=bad):
+                    with self.assertRaises(dr.RequestError):
+                        dr.create_request(
+                            root,
+                            "skill.create",
+                            bad,
+                            session_id=sid,
+                            session_token=token,
+                        )
+            record = dr.create_request(
+                root,
+                "skill.create",
+                params,
+                session_id=sid,
+                session_token=token,
+            )
+            self.assertEqual(record["status"], "pending")
+            self.assertEqual(record["session_id"], sid)
+            self.assertIn("expires_at", record)
+            self.assertEqual(dr.list_requests(root, session_id=sid, operation="skill.create"), [record])
+            # Expiry marks the request expired and cancels the bound draft.
+            from hek_core.engine.skills import creator
+
+            draft = creator.create_draft(
+                scope="project",
+                project_root=root,
+                files={
+                    "manifest.yaml": "schema_version: 1\nname: sample-skill\nversion: 1.0.0\ndescription: Sample skill draft\nentry: SKILL.md\n",
+                    "SKILL.md": "---\nname: sample-skill\ndescription: Sample skill draft\n---\n\n# Sample\n",
+                },
+                session_id=sid,
+            )
+            self.assertEqual(draft["status"], "ok", draft)
+            params["draft_id"] = draft["draft_id"]
+            bound = dr.create_request(
+                root,
+                "skill.create",
+                params,
+                session_id=sid,
+                session_token=token,
+            )
+            creator.bind_draft_request(
+                draft["draft_id"],
+                bound["request_id"],
+                session_id=sid,
+                request_root=str(root),
+            )
+            path = dr._request_path(root, bound["request_id"])
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            raw["expires_at"] = "2000-01-01T00:00:00Z"
+            dr._write_record(root, raw)
+            expired = dr.get_request(root, bound["request_id"])
+            self.assertEqual(expired["status"], "expired")
+            self.assertEqual(creator.load_draft(draft["draft_id"])["status"], "cancelled")
+            dr.end_desktop_session(sid)
+
+
 if __name__ == "__main__":
     unittest.main()

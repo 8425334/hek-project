@@ -25,6 +25,7 @@ class SkillsService:
 
             catalog_mod = importlib.import_module("hek_core.engine.skills.catalog")
             service_mod = importlib.import_module("hek_core.engine.skills.service")
+            creator_mod = importlib.import_module("hek_core.engine.skills.creator")
             chat_mod = importlib.import_module("hek_core.engine.chat_actions")
         except Exception as exc:  # noqa: BLE001 - surface as domain error
             raise SkillsServiceError(f"HEK Core skills service is not available: {exc}") from exc
@@ -38,6 +39,11 @@ class SkillsService:
             skill_set_enabled_apply=service_mod.skill_set_enabled_apply,
             skill_remove_plan=service_mod.skill_remove_plan,
             skill_remove_apply=service_mod.skill_remove_apply,
+            validate_skill_draft=creator_mod.validate_skill_draft,
+            load_draft=creator_mod.load_draft,
+            cancel_draft=creator_mod.cancel_draft,
+            skill_create_plan=creator_mod.skill_create_plan,
+            skill_create_apply=creator_mod.skill_create_apply,
         )
         return self._core
 
@@ -179,6 +185,66 @@ class SkillsService:
                 confirm=confirm is True,
                 scope=str(scope or "global"),
                 project_root=project_root or None,
+            )
+        )
+
+    def validate_draft(
+        self,
+        *,
+        scope: str = "global",
+        project_root: str = "",
+        files: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        return dict(
+            self._require("validate_skill_draft")(
+                scope=str(scope or "global"),
+                project_root=project_root or None,
+                files=dict(files or {}),
+            )
+        )
+
+    def load_draft(self, draft_id: str) -> dict[str, Any] | None:
+        payload = self._require("load_draft")(str(draft_id or ""))
+        return dict(payload) if isinstance(payload, dict) else None
+
+    def cancel_draft(self, draft_id: str) -> bool:
+        return bool(self._require("cancel_draft")(str(draft_id or "")))
+
+    def create_plan(
+        self,
+        draft_id: str,
+        *,
+        scope: str = "global",
+        project_root: str = "",
+        session_id: str = "",
+    ) -> dict[str, Any]:
+        return dict(
+            self._require("skill_create_plan")(
+                str(draft_id or ""),
+                scope=str(scope or "global"),
+                project_root=project_root or None,
+                session_id=str(session_id or ""),
+            )
+        )
+
+    def create_apply(
+        self,
+        plan_id: str,
+        *,
+        confirm: bool = False,
+        scope: str = "global",
+        project_root: str = "",
+        session_id: str = "",
+        draft_id: str = "",
+    ) -> dict[str, Any]:
+        return dict(
+            self._require("skill_create_apply")(
+                str(plan_id or ""),
+                confirm=confirm is True,
+                scope=str(scope or "global"),
+                project_root=project_root or None,
+                session_id=str(session_id or ""),
+                draft_id=str(draft_id or ""),
             )
         )
 
