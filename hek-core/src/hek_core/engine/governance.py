@@ -106,6 +106,10 @@ def is_agent_protected_control_path(relative: str) -> bool:
         return True
     if normalized == ".hek/knowledge" or normalized.startswith(".hek/knowledge/"):
         return True
+    if normalized in (".hek/skills.yaml", ".hek/state/skill-events.jsonl"):
+        return True
+    if normalized == ".hek/plugins/skills" or normalized.startswith(".hek/plugins/skills/"):
+        return True
     if len(parts) >= 4 and parts[0] == "openspec" and parts[1] == "changes" and parts[-1] in (
         "governance.json",
         ".openspec.yaml",

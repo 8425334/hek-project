@@ -1,0 +1,548 @@
+"""Settings section for Skill packs and extensions management.
+
+The component only renders state and emits intent signals; async execution,
+dialogs orchestration and state refreshes are owned by ``SkillsController``.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QDialog,
+    QFrame,
+    QHBoxLayout,
+    QPlainTextEdit,
+    QScrollArea,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ...i18n import current_language, tr
+from ...services.chat_actions_service import resolve_label
+from ...theme import M3
+from ...ui import metrics
+from ...ui.style import apply_style, make_button, make_label, make_notice
+from ...ui.widgets import MaterialComboBox
+
+
+def _action_title(action: dict[str, Any]) -> str:
+    title = resolve_label(action.get("title"), locale=current_language(), translate=tr)
+    return title or str(action.get("id") or "")
+
+
+def _plan_text(plan: dict[str, Any]) -> str:
+    preview = plan.get("preview") if isinstance(plan.get("preview"), dict) else {}
+    name = str(preview.get("name") or "")
+    version = str(preview.get("version") or "")
+    scope = str(preview.get("scope") or plan.get("scope") or "global")
+    scope_label = tr(f"settings.skills_scope_{scope}") if scope in ("global", "project") else scope
+    lines: list[str] = [
+        tr("settings.skills_preview_name", name=name, version=version, scope=scope_label)
+    ]
+    if preview.get("update"):
+        lines.append(
+            tr(
+                "settings.skills_preview_update",
+                previous_version=str(preview.get("previous_version") or "-"),
+                previous_digest=str(preview.get("previous_digest") or "-"),
+            )
+        )
+    files = preview.get("files") if isinstance(preview.get("files"), list) else []
+    lines.append(tr("settings.skills_preview_files", count=len(files)))
+    for item in files:
+        if isinstance(item, dict):
+            lines.append(f"  - {item.get('path')} ({item.get('bytes', 0)} bytes)")
+    scripts = preview.get("scripts") if isinstance(preview.get("scripts"), list) else []
+    lines.append(tr("settings.skills_preview_scripts"))
+    if scripts:
+        for script in scripts:
+            if not isinstance(script, dict):
+                continue
+            risk = str(script.get("risk") or "read")
+            risk_label = tr("settings.skills_risk_write" if risk == "write" else "settings.skills_risk_read")
+            env_names = ", ".join(str(item) for item in script.get("env_required") or []) or tr(
+                "settings.skills_preview_none"
+            )
+            lines.append(
+                tr(
+                    "settings.skills_preview_script_line",
+                    id=str(script.get("id") or ""),
+                    runtime=str(script.get("runtime") or "python"),
+                    risk=risk_label,
+                    env=env_names,
+                )
+            )
+    else:
+        lines.append(f"  - {tr('settings.skills_preview_none')}")
+    actions = preview.get("actions") if isinstance(preview.get("actions"), list) else []
+    lines.append(tr("settings.skills_preview_actions"))
+    if actions:
+        for action in actions:
+            if isinstance(action, dict):
+                lines.append(f"  - {action.get('id')}")
+    else:
+        lines.append(f"  - {tr('settings.skills_preview_none')}")
+    missing = preview.get("missing_env") if isinstance(preview.get("missing_env"), list) else []
+    if missing:
+        lines.append(tr("settings.skills_env_missing", names=", ".join(str(item) for item in missing)))
+    diagnostics = plan.get("diagnostics") if isinstance(plan.get("diagnostics"), list) else []
+    for item in diagnostics:
+        if isinstance(item, dict) and item.get("level") in ("warning", "blocked"):
+            lines.append(f"[{item.get('level')}] {item.get('message')}")
+    return "\n".join(lines)
+
+
+class SkillsImportPreviewDialog(QDialog):
+    """Preview dialog shown before applying a Skill pack import plan."""
+
+    confirmed = Signal()
+
+    def __init__(
+        self,
+        parent: QWidget | None,
+        plan: dict[str, Any],
+        *,
+        scope: str,
+        project_root: str,
+    ) -> None:
+        super().__init__(parent)
+        self._plan = plan
+        self._scope = str(scope or "global")
+        self._project_root = str(project_root or "")
+        self.setObjectName("skillsImportPreviewDialog")
+        self.setModal(True)
+        metrics.min_width(self, 560)
+        apply_style(self)
+        root = QVBoxLayout(self)
+        metrics.margins(root, 20, 18, 20, 16)
+        metrics.spacing(root, 10)
+        self.heading_label = make_label("", "title_medium", parent=self)
+        root.addWidget(self.heading_label)
+        self.detail_view = QPlainTextEdit(self)
+        self.detail_view.setObjectName("skillsImportPreviewText")
+        self.detail_view.setReadOnly(True)
+        self.detail_view.setMinimumHeight(metrics.px(240))
+        root.addWidget(self.detail_view, 1)
+        buttons = QHBoxLayout()
+        buttons.setContentsMargins(0, 0, 0, 0)
+        metrics.spacing(buttons, 8)
+        buttons.addStretch(1)
+        self.cancel_button = make_button(tr("settings.skills_import_cancel"), "outlined", parent=self)
+        self.apply_button = make_button(tr("settings.skills_import_apply"), "primary", parent=self)
+        self.cancel_button.clicked.connect(self.reject)
+        self.apply_button.clicked.connect(self._on_confirm)
+        buttons.addWidget(self.cancel_button)
+        buttons.addWidget(self.apply_button)
+        root.addLayout(buttons)
+        self.retranslate()
+
+    @property
+    def plan_id(self) -> str:
+        return str(self._plan.get("plan_id") or "")
+
+    @property
+    def scope(self) -> str:
+        return self._scope
+
+    @property
+    def project_root(self) -> str:
+        return self._project_root
+
+    def _on_confirm(self) -> None:
+        self.accept()
+        self.confirmed.emit()
+
+    def retranslate(self, *_args: object) -> None:
+        self.setWindowTitle(tr("settings.skills_import_preview_title"))
+        self.heading_label.setText(tr("settings.skills_import_preview_title"))
+        self.detail_view.setPlainText(_plan_text(self._plan))
+        self.cancel_button.setText(tr("settings.skills_import_cancel"))
+        self.apply_button.setText(tr("settings.skills_import_apply"))
+
+
+class SkillsSettingsSection(QWidget):
+    """Render built-in/imported Skills and emit management intent signals."""
+
+    refresh_requested = Signal()
+    import_file_requested = Signal(str)
+    import_directory_requested = Signal(str)
+    import_apply_requested = Signal(str, str, str)
+    remove_requested = Signal(str, str)
+    skill_enabled_requested = Signal(str, str, bool)
+    action_enabled_requested = Signal(str, bool)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("skillsSettingsSection")
+        self._project_root = ""
+        self._result: dict[str, Any] | None = None
+        self._loading = False
+        self._preview_dialog: SkillsImportPreviewDialog | None = None
+        self.skill_checkboxes: dict[str, QCheckBox] = {}
+        self.action_checkboxes: dict[str, QCheckBox] = {}
+        self._build_ui()
+        self.retranslate()
+
+    # ── layout ────────────────────────────────────────────────────────────
+    def _build_ui(self) -> None:
+        layout = QVBoxLayout(self)
+        metrics.margins(layout, 24, 16, 24, 24)
+        metrics.spacing(layout, 12)
+        self.heading_label = make_label("", "title_medium", parent=self)
+        layout.addWidget(self.heading_label)
+        self.hint_label = make_label(
+            "", "body_small", color=M3["on_surface_variant"], parent=self, wrap=True
+        )
+        layout.addWidget(self.hint_label)
+
+        toolbar_card = QFrame(self)
+        toolbar_card.setObjectName("card")
+        toolbar = QHBoxLayout(toolbar_card)
+        metrics.margins(toolbar, 16, 12, 16, 12)
+        metrics.spacing(toolbar, 8)
+        self.scope_label = make_label("", "body_small", parent=toolbar_card)
+        toolbar.addWidget(self.scope_label)
+        self.scope_combo = MaterialComboBox(toolbar_card, size="small")
+        self.scope_combo.setObjectName("skillsImportScopeCombo")
+        self.scope_combo.addItem("", "global")
+        self.scope_combo.addItem("", "project")
+        metrics.min_width(self.scope_combo, 140)
+        toolbar.addWidget(self.scope_combo)
+        toolbar.addStretch(1)
+        self.import_zip_button = make_button("", "primary", parent=toolbar_card)
+        self.import_folder_button = make_button("", "outlined", parent=toolbar_card)
+        self.refresh_button = make_button("", "outlined", parent=toolbar_card)
+        toolbar.addWidget(self.import_zip_button)
+        toolbar.addWidget(self.import_folder_button)
+        toolbar.addWidget(self.refresh_button)
+        layout.addWidget(toolbar_card)
+
+        self.status_label = make_label(
+            "", "body_small", color=M3["on_surface_variant"], parent=self, wrap=True
+        )
+        self.status_label.setVisible(False)
+        layout.addWidget(self.status_label)
+        self.error_notice = make_notice("", tone="error", parent=self)
+        self.error_notice.setWordWrap(True)
+        self.error_notice.setVisible(False)
+        layout.addWidget(self.error_notice)
+
+        self.scroll = QScrollArea(self)
+        self.scroll.setObjectName("skillsSettingsScroll")
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.list_host = QWidget(self.scroll)
+        self.list_host.setObjectName("skillsSettingsList")
+        self.list_layout = QVBoxLayout(self.list_host)
+        metrics.margins(self.list_layout, 0, 0, 4, 0)
+        metrics.spacing(self.list_layout, 10)
+        self.scroll.setWidget(self.list_host)
+        layout.addWidget(self.scroll, 1)
+
+        self.import_zip_button.clicked.connect(
+            lambda: self.import_file_requested.emit(self.current_scope())
+        )
+        self.import_folder_button.clicked.connect(
+            lambda: self.import_directory_requested.emit(self.current_scope())
+        )
+        self.refresh_button.clicked.connect(self.refresh_requested.emit)
+
+    # ── public API ────────────────────────────────────────────────────────
+    def current_scope(self) -> str:
+        data = self.scope_combo.currentData()
+        return str(data) if isinstance(data, str) and data else "global"
+
+    def set_project_root(self, root: str) -> None:
+        self._project_root = str(root or "")
+
+    def set_loading(self, loading: bool) -> None:
+        self._loading = bool(loading)
+        enabled = not self._loading
+        for button in (self.import_zip_button, self.import_folder_button, self.refresh_button):
+            button.setEnabled(enabled)
+        if self._loading:
+            self.status_label.setText(tr("settings.skills_loading"))
+            self.status_label.setVisible(True)
+        elif self.status_label.text() == tr("settings.skills_loading"):
+            self.status_label.setText("")
+            self.status_label.setVisible(False)
+
+    def set_result(self, result: dict[str, Any] | None) -> None:
+        self._result = dict(result) if isinstance(result, dict) else {}
+        self._render_list()
+
+    def show_info(self, text: str) -> None:
+        self.status_label.setText(str(text or ""))
+        self.status_label.setVisible(bool(text))
+
+    def show_error(self, message: str) -> None:
+        text = str(message or "")
+        self.error_notice.setText(text)
+        self.error_notice.setVisible(bool(text))
+
+    def clear_error(self) -> None:
+        self.error_notice.setText("")
+        self.error_notice.setVisible(False)
+
+    def show_import_preview(
+        self,
+        plan: dict[str, Any],
+        *,
+        scope: str,
+        project_root: str,
+    ) -> None:
+        if not isinstance(plan, dict) or plan.get("status") != "preview":
+            detail = ""
+            if isinstance(plan, dict):
+                errors = plan.get("errors")
+                if isinstance(errors, list) and errors:
+                    detail = str(errors[0])
+                elif plan.get("error_code"):
+                    detail = str(plan.get("error_code"))
+            self.show_error(detail or tr("common.unknown_error"))
+            return
+        self.clear_error()
+        self._close_preview_dialog()
+        dialog = SkillsImportPreviewDialog(
+            self,
+            plan,
+            scope=scope,
+            project_root=project_root,
+        )
+        dialog.confirmed.connect(
+            lambda d=dialog: self._on_preview_confirmed(d)
+        )
+        dialog.finished.connect(lambda _result, d=dialog: self._on_preview_finished(d))
+        self._preview_dialog = dialog
+        dialog.open()
+
+    @property
+    def import_preview_dialog(self) -> SkillsImportPreviewDialog | None:
+        return self._preview_dialog
+
+    def _on_preview_confirmed(self, dialog: SkillsImportPreviewDialog) -> None:
+        plan_id = dialog.plan_id
+        scope = dialog.scope
+        project_root = dialog.project_root
+        self.show_info(tr("settings.skills_importing"))
+        self.import_apply_requested.emit(plan_id, scope, project_root)
+
+    def _on_preview_finished(self, dialog: SkillsImportPreviewDialog) -> None:
+        if self._preview_dialog is dialog:
+            self._preview_dialog = None
+        try:
+            dialog.deleteLater()
+        except RuntimeError:
+            pass
+
+    def close_preview(self) -> None:
+        self._close_preview_dialog()
+
+    def _close_preview_dialog(self) -> None:
+        dialog = self._preview_dialog
+        if dialog is None:
+            return
+        self._preview_dialog = None
+        try:
+            dialog.close()
+            dialog.deleteLater()
+        except RuntimeError:
+            pass
+
+    def retranslate(self, *_args: object) -> None:
+        self.heading_label.setText(tr("settings.skills_heading"))
+        self.hint_label.setText(tr("settings.skills_hint"))
+        self.scope_label.setText(tr("settings.skills_scope_label"))
+        self.scope_combo.setItemText(0, tr("settings.skills_scope_global"))
+        self.scope_combo.setItemText(1, tr("settings.skills_scope_project"))
+        self.import_zip_button.setText(tr("settings.skills_import_zip"))
+        self.import_folder_button.setText(tr("settings.skills_import_folder"))
+        self.refresh_button.setText(tr("settings.skills_refresh"))
+        if self._loading:
+            self.status_label.setText(tr("settings.skills_loading"))
+        dialog = self._preview_dialog
+        if dialog is not None:
+            dialog.retranslate()
+        if self._result is not None:
+            self._render_list()
+
+    # ── rendering ─────────────────────────────────────────────────────────
+    def _clear_list(self) -> None:
+        while self.list_layout.count():
+            item = self.list_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.hide()
+                widget.setParent(None)
+                widget.deleteLater()
+
+    def _render_list(self) -> None:
+        self._clear_list()
+        self.skill_checkboxes = {}
+        self.action_checkboxes = {}
+        result = self._result if isinstance(self._result, dict) else {}
+        skills = result.get("skills") if isinstance(result.get("skills"), list) else []
+        disabled_actions = set(
+            item for item in (result.get("disabled_actions") or []) if isinstance(item, str)
+        )
+        if not skills:
+            empty = make_label(
+                tr("settings.skills_empty"),
+                "body_small",
+                color=M3["on_surface_variant"],
+                parent=self.list_host,
+                wrap=True,
+            )
+            self.list_layout.addWidget(empty)
+        for skill in skills:
+            if not isinstance(skill, dict):
+                continue
+            self.list_layout.addWidget(self._build_skill_card(skill, disabled_actions))
+        diagnostics = result.get("diagnostics") if isinstance(result.get("diagnostics"), list) else []
+        issues = [
+            item
+            for item in diagnostics
+            if isinstance(item, dict) and item.get("level") in ("blocked", "warning")
+        ]
+        if issues:
+            notice = make_notice(
+                "\n".join(str(item.get("message") or item.get("code") or "") for item in issues),
+                tone="warning",
+                parent=self.list_host,
+            )
+            notice.setWordWrap(True)
+            self.list_layout.addWidget(notice)
+        self.list_layout.addStretch(1)
+
+    def _build_skill_card(self, skill: dict[str, Any], disabled_actions: set[str]) -> QFrame:
+        name = str(skill.get("name") or "")
+        source = str(skill.get("source") or "builtin")
+        scope = str(skill.get("scope") or source)
+        card = QFrame(self.list_host)
+        card.setObjectName("card")
+        card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        layout = QVBoxLayout(card)
+        metrics.margins(layout, 16, 12, 16, 12)
+        metrics.spacing(layout, 6)
+        header = QHBoxLayout()
+        header.setContentsMargins(0, 0, 0, 0)
+        metrics.spacing(header, 8)
+        title_label = make_label(name, "title_small", parent=card)
+        header.addWidget(title_label)
+        source_key = (
+            f"settings.skills_source_{source}"
+            if source in ("builtin", "global", "project")
+            else "settings.skills_source_builtin"
+        )
+        meta_label = make_label(
+            tr(
+                "settings.skills_meta",
+                source=tr(source_key),
+                version=str(skill.get("version") or "-"),
+            ),
+            "body_small",
+            color=M3["on_surface_variant"],
+            parent=card,
+        )
+        header.addWidget(meta_label)
+        header.addStretch(1)
+        if skill.get("legacy") or (source == "builtin" and not skill.get("actions") and not skill.get("scripts")):
+            header.addWidget(
+                make_label(
+                    tr("settings.skills_builtin_readonly"),
+                    "body_small",
+                    color=M3["on_surface_variant"],
+                    parent=card,
+                )
+            )
+        if source != "builtin":
+            checkbox = QCheckBox(tr("settings.skills_enabled"), card)
+            checkbox.setChecked(bool(skill.get("enabled", True)))
+            checkbox.toggled.connect(
+                lambda checked, n=name, s=source: self.skill_enabled_requested.emit(
+                    n, s, bool(checked)
+                )
+            )
+            self.skill_checkboxes[name] = checkbox
+            header.addWidget(checkbox)
+            remove_button = make_button(tr("settings.skills_remove"), "outlined", parent=card)
+            remove_button.clicked.connect(
+                lambda _checked=False, n=name, s=source: self.remove_requested.emit(n, s)
+            )
+            header.addWidget(remove_button)
+        layout.addLayout(header)
+        description = str(skill.get("description") or "")
+        if description:
+            layout.addWidget(
+                make_label(
+                    description,
+                    "body_small",
+                    color=M3["on_surface_variant"],
+                    parent=card,
+                    wrap=True,
+                )
+            )
+        scripts = skill.get("scripts") if isinstance(skill.get("scripts"), list) else []
+        if scripts:
+            layout.addWidget(make_label(tr("settings.skills_scripts"), "label_medium", parent=card))
+            for script in scripts:
+                if not isinstance(script, dict):
+                    continue
+                risk = str(script.get("risk") or "read")
+                risk_label = tr(
+                    "settings.skills_risk_write" if risk == "write" else "settings.skills_risk_read"
+                )
+                env_names = ", ".join(str(item) for item in script.get("env_required") or [])
+                text = tr(
+                    "settings.skills_preview_script_line",
+                    id=str(script.get("id") or ""),
+                    runtime=str(script.get("runtime") or "python"),
+                    risk=risk_label,
+                    env=env_names or tr("settings.skills_preview_none"),
+                )
+                layout.addWidget(
+                    make_label(
+                        text.strip(),
+                        "body_small",
+                        color=M3["on_surface_variant"],
+                        parent=card,
+                        wrap=True,
+                    )
+                )
+        missing = skill.get("missing_env") if isinstance(skill.get("missing_env"), list) else []
+        if missing:
+            warning = make_label(
+                tr("settings.skills_env_missing", names=", ".join(str(item) for item in missing)),
+                "body_small",
+                color=M3["warning"],
+                parent=card,
+                wrap=True,
+            )
+            layout.addWidget(warning)
+        actions = skill.get("actions") if isinstance(skill.get("actions"), list) else []
+        if actions:
+            layout.addWidget(make_label(tr("settings.skills_actions"), "label_medium", parent=card))
+            for action in actions:
+                if not isinstance(action, dict):
+                    continue
+                action_id = str(action.get("id") or "")
+                if not action_id:
+                    continue
+                checkbox = QCheckBox(f"{_action_title(action)} ({action_id})", card)
+                checkbox.setChecked(action_id not in disabled_actions)
+                checkbox.toggled.connect(
+                    lambda checked, a=action_id: self.action_enabled_requested.emit(
+                        a, bool(checked)
+                    )
+                )
+                self.action_checkboxes[action_id] = checkbox
+                layout.addWidget(checkbox)
+        return card
+
+
+__all__ = ["SkillsImportPreviewDialog", "SkillsSettingsSection"]

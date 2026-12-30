@@ -375,6 +375,21 @@ class MainWindow(QMainWindow):
             workspace_project_provider=self._knowledge_project_targets,
             active_project_provider=self._knowledge_active_project,
         )
+        self.settings_dialog_controller.skills_changed.connect(
+            self._on_skills_changed
+        )
+
+    def _on_skills_changed(self) -> None:
+        try:
+            chat_controller = self.project_hub_controller.chat_controller
+        except Exception:  # noqa: BLE001 - controller may not be ready yet
+            return
+        refresh = getattr(chat_controller, "refresh_auxiliary_actions", None)
+        if callable(refresh):
+            try:
+                refresh()
+            except Exception:  # noqa: BLE001 - refresh is best-effort
+                pass
 
     def _knowledge_project_targets(self) -> list[dict[str, Any]]:
         try:

@@ -636,6 +636,11 @@ class KnowledgeIsolationTests(KnowledgeTestBase):
         self.assertTrue(is_agent_protected_control_path(".hek/knowledge/custom.md"))
         self.assertTrue(is_agent_protected_control_path(".hek/knowledge"))
         self.assertFalse(is_agent_protected_control_path(".hek/context/ai.json"))
+        self.assertTrue(is_agent_protected_control_path(".hek/skills.yaml"))
+        self.assertTrue(is_agent_protected_control_path(".hek/plugins/skills/demo/SKILL.md"))
+        self.assertTrue(is_agent_protected_control_path(".hek/plugins/skills"))
+        self.assertTrue(is_agent_protected_control_path(".hek/state/skill-events.jsonl"))
+        self.assertFalse(is_agent_protected_control_path(".hek/plugins/other/file.txt"))
 
         self.add_and_activate("auth-session", title="Secret knowledge title")
         uris = [item["uri"] for item in list_resources()]

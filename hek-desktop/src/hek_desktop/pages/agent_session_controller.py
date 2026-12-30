@@ -60,6 +60,7 @@ class AgentSessionController(QObject):
         self._turn: Any | None = None
         self._raw_output = ""
         self._stream_text = ""
+        self._progress_text = ""
         self._last_error = ""
         self._questions: dict[str, dict[str, Any]] = {}
         self._prompt_dialog: ChoiceDialog | None = None
@@ -84,6 +85,7 @@ class AgentSessionController(QObject):
         if dock is not None:
             for signal_name, slot in (
                 ("send_requested", self.send),
+                ("action_send_requested", self.send_action),
                 ("quick_prompt_requested", self.send),
                 ("stop_requested", self.stop),
                 ("option_selected", self.on_option),
@@ -308,14 +310,54 @@ class AgentSessionController(QObject):
                 pass
 
     # ── send / receive ────────────────────────────────────────────────────
-    def send(self, text: str) -> None:
-        message = str(text or "").strip()
-        if not message or not self._root or self._busy:
+    def send_action(
+        self,
+        action_id: str,
+        action_label: str,
+        action_icon: str,
+        user_text: str,
+        agent_message: str,
+    ) -> None:
+        self.send(
+            user_text,
+            action_id=action_id,
+            action_label=action_label,
+            action_icon=action_icon,
+            agent_message=agent_message,
+        )
+
+    def send(
+        self,
+        text: str,
+        *,
+        action_id: str = "",
+        action_label: str = "",
+        action_icon: str = "",
+        agent_message: str = "",
+    ) -> None:
+        display_text = str(text or "").strip()
+        action_id = str(action_id or "").strip()
+        action_label = str(action_label or "").strip()
+        action_icon = str(action_icon or "").strip()
+        raw_message = str(agent_message or "").strip()
+        if not raw_message:
+            raw_message = display_text or action_label
+        if not raw_message or not self._root or self._busy:
             return
         dock = self._dock
         if dock is not None:
+            user_event: dict[str, Any] = {
+                "type": "user",
+                "text": display_text,
+            }
+            if action_id:
+                user_event["action_id"] = action_id
+            if action_label:
+                user_event["action_label"] = action_label
+            if action_icon:
+                user_event["action_icon"] = action_icon
             try:
-                dock.append_event({"type": "user", "text": message})
+                dock.append_event(user_event)
             except RuntimeError:
                 self._dock = None
                 dock = None
@@ -328,22 +370,29 @@ class AgentSessionController(QObject):
             self._dock_status = "error"
             self._notify_events()
             return
-        prompt = message
+        prompt = raw_message
         if self._prompt_builder is not None:
             try:
-                prompt = str(self._prompt_builder(message) or message)
+                prompt = str(self._prompt_builder(raw_message) or raw_message)
             except Exception:  # noqa: BLE001
-                prompt = message
+                prompt = raw_message
         if not self._persistent_session:
             self._end_session()
         session_env = self._ensure_session_env()
         self._reply_received = False
         self._tool_group_id = f"tools-{uuid.uuid4().hex[:12]}"
         self._stream_text = ""
+        self._progress_text = ""
         self._raw_output = ""
         self._last_error = ""
         if dock is not None:
             dock.start_agent_output(agent_label(agent_id))
+            starter = getattr(dock, "start_agent_progress", None)
+            if callable(starter):
+                try:
+                    starter(agent_label(agent_id))
+                except RuntimeError:
+                    self._dock = None
         permission_mode = self._permission_mode or "approve-all"
         if dock is not None:
             try:
@@ -371,6 +420,12 @@ class AgentSessionController(QObject):
             if not self._persistent_session:
                 self._end_session()
             if dock is not None:
+                finisher = getattr(dock, "finish_agent_progress", None)
+                if callable(finisher):
+                    try:
+                        finisher()
+                    except RuntimeError:
+                        pass
                 dock.finish_agent_output()
                 dock.set_busy(False)
                 dock.set_status("error")
@@ -433,6 +488,33 @@ class AgentSessionController(QObject):
         if self._tick_count % 2 == 0:
             self.poll_prompts()
 
+    def _append_progress(self, text: str) -> None:
+        payload = str(text or "")
+        if not payload:
+            return
+        self._progress_text += payload
+        dock = self._dock
+        if dock is None:
+            return
+        setter = getattr(dock, "set_agent_progress", None)
+        if not callable(setter):
+            return
+        try:
+            setter(self._progress_text)
+        except RuntimeError:
+            self._dock = None
+
+    def _finish_progress(self) -> None:
+        dock = self._dock
+        if dock is not None:
+            finisher = getattr(dock, "finish_agent_progress", None)
+            if callable(finisher):
+                try:
+                    finisher()
+                except RuntimeError:
+                    self._dock = None
+        self._progress_text = ""
+
     def _handle_agent_event(self, event: Any) -> None:
         if not isinstance(event, dict):
             return
@@ -448,6 +530,7 @@ class AgentSessionController(QObject):
                         dock.set_agent_output(self._stream_text)
                     except RuntimeError:
                         self._dock = None
+                self._append_progress(text)
                 self._feed_raw(text)
             return
         if kind == "tool":
@@ -473,7 +556,18 @@ class AgentSessionController(QObject):
             return
         if kind == "status":
             # Driver status hints (init / thinking_tokens / raw stream events)
-            # are implementation noise and never belong in the visible log.
+            # are implementation noise; real thought chunks are shown in the
+            # typewriter progress block.
+            noise = {
+                "init",
+                "thinking",
+                "thinking_tokens",
+                "authenticated",
+                "raw_model_stream_event",
+            }
+            stripped = text.strip()
+            if stripped and stripped.lower() not in noise:
+                self._append_progress(text)
             return
         if kind == "error":
             if text:
@@ -493,6 +587,7 @@ class AgentSessionController(QObject):
             self._tool_group_id = ""
             self._busy = False
             self._dock_status = "idle"
+            self._finish_progress()
             return
         if self._reply_received:
             return
@@ -508,6 +603,7 @@ class AgentSessionController(QObject):
         self._tool_group_id = ""
         self._busy = False
         self._dock_status = "error"
+        self._finish_progress()
         self._append_error(message)
         dock = self._dock
         agent_name = agent_label(self.agent_id())
@@ -865,6 +961,7 @@ class AgentSessionController(QObject):
         self._busy = False
         self._dock_status = "done"
         self._cancel_turn()
+        self._finish_progress()
         agent_id = self.agent_id()
         dock = self._dock
         if dock is not None:
@@ -909,6 +1006,7 @@ class AgentSessionController(QObject):
         self._tool_group_id = ""
         self._busy = False
         self._dock_status = "idle"
+        self._finish_progress()
         self._end_session()
         dock = self._dock
         if dock is not None:

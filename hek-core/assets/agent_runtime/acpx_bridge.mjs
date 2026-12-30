@@ -73,13 +73,13 @@ function stringMap(value) {
 let activeRuntime = null;
 let activeTurn = null;
 let sessionId = "";
-let currentPermissionMode = "approve-reads";
+let currentPermissionMode = "approve-all";
 
 const PERMISSION_MODES = new Set(["approve-all", "approve-reads", "deny-all"]);
 
 function normalizePermissionMode(value) {
   const mode = String(value || "").trim();
-  return PERMISSION_MODES.has(mode) ? mode : "approve-reads";
+  return PERMISSION_MODES.has(mode) ? mode : "approve-all";
 }
 
 function permissionOptions(request) {

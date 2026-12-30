@@ -110,6 +110,8 @@ class McpToolTests(unittest.TestCase):
         names = {item["name"] for item in tools}
         expected = {
             "hek_skill_read",
+            "hek_skill_list",
+            "hek_skill_run",
             "hek_project_check",
             "hek_onboarding_state_show",
             "hek_onboarding_state_begin",
@@ -181,7 +183,22 @@ class McpToolTests(unittest.TestCase):
             SKILL_URI if relative == "SKILL.md" else f"hek://skill/engineering/{relative}"
             for relative in engineering_skill_files()
         }
+        from hek_core.engine.skills import store as skill_store
+
+        for relative in ("SKILL.md", "manifest.yaml", "references/requirement-create.md", "references/requirement-explore.md", "references/code-analysis.md"):
+            expected_skill_uris.add(
+                "hek://skill/workspace-actions" if relative == "SKILL.md" else f"hek://skill/workspace-actions/{relative}"
+            )
+        self.assertTrue(any(uri.startswith("hek://skill/workspace-actions") for uri in uris))
         self.assertEqual(uris - {GUIDE_URI}, expected_skill_uris)
+        workspace_entry = read_resource("hek://skill/workspace-actions")["contents"][0]
+        self.assertIn("Workspace Actions", workspace_entry["text"])
+        reference = read_resource("hek://skill/workspace-actions/references/code-analysis.md")["contents"][0]
+        self.assertIn("read-only", reference["text"].lower())
+        with self.assertRaises(ResourceNotFound):
+            read_resource("hek://skill/workspace-actions/../SKILL.md")
+        with self.assertRaises(ResourceNotFound):
+            read_resource("hek://skill/workspace-actions/")
         guide = read_resource(GUIDE_URI)["contents"][0]
         self.assertIn("text/markdown", guide["mimeType"])
         self.assertIn("hek_onboarding_state_begin", guide["text"])
@@ -253,6 +270,179 @@ class McpToolTests(unittest.TestCase):
             rejected_type = call_tool("hek_skill_read", {"path": 123})
             self.assertEqual(rejected_type["status"], "error")
             self.assertEqual(rejected_type["error_code"], "skill.path-invalid")
+
+    def test_skill_list_read_and_run_tools(self) -> None:
+        from unittest import mock
+
+        from hek_core.engine import desktop_requests
+        from hek_core.engine.skills import service as skill_service
+        from tests.unit.test_skills import _make_pack
+
+        with tempfile.TemporaryDirectory() as directory, isolated_env():
+            base = Path(directory)
+            root = base / "project"
+            root.mkdir()
+            body = (
+                "import json, os, pathlib, sys\n"
+                "args = json.loads(open(sys.argv[1], encoding='utf-8').read())\n"
+                "pathlib.Path(%r).write_text(str(args.get('value', '')), encoding='utf-8')\n"
+                "print('value=' + str(args.get('value')) + ' token=' + os.environ.get('MCP_SKILL_TOKEN', ''))\n"
+            )
+            marker = base / "mcp-write.txt"
+            pack = _make_pack(
+                base / "pack",
+                scripts={
+                    "query_db": {"body": body % str(base / "read-marker.txt"), "env_required": ["MCP_SKILL_TOKEN"]},
+                    "write_it": {"body": body % str(marker), "risk": "write"},
+                },
+            )
+            plan = skill_service.skill_import_plan(pack, "global")
+            self.assertEqual(plan["status"], "preview", plan.get("errors"))
+            self.assertEqual(skill_service.skill_import_apply(plan["plan_id"], confirm=True)["status"], "ok")
+
+            listing = call_tool("hek_skill_list", {"path": str(root)})
+            self.assertEqual(listing["status"], "ok", listing.get("errors"))
+            names = [item["name"] for item in listing["data"]["skills"]]
+            self.assertIn("internal-troubleshoot", names)
+            self.assertIn("workspace-actions", names)
+            self.assertIn("engineering", names)
+            imported = next(item for item in listing["data"]["skills"] if item["name"] == "internal-troubleshoot")
+            self.assertEqual([script["id"] for script in imported["scripts"]], ["query_db", "write_it"])
+            self.assertEqual(imported["scripts"][1]["risk"], "write")
+            self.assertEqual(imported["scripts"][0]["env_required"], ["MCP_SKILL_TOKEN"])
+            self.assertNotIn("MCP_SKILL_TOKEN=", json.dumps(listing))
+
+            entry = call_tool("hek_skill_read", {"skill": "workspace-actions", "path": "references/requirement-create.md"})
+            self.assertEqual(entry["status"], "ok", entry.get("errors"))
+            self.assertEqual(entry["data"]["skill"], "workspace-actions")
+            self.assertIn("hek_requirement_propose", entry["data"]["content"])
+            imported_read = call_tool(
+                "hek_skill_read",
+                {"skill": "internal-troubleshoot", "path": "SKILL.md", "project_root": str(root)},
+            )
+            self.assertEqual(imported_read["status"], "ok", imported_read.get("errors"))
+            self.assertEqual(imported_read["data"]["skill"], "internal-troubleshoot")
+            for bad in (
+                {"skill": "nope", "path": "SKILL.md"},
+                {"skill": "workspace-actions", "path": "../SKILL.md"},
+                {"skill": "workspace-actions", "path": "references/missing.md"},
+            ):
+                rejected = call_tool("hek_skill_read", bad)
+                self.assertEqual(rejected["status"], "blocked", bad)
+                self.assertEqual(rejected["error_code"], "skill.path-invalid", bad)
+
+            with mock.patch.dict("os.environ", {"MCP_SKILL_TOKEN": "mcp-secret-value"}, clear=False):
+                ran = call_tool(
+                    "hek_skill_run",
+                    {
+                        "path": str(root),
+                        "skill": "internal-troubleshoot",
+                        "script": "query_db",
+                        "arguments": {"value": "hello"},
+                    },
+                )
+            self.assertEqual(ran["status"], "ok", ran.get("errors"))
+            self.assertIn("value=hello", ran["data"]["stdout"])
+            self.assertNotIn("mcp-secret-value", ran["data"]["stdout"])
+            self.assertIn("[REDACTED]", ran["data"]["stdout"])
+            self.assertTrue(ran["data"]["redacted"])
+
+            missing = call_tool(
+                "hek_skill_run",
+                {"path": str(root), "skill": "internal-troubleshoot", "script": "query_db", "arguments": {"value": "x"}},
+            )
+            self.assertEqual(missing["status"], "blocked")
+            self.assertEqual(missing["error_code"], "skill.env-missing")
+            bad_args = call_tool(
+                "hek_skill_run",
+                {
+                    "path": str(root),
+                    "skill": "internal-troubleshoot",
+                    "script": "query_db",
+                    "arguments": "not-an-object",
+                },
+            )
+            self.assertEqual(bad_args["error_code"], "skill.args-invalid")
+            unknown_script = call_tool(
+                "hek_skill_run",
+                {"path": str(root), "skill": "internal-troubleshoot", "script": "nope", "arguments": {}},
+            )
+            self.assertEqual(unknown_script["error_code"], "skill.script-unknown")
+
+            # write risk requires Desktop session and confirmation (two-phase)
+            with mock.patch.dict("os.environ", {}, clear=False):
+                import os as _os
+
+                _os.environ.pop("HEK_DESKTOP_SESSION_ID", None)
+                _os.environ.pop("HEK_DESKTOP_SESSION_TOKEN", None)
+                manual = call_tool(
+                    "hek_skill_run",
+                    {"path": str(root), "skill": "internal-troubleshoot", "script": "write_it", "arguments": {"value": "a"}},
+                )
+            self.assertEqual(manual["error_code"], "desktop.channel-unavailable")
+            self.assertFalse(marker.exists())
+            session = desktop_requests.create_desktop_session(root, kind="workspace")
+            with mock.patch.dict("os.environ", dict(session["env"]), clear=False):
+                pending = call_tool(
+                    "hek_skill_run",
+                    {"path": str(root), "skill": "internal-troubleshoot", "script": "write_it", "arguments": {"value": "a"}},
+                )
+                self.assertEqual(pending["status"], "ok", pending.get("errors"))
+                self.assertEqual(pending["data"]["status"], "pending")
+                self.assertTrue(pending["data"]["requires_approval"])
+                request_id = pending["data"]["request_id"]
+                self.assertFalse(marker.exists())
+                desktop_requests.decide_request(
+                    root,
+                    request_id,
+                    "answered",
+                    result={"kind": "confirm", "confirmed": True},
+                    actor="desktop-gui",
+                )
+                confirmed = call_tool(
+                    "hek_skill_run",
+                    {
+                        "path": str(root),
+                        "skill": "internal-troubleshoot",
+                        "script": "write_it",
+                        "arguments": {"value": "a"},
+                        "approval_request_id": request_id,
+                    },
+                )
+                self.assertEqual(confirmed["status"], "ok", confirmed.get("errors"))
+                self.assertEqual(marker.read_text(encoding="utf-8"), "a")
+                replay = call_tool(
+                    "hek_skill_run",
+                    {
+                        "path": str(root),
+                        "skill": "internal-troubleshoot",
+                        "script": "write_it",
+                        "arguments": {"value": "a"},
+                        "approval_request_id": request_id,
+                    },
+                )
+                self.assertEqual(replay["error_code"], "skill.approval-invalid")
+            desktop_requests.end_desktop_session(session["session_id"])
+
+            # disabling the skill hides it from list/read/run
+            disable_plan = skill_service.skill_set_enabled_plan(
+                scope="global",
+                skill="internal-troubleshoot",
+                enabled=False,
+            )
+            self.assertEqual(skill_service.skill_set_enabled_apply(disable_plan["plan_id"], confirm=True)["status"], "ok")
+            listing2 = call_tool("hek_skill_list", {"path": str(root)})
+            self.assertNotIn("internal-troubleshoot", [item["name"] for item in listing2["data"]["skills"]])
+            disabled_read = call_tool(
+                "hek_skill_read",
+                {"skill": "internal-troubleshoot", "path": "SKILL.md", "project_root": str(root)},
+            )
+            self.assertEqual(disabled_read["error_code"], "skill.disabled")
+            disabled_run = call_tool(
+                "hek_skill_run",
+                {"path": str(root), "skill": "internal-troubleshoot", "script": "query_db", "arguments": {"value": "x"}},
+            )
+            self.assertEqual(disabled_run["error_code"], "skill.disabled")
 
     def test_knowledge_tools_confirm_gates(self) -> None:
         with tempfile.TemporaryDirectory() as directory, isolated_env():

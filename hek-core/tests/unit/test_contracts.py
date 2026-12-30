@@ -40,6 +40,7 @@ class ContractTests(unittest.TestCase):
             "workspace-brief.v1",
             "init-preset.v1",
             "requirement-draft.v1",
+            "skill-pack.v1",
         ):
             self.assertIn(name, schemas)
 
@@ -66,6 +67,55 @@ class ContractTests(unittest.TestCase):
         with self.assertRaises(ContractError):
             ensure_valid("identity.v2", {"schema_version": 99})
         self.assertTrue(validate("gate-report.v1", {"schema_version": 99}))
+
+    def test_skill_pack_schema_and_dynamic_schema_validation(self) -> None:
+        from hek_core.contracts import validate_against_schema
+
+        manifest = {
+            "schema_version": 1,
+            "name": "internal-troubleshoot",
+            "version": "1.0.0",
+            "description": "Troubleshoot with DB and log scripts",
+            "entry": "SKILL.md",
+            "scripts": [
+                {
+                    "id": "query_db",
+                    "path": "scripts/query_db.py",
+                    "runtime": "python",
+                    "args_schema": {
+                        "type": "object",
+                        "properties": {"sql": {"type": "string"}},
+                        "required": ["sql"],
+                        "additionalProperties": False,
+                    },
+                    "timeout_seconds": 30,
+                    "risk": "read",
+                    "env_required": ["TROUBLE_DB_DSN"],
+                }
+            ],
+            "actions": [
+                {
+                    "id": "investigate",
+                    "kind": "prompt",
+                    "labels": {"title": {"en": "Troubleshoot"}, "description": {"en": "Investigate"}},
+                    "icon": "bug_report",
+                    "order": 30,
+                    "prompt": {"en": "Investigate with {project_name}"},
+                    "reference": "references/runbook.md",
+                    "when": {"project_markers": ["openspec"], "agent": ["claude"], "language": ["en"]},
+                }
+            ],
+        }
+        self.assertEqual(validate("skill-pack.v1", manifest), [])
+        self.assertTrue(validate("skill-pack.v1", dict(manifest, unexpected=True)))
+        self.assertTrue(validate("skill-pack.v1", dict(manifest, schema_version=2)))
+        bad_script = dict(manifest, scripts=[dict(manifest["scripts"][0], runtime="shell")])
+        self.assertTrue(validate("skill-pack.v1", bad_script))
+        bad_kind = dict(manifest, actions=[dict(manifest["actions"][0], kind="run")])
+        self.assertTrue(validate("skill-pack.v1", bad_kind))
+        args_schema = manifest["scripts"][0]["args_schema"]
+        self.assertEqual(validate_against_schema(args_schema, {"sql": "select 1"}), [])
+        self.assertTrue(validate_against_schema(args_schema, {"sql": 1, "extra": True}))
 
     def test_diagnostic_validation_matches_model(self) -> None:
         diagnostic = Diagnostic("identity.missing", "blocked", "missing identity", area="identity").to_dict()

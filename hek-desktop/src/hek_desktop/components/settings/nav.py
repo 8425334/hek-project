@@ -14,6 +14,7 @@ SECTION_KEYS = (
     "settings.section_workspace",
     "settings.section_gates",
     "settings.section_knowledge",
+    "settings.section_skills",
 )
 
 

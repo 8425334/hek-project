@@ -42,6 +42,7 @@ _ALLOWED_EVENT_KEYS = {
     "ok",
     "action_id",
     "action_label",
+    "action_icon",
     "operation",
     "kind",
     "resolved",
@@ -107,6 +108,15 @@ def _clean_event(event: dict[str, Any]) -> dict[str, Any]:
     return cleaned
 
 
+def _normalize_permission_mode(value: Any) -> str:
+    text = str(value or "").strip().lower().replace("_", "-")
+    if text.startswith("--"):
+        text = text[2:]
+    if text in ("approve-all", "approve-reads", "deny-all"):
+        return text
+    return "approve-all"
+
+
 def _normalize_conversation(raw: Any) -> dict[str, Any] | None:
     if not isinstance(raw, dict):
         return None
@@ -130,6 +140,7 @@ def _normalize_conversation(raw: Any) -> dict[str, Any] | None:
         "project_path": str(raw.get("project_path") or "")[:1024],
         "project_name": str(raw.get("project_name") or "")[:200],
         "workspace_id": str(raw.get("workspace_id") or "")[:128],
+        "permission_mode": _normalize_permission_mode(raw.get("permission_mode")),
         "events": events,
     }
 

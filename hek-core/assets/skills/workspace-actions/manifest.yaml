@@ -1,0 +1,36 @@
+schema_version: 1
+name: workspace-actions
+version: 1.0.0
+description: Built-in HEK workbench auxiliary actions for workspace chat
+entry: SKILL.md
+actions:
+  - id: requirement_create
+    kind: prompt
+    labels:
+      title_i18n_key: workspace.chat.aux_requirement_create
+      description_i18n_key: workspace.chat.aux_requirement_create_desc
+    icon: add_task
+    order: 10
+    prompt:
+      i18n_key: workspace.chat.prompt_requirement_create
+    reference: references/requirement-create.md
+  - id: requirement_explore
+    kind: prompt
+    labels:
+      title_i18n_key: workspace.chat.aux_requirement_explore
+      description_i18n_key: workspace.chat.aux_requirement_explore_desc
+    icon: explore
+    order: 20
+    prompt:
+      i18n_key: workspace.chat.prompt_requirement_explore
+    reference: references/requirement-explore.md
+  - id: code_analysis
+    kind: prompt
+    labels:
+      title_i18n_key: workspace.chat.aux_code_analysis
+      description_i18n_key: workspace.chat.aux_code_analysis_desc
+    icon: code
+    order: 30
+    prompt:
+      i18n_key: workspace.chat.prompt_code_analysis
+    reference: references/code-analysis.md

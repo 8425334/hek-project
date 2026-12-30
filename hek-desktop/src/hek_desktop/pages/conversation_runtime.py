@@ -14,7 +14,7 @@ from typing import Any, Callable
 
 from ..services.tool_call_filter import should_hide_tool_call, visible_tool_labels
 
-CHAT_EVENT_TYPES = ("user", "agent", "error")
+CHAT_EVENT_TYPES = ("user", "agent", "error", "progress")
 _NOISE_LINE_RE = re.compile(r"(?m)^\s*\[(?:status|tool)\][^\n]*\n?")
 
 
@@ -60,6 +60,8 @@ class ConversationDock:
             if not isinstance(item, dict):
                 continue
             event = dict(item)
+            if event.get("type") == "progress":
+                continue
             if event.get("type") == "stream":
                 event["text"] = clean_stream_text(str(event.get("text") or ""))
                 if not event["text"]:
@@ -85,6 +87,7 @@ class ConversationDock:
         self._agent_name = str(agent_name or "")
         self._permission_mode = str(permission_mode or "approve-all")
         self._stream_event: dict[str, Any] | None = None
+        self._progress_event: dict[str, Any] | None = None
         self._on_change = on_change
 
     def set_on_change(self, callback: Callable[[], None] | None) -> None:
@@ -105,8 +108,12 @@ class ConversationDock:
         return [dict(item) for item in self._events]
 
     def snapshot_events(self) -> list[dict[str, Any]]:
-        """Return the authoritative full event log of this conversation."""
-        return [dict(item) for item in self._events]
+        """Return persisted events (transient progress blocks are excluded)."""
+        return [
+            dict(item)
+            for item in self._events
+            if str(item.get("type") or "") != "progress"
+        ]
 
     @property
     def busy(self) -> bool:
@@ -273,6 +280,65 @@ class ConversationDock:
         if self._stream_event is not None:
             self._stream_event["live"] = False
         self._notify_change()
+
+    # ── transient assistant progress (spinner + thinking typewriter) ───────
+    def start_agent_progress(self, agent_name: str = "") -> None:
+        self._remove_progress_event()
+        event = {
+            "type": "progress",
+            "id": f"progress-{len(self._events) + 1}",
+            "agent": str(agent_name or self._agent_name),
+            "text": "",
+            "live": True,
+        }
+        self._events.append(event)
+        self._progress_event = event
+        if self._ui is not None:
+            try:
+                self._ui.append_event(dict(event))
+            except RuntimeError:
+                self._ui = None
+        self._notify_change()
+
+    def set_agent_progress(self, text: str) -> None:
+        payload = str(text or "")
+        event = self._progress_event
+        if event is None:
+            return
+        if str(event.get("text") or "") == payload:
+            return
+        event["text"] = payload
+        if self._ui is not None:
+            setter = getattr(self._ui, "set_agent_progress", None)
+            if callable(setter):
+                try:
+                    setter(payload)
+                except RuntimeError:
+                    self._ui = None
+        self._notify_change()
+
+    def finish_agent_progress(self) -> None:
+        if self._progress_event is None and not any(
+            str(item.get("type") or "") == "progress" for item in self._events
+        ):
+            return
+        self._remove_progress_event()
+        if self._ui is not None:
+            remover = getattr(self._ui, "remove_agent_progress", None)
+            if callable(remover):
+                try:
+                    remover()
+                except RuntimeError:
+                    self._ui = None
+        self._notify_change()
+
+    def _remove_progress_event(self) -> None:
+        self._events = [
+            item
+            for item in self._events
+            if str(item.get("type") or "") != "progress"
+        ]
+        self._progress_event = None
 
 
 __all__ = ["CHAT_EVENT_TYPES", "ConversationDock", "chat_events", "clean_stream_text"]

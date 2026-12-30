@@ -3,13 +3,14 @@
 Conversations are stored in one global store and each carries its working
 project (``project_path`` / ``project_name`` / ``workspace_id``). The sidebar
 groups history by project, while the new-conversation dialog picks the working
-project for each conversation.
+project for each conversation or uses the default workspace.
 """
 
 from __future__ import annotations
 
 import os
 import uuid
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -22,11 +23,15 @@ from ..async_task import AsyncTaskSignals, submit
 from .workspace_chat_page import WorkspaceChatPage
 from ..components.confirm_dialog import ConfirmDialog
 from ..components.lifecycle import NewConversationDialog
-from ..i18n import tr
+from ..i18n import current_language, language_manager, tr
 from ..services import agent_runtime
 from ..services.agent_cli import AGENT_LABELS, agent_label
 from ..services.agent_language import append_agent_language_instruction
 from ..services.agent_selection_service import AgentSelectionService
+from ..services.chat_actions_service import (
+    ChatActionsService,
+    resolve_action_descriptors,
+)
 from ..services.conversation_store import ConversationStore, WORKBENCH_KEY
 from ..services.desktop_request_service import DesktopRequestService
 from ..services.markdown_service import (
@@ -43,11 +48,19 @@ def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _display_event_text(event: dict[str, Any]) -> str:
+    text = " ".join(str(event.get("text") or "").split())
+    label = " ".join(str(event.get("action_label") or "").split())
+    if label and text:
+        return f"[{label}] {text}"
+    return label or text
+
+
 def _conversation_title(events: list[dict[str, Any]]) -> str:
     for event in events:
         if not isinstance(event, dict) or event.get("type") != "user":
             continue
-        text = " ".join(str(event.get("text") or "").split())
+        text = _display_event_text(event)
         if text:
             return text if len(text) <= 48 else text[:47].rstrip() + "…"
     return ""
@@ -57,7 +70,11 @@ def _conversation_preview(events: list[dict[str, Any]]) -> str:
     for event in reversed(events):
         if not isinstance(event, dict) or event.get("type") not in ("user", "agent"):
             continue
-        text = " ".join(str(event.get("text") or "").split())
+        text = (
+            _display_event_text(event)
+            if event.get("type") == "user"
+            else " ".join(str(event.get("text") or "").split())
+        )
         if text:
             return text if len(text) <= 72 else text[:71].rstrip() + "…"
     return ""
@@ -103,11 +120,16 @@ class WorkspaceChatController(QObject):
         conversation_store: ConversationStore | None = None,
         desktop_request_service: DesktopRequestService | None = None,
         selection_service: AgentSelectionService | None = None,
+        chat_actions_service: ChatActionsService | None = None,
+        default_workspace_provider: Callable[[], dict[str, str]] | None = None,
     ) -> None:
         super().__init__(parent_widget)
+        self._default_workspace_provider = default_workspace_provider
+        self._default_workspace: dict[str, str] = {}
         self._dialog = dialog
         self._store = conversation_store or ConversationStore()
         self._selection = selection_service or AgentSelectionService()
+        self._chat_actions_service = chat_actions_service or ChatActionsService()
         self._dock = dialog.chat_dock
         self._key = WORKBENCH_KEY
         self._bound = True
@@ -121,6 +143,7 @@ class WorkspaceChatController(QObject):
         self._root = ""
         self._pending_setup: dict[str, dict[str, str]] = {}
         self._ready_paths: set[str] = set()
+        self._project_agents: dict[str, str] = {}
         self._state: dict[str, Any] = self._store.load(self._key)
         self._ensure_active_conversation()
         self._enrich_legacy_projects()
@@ -150,6 +173,7 @@ class WorkspaceChatController(QObject):
         dialog.workspace_refresh_requested.connect(self.refresh_session_insight)
         self._dock.auxiliary_action_requested.connect(self.on_auxiliary_action)
         self._dock.send_requested.connect(self._on_dock_send_requested)
+        self._dock.action_send_requested.connect(self._on_dock_action_send_requested)
         self._dock.quick_prompt_requested.connect(self._on_dock_send_requested)
         self._dock.stop_requested.connect(self._on_dock_stop_requested)
         self._dock.option_selected.connect(self._on_dock_option_selected)
@@ -181,6 +205,83 @@ class WorkspaceChatController(QObject):
         self._auto_gates_signals.failed.connect(self._on_auto_gates_failed)
         self._auto_gates_meta: dict[int, tuple[str, str]] = {}
         self._auto_gates_roots: set[str] = set()
+        self._aux_actions_seq = 0
+        self._aux_actions_signals = AsyncTaskSignals(self)
+        self._aux_actions_signals.finished.connect(self._on_auxiliary_actions_finished)
+        self._aux_actions_signals.failed.connect(self._on_auxiliary_actions_failed)
+        language_manager.language_changed.connect(self._on_language_changed)
+        self.refresh_auxiliary_actions()
+
+    # ── auxiliary actions (Skill-driven catalog) ──────────────────────────
+    def refresh_auxiliary_actions(self) -> None:
+        if not self._bound:
+            return
+        self._aux_actions_seq += 1
+        seq = self._aux_actions_seq
+        root = self._root
+        locale = current_language()
+        agent_id = ""
+        if self._agent is not None:
+            agent_id = str(
+                self._agent.selected_agent_id or self._agent.agent_id() or ""
+            )
+        context = {
+            "root": root,
+            "project": self.active_project_name(),
+            "project_name": self.active_project_name(),
+            "workspace": self._workspace_name or self._workspace_id,
+            "agent": agent_id,
+            "language": locale,
+        }
+        service = self._chat_actions_service
+        submit(
+            seq,
+            lambda: service.catalog(root, locale=locale, context=context),
+            self._aux_actions_signals,
+        )
+
+    def _on_auxiliary_actions_finished(self, seq: int, payload: object) -> None:
+        if seq != self._aux_actions_seq or not self._bound:
+            return
+        if not isinstance(payload, dict) or payload.get("status") != "ok":
+            self._report_auxiliary_load_failure(payload)
+            return
+        try:
+            descriptors = resolve_action_descriptors(
+                payload,
+                locale=current_language(),
+                translate=tr,
+            )
+        except Exception:  # noqa: BLE001 - keep previous actions on resolution errors
+            self._report_auxiliary_load_failure(payload)
+            return
+        self._dock.set_auxiliary_actions(descriptors)
+
+    def _on_auxiliary_actions_failed(self, seq: int, error: object) -> None:
+        if seq != self._aux_actions_seq or not self._bound:
+            return
+        self._report_auxiliary_load_failure(error)
+
+    def _report_auxiliary_load_failure(self, payload: object) -> None:
+        detail = ""
+        if isinstance(payload, dict):
+            errors = payload.get("errors")
+            if isinstance(errors, list) and errors:
+                detail = str(errors[0])
+            elif payload.get("error_code"):
+                detail = str(payload.get("error_code"))
+        elif payload is not None:
+            detail = str(payload)
+        message = tr("workspace.chat.auxiliary_load_failed")
+        if detail:
+            message = f"{message}: {detail}"
+        try:
+            self.status_message.emit(message, 5000)
+        except Exception:  # noqa: BLE001 - status reporting is best-effort
+            pass
+
+    def _on_language_changed(self, *_args: object) -> None:
+        self.refresh_auxiliary_actions()
 
     # ── accessors ─────────────────────────────────────────────────────────
     @property
@@ -551,6 +652,24 @@ class WorkspaceChatController(QObject):
             return
         self._agent.send(str(text or ""))
 
+    def _on_dock_action_send_requested(
+        self,
+        action_id: str,
+        action_label: str,
+        action_icon: str,
+        user_text: str,
+        agent_message: str,
+    ) -> None:
+        if not self._bound or self._agent is None:
+            return
+        self._agent.send(
+            str(user_text or ""),
+            action_id=str(action_id or ""),
+            action_label=str(action_label or ""),
+            action_icon=str(action_icon or ""),
+            agent_message=str(agent_message or ""),
+        )
+
     def _on_dock_stop_requested(self) -> None:
         if not self._bound or self._agent is None:
             return
@@ -575,6 +694,22 @@ class WorkspaceChatController(QObject):
                 pass
         self._ui_session_id = ""
 
+    @staticmethod
+    def _is_project_initialized(root: str) -> bool:
+        candidate = str(root or "").strip()
+        if not candidate:
+            return False
+        try:
+            return (Path(candidate) / ".hek" / "VERSION").is_file()
+        except OSError:
+            return False
+
+    def _remember_project_agent(self, path: str, agent_id: str) -> None:
+        key = _path_key(path)
+        candidate = str(agent_id or "").strip().lower()
+        if key and candidate in AGENT_LABELS:
+            self._project_agents[key] = candidate
+
     def agent_for_project(self, path: str) -> str:
         """Return the pending Agent choice for ``path`` during preflight."""
         key = _path_key(path)
@@ -585,6 +720,27 @@ class WorkspaceChatController(QObject):
                 agent = str(entry.get("agent") or "").strip().lower()
                 if agent in AGENT_LABELS:
                     return agent
+        if not self._is_project_initialized(path):
+            remembered = self._project_agents.get(key, "")
+            if remembered in AGENT_LABELS:
+                return remembered
+            if self._agent is not None and _path_key(self._root) == key:
+                selected = str(self._agent.selected_agent_id or "").strip().lower()
+                if selected in AGENT_LABELS:
+                    return selected
+        for conversation in self._conversations_list():
+            if not isinstance(conversation, dict):
+                continue
+            if _path_key(str(conversation.get("project_path") or "")) != key:
+                continue
+            session = self._sessions.get(str(conversation.get("id") or ""))
+            if session is None:
+                continue
+            selected = str(
+                session["controller"].selected_agent_id or ""
+            ).strip().lower()
+            if selected in AGENT_LABELS:
+                return selected
         return ""
 
     def notify_project_ready(self, path: str) -> None:
@@ -615,8 +771,16 @@ class WorkspaceChatController(QObject):
             return
         if not _same_path(self.active_project_path(), path):
             return
-        self._pending_setup.pop(active_id, None)
         agent_id = str(entry.get("agent") or "").strip().lower()
+        if agent_id in AGENT_LABELS:
+            self._remember_project_agent(path, agent_id)
+        if not self._is_project_initialized(path):
+            # HEK has not been initialized yet: keep the queued setup and run
+            # preflight with the chosen Agent instead of failing the selection
+            # transaction ("project is not initialized with HEK").
+            self.agent_selected.emit(agent_id if agent_id in AGENT_LABELS else "")
+            return
+        self._pending_setup.pop(active_id, None)
         if agent_id in AGENT_LABELS:
             self._apply_configured_agent(agent_id, path)
         message = str(entry.get("message") or "")
@@ -746,8 +910,10 @@ class WorkspaceChatController(QObject):
         self._sessions.clear()
         self._ui_session_id = ""
         self._agent = None
+        self._project_agents.clear()
         self._insight_seq += 1
         self._auto_gates_seq += 1
+        self._aux_actions_seq += 1
         self._auto_gates_meta.clear()
         self._auto_gates_roots.clear()
         self._bound = False
@@ -964,6 +1130,23 @@ class WorkspaceChatController(QObject):
         project_name = self.active_project_name()
         context = project_name or tr("workspace.chat.unassigned_group")
         self._dock.set_context(context)
+        self.refresh_auxiliary_actions()
+
+    def refresh_default_workspace(self) -> dict[str, str]:
+        """Refresh the resolved default workspace offered on conversation creation."""
+        provider = self._default_workspace_provider
+        if provider is not None:
+            try:
+                info = provider()
+            except Exception:  # noqa: BLE001 - default workspace is best-effort
+                info = {}
+            if isinstance(info, dict):
+                self._default_workspace = info
+        self._new_dialog.set_default_workspace(
+            str(self._default_workspace.get("path") or ""),
+            str(self._default_workspace.get("name") or ""),
+        )
+        return dict(self._default_workspace)
 
     def new_conversation(self) -> None:
         """Open the Agent configuration dialog before creating a conversation."""
@@ -977,13 +1160,9 @@ class WorkspaceChatController(QObject):
     def _prepare_new_dialog(self) -> None:
         """Fill the dialog with known projects, runnable agents and defaults."""
         self._new_dialog.set_projects(self._projects)
+        self.refresh_default_workspace()
         self._new_dialog.set_hek_version(getattr(self._dialog, "_hek_version", ""))
-        default_path = (
-            self.active_project_path()
-            or self._selected_path
-            or (self._projects[0]["path"] if self._projects else "")
-        )
-        self._new_dialog.set_project_path(default_path)
+        self._new_dialog.select_default_workspace()
         agents: list[dict[str, Any]] = []
         for agent_id, label in AGENT_LABELS.items():
             driver = str(
@@ -1000,13 +1179,20 @@ class WorkspaceChatController(QObject):
                     "id": str(agent_id),
                     "label": label,
                     "tag_key": tag_key,
-                    "enabled": driver != "unsupported",
+                    # Every managed agent can be selected for the project; the
+                    # driver tag only communicates whether chat runtime is
+                    # currently available, it must not block choosing an agent.
+                    "enabled": True,
                 }
             )
         self._new_dialog.set_agents(agents)
-        self._new_dialog.select_agent(
-            self._agent.selected_agent_id or self._agent.agent_id()
+        default_agent = (
+            self.agent_for_project(str(self._default_workspace.get("path") or ""))
+            or self.agent_for_project(self.active_project_path())
+            or (self._agent.selected_agent_id if self._agent is not None else "")
+            or (self._agent.agent_id() if self._agent is not None else "")
         )
+        self._new_dialog.select_agent(default_agent)
         self._new_dialog.set_permission_mode(self._dock.permission_mode)
         self._new_dialog.prompt_edit.clear()
         self._new_dialog.set_error("")
@@ -1032,9 +1218,22 @@ class WorkspaceChatController(QObject):
     def _apply_configured_agent(self, agent_id: str, root: str) -> None:
         """Pin the chosen Agent and normalize its HEK MCP configuration."""
         previous = self._agent.selected_agent_id or self._agent.agent_id()
+        self._remember_project_agent(root, agent_id)
         self._agent.set_selected_agent(agent_id)
         self._sync_dock_context()
         if agent_id == previous or not root:
+            return
+        if not self._is_project_initialized(root):
+            # Choosing an Agent before HEK exists is valid: keep the choice and
+            # let preflight onboard the project with this Agent.
+            self.status_message.emit(
+                tr(
+                    "workspace.chat.agent_selected_pending_init",
+                    agent=agent_label(agent_id),
+                ),
+                6000,
+            )
+            self.agent_selected.emit(agent_id)
             return
         self._agent_seq += 1
         seq = self._agent_seq
@@ -1050,7 +1249,11 @@ class WorkspaceChatController(QObject):
         """Create a conversation with the confirmed project, Agent and permission."""
         if not self._bound or not isinstance(config, dict):
             return
+        use_default = str(config.get("use_default_workspace") or "").lower() == "true"
         path = str(config.get("project_path") or "").strip()
+        if use_default or not path:
+            self.refresh_default_workspace()
+            path = str(self._default_workspace.get("path") or "").strip()
         if not path:
             self._new_dialog.set_error(tr("workspace.chat.new_project_required"))
             return
@@ -1060,8 +1263,20 @@ class WorkspaceChatController(QObject):
         self._save_current()
         conversation = self._new_conversation_record()
         conversation["project_path"] = path
-        conversation["project_name"] = self._project_name_for(path) or Path(path).name
-        conversation["workspace_id"] = self._workspace_id_for(path) or self._workspace_id
+        if use_default:
+            conversation["project_name"] = (
+                str(self._default_workspace.get("name") or "")
+                or self._project_name_for(path)
+                or Path(path).name
+            )
+            conversation["workspace_id"] = (
+                str(self._default_workspace.get("workspace_id") or "")
+                or self._workspace_id_for(path)
+                or self._workspace_id
+            )
+        else:
+            conversation["project_name"] = self._project_name_for(path) or Path(path).name
+            conversation["workspace_id"] = self._workspace_id_for(path) or self._workspace_id
         conversation["permission_mode"] = permission_mode
         self._conversations_list().insert(0, conversation)
         self._state["active_id"] = conversation["id"]
@@ -1072,6 +1287,8 @@ class WorkspaceChatController(QObject):
             "message": message,
             "agent": agent_id if agent_id in AGENT_LABELS else "",
         }
+        if agent_id in AGENT_LABELS:
+            self._remember_project_agent(path, agent_id)
         if not self._is_known_project(path):
             self.project_directory_selected.emit(path)
         self._persist_state()
@@ -1197,11 +1414,24 @@ class WorkspaceChatController(QObject):
         if candidate == previous:
             self._agent.set_selected_agent(candidate)
             return
+        root = self._root
+        if not self._is_project_initialized(root):
+            self._remember_project_agent(root, candidate)
+            self._agent.set_selected_agent(candidate)
+            self._sync_dock_context()
+            self.status_message.emit(
+                tr(
+                    "workspace.chat.agent_selected_pending_init",
+                    agent=agent_label(candidate),
+                ),
+                6000,
+            )
+            self.agent_selected.emit(candidate)
+            return
         self._agent_seq += 1
         seq = self._agent_seq
         self._dialog.set_agent_selection_busy(True)
         self._agent.stop(silent=True)
-        root = self._root
         expected = previous
 
         def work() -> dict[str, Any]:
@@ -1220,12 +1450,14 @@ class WorkspaceChatController(QObject):
             errors = payload.get("errors") if isinstance(payload, dict) else None
             detail = "; ".join(str(item) for item in errors or []) if errors else tr("common.unknown_error")
             self._dialog.select_agent(previous)
+            self._remember_project_agent(self._root, previous)
             self.status_message.emit(
                 tr("workspace.chat.agent_select_failed", error=detail), 6000
             )
             return
         agent_id = str(payload.get("agent") or self._dialog.current_agent_id())
         self._agent.set_selected_agent(agent_id)
+        self._remember_project_agent(self._root, agent_id)
         self._sync_dock_context()
         self.status_message.emit(
             tr("workspace.chat.agent_selected", agent=agent_label(agent_id)), 6000
@@ -1238,6 +1470,7 @@ class WorkspaceChatController(QObject):
         self._dialog.set_agent_selection_busy(False)
         previous = self._agent.selected_agent_id or self._agent.agent_id()
         self._dialog.select_agent(previous)
+        self._remember_project_agent(self._root, previous)
         self.status_message.emit(
             tr("workspace.chat.agent_select_failed", error=str(error) or tr("common.unknown_error")),
             6000,
@@ -1361,7 +1594,7 @@ class WorkspaceChatController(QObject):
                 continue
             kind = event.get("type")
             if kind == "user":
-                text = str(event.get("text") or "").strip()
+                text = _display_event_text(event)
                 if text:
                     lines.append(f"User: {text}")
             elif kind == "agent":

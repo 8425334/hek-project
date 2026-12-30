@@ -1,10 +1,10 @@
 """Agent configuration dialog shown before creating a workbench conversation.
 
-Clicking "New conversation" opens this modal dialog so the user chooses the
-working project, Agent, permission mode and an optional first message before
-any conversation record is created. The component only emits intent signals;
-the workbench controller owns project registration, Agent transactions and
-session lifecycle.
+Clicking "New conversation" opens this modal dialog so the user can choose a
+working project (or keep the default workspace), Agent, permission mode and an
+optional first message before any conversation record is created. The component
+only emits intent signals; the workbench controller owns project registration,
+Agent transactions and session lifecycle.
 """
 
 from __future__ import annotations
@@ -43,6 +43,7 @@ from ...ui.style import (
 from ...ui.widgets import MaterialComboBox
 
 _BROWSE_VALUE = "__browse__"
+_DEFAULT_WORKSPACE_VALUE = "__default_workspace__"
 _PERMISSION_MODES = (
     ("approve-all", "workflow.agent.permission_mode_approve_all", "workspace.chat.new_permission_approve_all_desc"),
     ("approve-reads", "workflow.agent.permission_mode_approve_reads", "workspace.chat.new_permission_approve_reads_desc"),
@@ -102,6 +103,9 @@ class NewConversationDialog(QDialog):
         self._permission_widgets: dict[str, dict[str, Any]] = {}
         self._project_path = ""
         self._project_ready = True
+        self._default_workspace_path = ""
+        self._default_workspace_name = ""
+        self._use_default_workspace = True
         self._hek_version = ""
         self._agent_id = ""
         self._permission_mode = "approve-all"
@@ -154,7 +158,7 @@ class NewConversationDialog(QDialog):
         scroll.setWidget(content)
         root.addWidget(scroll, 1)
 
-        # Working project (required)
+        # Working project (defaults to the active/default workspace)
         self.project_label = self._make_field_label(content)
         body.addWidget(self.project_label)
         project_row = QHBoxLayout()
@@ -293,14 +297,35 @@ class NewConversationDialog(QDialog):
         divider.setFixedHeight(1)
         return divider
 
+    def _effective_project_path(self) -> str:
+        """Return the path that will be bound when creating the conversation."""
+        if self._use_default_workspace:
+            return str(self._default_workspace_path or "")
+        return str(self._project_path or "")
+
     def config(self) -> dict[str, str]:
         """Return the selected conversation configuration."""
         return {
-            "project_path": str(self._project_path or ""),
+            "project_path": self._effective_project_path(),
+            "use_default_workspace": "true" if self._use_default_workspace else "false",
             "agent_id": str(self._agent_id or ""),
             "permission_mode": str(self._permission_mode or "approve-all"),
             "initial_message": str(self.prompt_edit.toPlainText() or "").strip(),
         }
+
+    def set_default_workspace(self, path: str, name: str = "") -> None:
+        """Set the resolved default workspace used by the default option."""
+        self._default_workspace_path = str(path or "")
+        self._default_workspace_name = str(name or "")
+        self._sync_state()
+
+    def select_default_workspace(self) -> None:
+        """Select the default workspace option without forcing a project choice."""
+        self._use_default_workspace = True
+        self._project_path = ""
+        self._error = ""
+        self.project_combo.setCurrentIndex(0)
+        self._sync_state()
 
     def set_projects(self, projects: list[dict[str, str]]) -> None:
         """Populate known working projects, preserving the current selection."""
@@ -310,11 +335,14 @@ class NewConversationDialog(QDialog):
             if isinstance(item, dict) and str(item.get("path") or "")
         ]
         folder_icon = material_icon("folder_open", M3["workspace_muted"], 16)
+        default_icon = material_icon("workspaces", M3["workspace_muted"], 16)
         self.project_combo.blockSignals(True)
         try:
             self.project_combo.clear()
             self.project_combo.addItem(
-                tr("workspace.chat.new_project_placeholder"), ""
+                QIcon(default_icon),
+                tr("workspace.chat.new_default_workspace"),
+                _DEFAULT_WORKSPACE_VALUE,
             )
             seen: set[str] = set()
             for item in self._projects:
@@ -326,7 +354,10 @@ class NewConversationDialog(QDialog):
                 name = str(item.get("name") or Path(path).name or path)
                 self.project_combo.addItem(QIcon(folder_icon), name, path)
             self.project_combo.addItem(tr("workspace.chat.new_browse"), _BROWSE_VALUE)
-            self._select_project_combo(self._project_path)
+            if self._use_default_workspace:
+                self.project_combo.setCurrentIndex(0)
+            else:
+                self._select_project_combo(self._project_path)
         finally:
             self.project_combo.blockSignals(False)
         self._sync_state()
@@ -338,7 +369,11 @@ class NewConversationDialog(QDialog):
 
     def set_project_path(self, path: str) -> None:
         """Select a project, including a directory picked by the user."""
-        self._select_project_combo(str(path or ""))
+        raw = str(path or "")
+        if not raw or raw == _DEFAULT_WORKSPACE_VALUE:
+            self.select_default_workspace()
+            return
+        self._select_project_combo(raw)
         self._sync_state()
 
     def set_agents(self, agents: list[dict[str, Any]]) -> None:
@@ -391,10 +426,10 @@ class NewConversationDialog(QDialog):
             row_layout.addWidget(name, 1)
             row_layout.addWidget(tag, 0)
             row.clicked.connect(lambda aid=agent_id: self.select_agent(aid))
-            enabled = bool(item.get("enabled", True))
-            row.setEnabled(enabled)
-            if not enabled:
-                row.setCursor(Qt.CursorShape.ArrowCursor)
+            # Every managed agent stays selectable; config-only agents still
+            # carry their tag so the runtime limitation stays visible.
+            row.setEnabled(True)
+            if not bool(item.get("enabled", True)):
                 row.setToolTip(tr("workspace.chat.new_agent_disabled_tip"))
             self.agent_list_layout.addWidget(row)
             self._agent_widgets[agent_id] = {
@@ -488,14 +523,21 @@ class NewConversationDialog(QDialog):
     # ── internals ─────────────────────────────────────────────────────────
     def _select_project_combo(self, path: str) -> None:
         target = str(path or "")
-        index = self.project_combo.findData(target) if target else -1
-        if index < 0 and target and target != _BROWSE_VALUE:
+        if not target or target == _DEFAULT_WORKSPACE_VALUE:
+            self._use_default_workspace = True
+            self._project_path = ""
+            self._project_ready = True
+            self.project_combo.setCurrentIndex(0)
+            return
+        index = self.project_combo.findData(target)
+        if index < 0 and target != _BROWSE_VALUE:
             folder_icon = material_icon("folder_open", M3["workspace_muted"], 16)
             self.project_combo.addItem(
                 QIcon(folder_icon), Path(target).name or target, target
             )
             index = self.project_combo.findData(target)
         self.project_combo.setCurrentIndex(index if index >= 0 else 0)
+        self._use_default_workspace = False
         self._project_path = str(self.project_combo.currentData() or "")
         known = any(
             os.path.normcase(os.path.normpath(str(item.get("path") or "")))
@@ -545,66 +587,83 @@ class NewConversationDialog(QDialog):
     def _on_project_index_changed(self, _index: int) -> None:
         data = self.project_combo.currentData()
         if data == _BROWSE_VALUE:
-            previous = self._project_path
-            self._select_project_combo(previous)
+            previous = self._effective_project_path()
+            self.select_default_workspace() if not previous else self.set_project_path(previous)
             self.browse_requested.emit()
             return
         self._error = ""
-        self._project_path = str(data or "")
-        known = any(
-            os.path.normcase(os.path.normpath(str(item.get("path") or "")))
-            == os.path.normcase(os.path.normpath(self._project_path))
-            for item in self._projects
-        )
-        self._project_ready = known
+        if data == _DEFAULT_WORKSPACE_VALUE:
+            self._use_default_workspace = True
+            self._project_path = ""
+            self._project_ready = True
+        else:
+            self._use_default_workspace = False
+            self._project_path = str(data or "")
+            known = any(
+                os.path.normcase(os.path.normpath(str(item.get("path") or "")))
+                == os.path.normcase(os.path.normpath(self._project_path))
+                for item in self._projects
+            )
+            self._project_ready = known
         self._sync_state()
 
     def _select_agent(self, agent_id: str) -> None:
         self.select_agent(agent_id)
 
     def _try_create(self) -> None:
-        if self._busy or not self._project_path:
+        if self._busy or not self._effective_project_path():
             return
         self.create_requested.emit(self.config())
 
     def _sync_state(self) -> None:
         """Synchronize inline hints, status dot and submit affordance."""
+        path = self._effective_project_path()
         self.project_combo.setProperty(
-            "needsProject", "true" if not self._project_path else "false"
+            "needsProject", "true" if not path else "false"
         )
         repolish(self.project_combo)
         if self._error:
             self.project_dot.setProperty("statusTone", "error")
             self.project_hint.setText(self._error)
             set_label_color(self.project_hint, M3["error"])
-        elif not self._project_path:
+        elif not path:
             self.project_dot.setProperty("statusTone", "info")
-            self.project_hint.setText(tr("workspace.chat.new_project_hint_empty"))
+            self.project_hint.setText(
+                tr("workspace.chat.new_default_workspace_hint_empty")
+                if self._use_default_workspace
+                else tr("workspace.chat.new_project_hint_empty")
+            )
             set_label_color(self.project_hint, M3["workspace_accent_ink"])
+        elif self._use_default_workspace:
+            self.project_dot.setProperty("statusTone", "ready")
+            self.project_hint.setText(
+                tr("workspace.chat.new_default_workspace_hint", path=path)
+            )
+            set_label_color(self.project_hint, M3["workspace_muted"])
         elif self._project_ready:
             self.project_dot.setProperty("statusTone", "ready")
             if self._hek_version:
                 self.project_hint.setText(
                     tr(
                         "workspace.chat.new_project_hint_version",
-                        path=self._project_path,
+                        path=path,
                         version=self._hek_version,
                     )
                 )
             else:
                 self.project_hint.setText(
-                    tr("workspace.chat.new_project_hint", path=self._project_path)
+                    tr("workspace.chat.new_project_hint", path=path)
                 )
             set_label_color(self.project_hint, M3["workspace_muted"])
         else:
             self.project_dot.setProperty("statusTone", "warning")
             self.project_hint.setText(
-                tr("workspace.chat.new_project_hint_pending", path=self._project_path)
+                tr("workspace.chat.new_project_hint_pending", path=path)
             )
             set_label_color(self.project_hint, M3["workspace_muted"])
         repolish(self.project_dot)
 
-        self.create_button.setEnabled(bool(self._project_path) and not self._busy)
+        self.create_button.setEnabled(bool(path) and not self._busy)
         self.create_button.setText(
             tr("workspace.chat.new_creating") if self._busy else tr("workspace.chat.new_create")
         )
@@ -615,7 +674,7 @@ class NewConversationDialog(QDialog):
         elif self._error:
             self.footer_hint.setText(tr("workspace.chat.new_error_footer_hint"))
             set_label_color(self.footer_hint, M3["error"])
-        elif not self._project_path:
+        elif not path:
             self.footer_hint.setText(tr("workspace.chat.new_project_required"))
         elif self.prompt_edit.toPlainText().strip():
             self.footer_hint.setText(tr("workspace.chat.new_prompt_send_hint"))
@@ -627,7 +686,11 @@ class NewConversationDialog(QDialog):
         self.title_label.setText(tr("workspace.chat.new_dialog_title"))
         self.close_button.setToolTip(tr("common.close"))
         self.close_button.setAccessibleName(tr("common.close"))
-        self.project_label.setText(tr("workspace.chat.new_project_label") + " *")
+        self.project_label.setText(tr("workspace.chat.new_project_label"))
+        if self.project_combo.count():
+            self.project_combo.setItemText(
+                0, tr("workspace.chat.new_default_workspace")
+            )
         self.browse_button.setText(tr("workspace.chat.new_browse"))
         self.browse_button.setIcon(
             material_icon("folder_open", M3["workspace_muted"], 16)

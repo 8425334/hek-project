@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hek-desktop"
-version = "2.0.190"
+version = "2.0.205"
 description = "HEK v2 Desktop (PySide6/Qt) for Windows and macOS"
 requires-python = ">=3.11"
 dependencies = [
@@ -16,7 +16,7 @@ dependencies = [
   "mdit-py-plugins>=0.4",
   "linkify-it-py>=2.0",
   "pygments>=2.17",
-  "hek-core>=2.0.119",
+  "hek-core>=2.0.121",
 ]
 
 [project.scripts]

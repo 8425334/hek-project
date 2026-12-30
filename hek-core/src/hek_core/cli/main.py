@@ -308,6 +308,149 @@ def check_legacy(path: str) -> str | None:
     return diag.message if diag else None
 
 
+def _skill_scope_root(args: argparse.Namespace) -> str | None:
+    return getattr(args, "path", None) if getattr(args, "scope", "global") == "project" else None
+
+
+def _print_skill_plan(payload: dict[str, Any]) -> None:
+    data = payload.get("data") or {}
+    print(f"{payload.get('operation')}: {payload.get('status')}")
+    if data.get("plan_id"):
+        print(f"plan_id: {data.get('plan_id')}")
+    preview = data.get("preview") or {}
+    if isinstance(preview, dict) and preview.get("name"):
+        target = preview.get("action_id") or preview.get("name")
+        print(f"target: {target} | scope: {preview.get('scope')} | version: {preview.get('version') or '-'}")
+    for line in _diagnostics_lines(data):
+        print(line)
+
+
+def cmd_skills_list(args: argparse.Namespace) -> int:
+    from ..engine.skills import catalog as skill_catalog
+
+    result = skill_catalog.list_skills(
+        _path(args),
+        include_disabled=bool(getattr(args, "all", False)),
+        locale=getattr(args, "locale", None) or "en",
+    )
+    payload = _envelope("skill.catalog", result)
+    if args.json:
+        _emit(payload, True)
+    else:
+        for skill in result.get("skills") or []:
+            print(
+                f"- {skill['name']} {skill['version']} [{skill['source']}] "
+                f"enabled={skill['enabled']} scripts={len(skill['scripts'])} actions={len(skill['actions'])}"
+            )
+        for line in _diagnostics_lines(result):
+            print(line)
+    return _exit_code(payload)
+
+
+def cmd_skills_import(args: argparse.Namespace) -> int:
+    from ..engine.skills import service as skill_service
+
+    scope = getattr(args, "scope", "global")
+    project_root = _skill_scope_root(args)
+    result = skill_service.skill_import_plan(
+        args.source,
+        scope,
+        project_root=project_root,
+        locale=getattr(args, "locale", None) or "en",
+    )
+    if result.get("status") == "preview" and getattr(args, "confirm", False):
+        apply_result = skill_service.skill_import_apply(
+            str(result.get("plan_id") or ""),
+            confirm=True,
+            scope=scope,
+            project_root=project_root,
+        )
+        payload = _envelope("skill.import.apply", apply_result)
+    else:
+        payload = _envelope("skill.import.plan", result)
+    if args.json:
+        _emit(payload, True)
+    elif payload.get("status") == "preview":
+        _print_skill_plan(payload)
+    else:
+        _print_skill_plan(payload)
+    return _exit_code(payload)
+
+
+def cmd_skills_apply(args: argparse.Namespace) -> int:
+    from ..engine.skills import service as skill_service
+
+    result = skill_service.skill_apply(
+        args.plan_id,
+        confirm=bool(getattr(args, "confirm", False)),
+        scope=getattr(args, "scope", "global"),
+        project_root=_skill_scope_root(args),
+    )
+    payload = _envelope("skill.apply", result)
+    if args.json:
+        _emit(payload, True)
+    else:
+        _print_skill_plan(payload)
+    return _exit_code(payload)
+
+
+def cmd_skills_remove(args: argparse.Namespace) -> int:
+    from ..engine.skills import service as skill_service
+
+    scope = getattr(args, "scope", "global")
+    project_root = _skill_scope_root(args)
+    result = skill_service.skill_remove_plan(
+        args.skill,
+        scope=scope,
+        project_root=project_root,
+    )
+    if result.get("status") == "preview" and getattr(args, "confirm", False):
+        apply_result = skill_service.skill_remove_apply(
+            str(result.get("plan_id") or ""),
+            confirm=True,
+            scope=scope,
+            project_root=project_root,
+        )
+        payload = _envelope("skill.remove.apply", apply_result)
+    else:
+        payload = _envelope("skill.remove.plan", result)
+    if args.json:
+        _emit(payload, True)
+    else:
+        _print_skill_plan(payload)
+    return _exit_code(payload)
+
+
+def cmd_skills_toggle(args: argparse.Namespace) -> int:
+    from ..engine.skills import service as skill_service
+
+    enabled = getattr(args, "skills_command", "") == "enable"
+    scope = getattr(args, "scope", "global")
+    project_root = _skill_scope_root(args)
+    result = skill_service.skill_set_enabled_plan(
+        scope=scope,
+        skill=getattr(args, "skill", None),
+        action_id=getattr(args, "action", None),
+        enabled=enabled,
+        project_root=project_root,
+    )
+    if result.get("status") == "preview" and getattr(args, "confirm", False):
+        apply_result = skill_service.skill_set_enabled_apply(
+            str(result.get("plan_id") or ""),
+            confirm=True,
+            scope=scope,
+            project_root=project_root,
+        )
+        payload = _envelope("skill.set-enabled.apply", apply_result)
+    else:
+        payload = _envelope("skill.set-enabled.plan", result)
+    if args.json:
+        _emit(payload, True)
+    else:
+        _print_skill_plan(payload)
+    return _exit_code(payload)
+
+
 def cmd_gates_explain(args: argparse.Namespace) -> int:
     try:
         data = gate_service.explain_gate(args.gate_id)
@@ -888,6 +1031,47 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true")
     p.set_defaults(handler=cmd_gates_explain)
     gates.set_defaults(handler=lambda args: _missing_subcommand(args, "gates"))
+
+    skills = sub.add_parser("skills", help="skill pack catalog, import and management")
+    skills_sub = skills.add_subparsers(dest="skills_command")
+    p = skills_sub.add_parser("list", help="list effective skills")
+    p.add_argument("--path", default=".")
+    p.add_argument("--all", action="store_true", help="include disabled installed skills")
+    p.add_argument("--locale", default=None)
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(handler=cmd_skills_list)
+    p = skills_sub.add_parser("import", help="plan (and optionally apply) a skill pack import/update")
+    p.add_argument("source")
+    p.add_argument("--scope", choices=["global", "project"], default="global")
+    p.add_argument("--path", default=None, help="project root for project scope")
+    p.add_argument("--confirm", action="store_true", help="apply the plan immediately after preview")
+    p.add_argument("--locale", default=None)
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(handler=cmd_skills_import)
+    p = skills_sub.add_parser("apply", help="apply a stored skill plan")
+    p.add_argument("--plan-id", required=True)
+    p.add_argument("--scope", choices=["global", "project"], default="global")
+    p.add_argument("--path", default=None, help="project root for project scope")
+    p.add_argument("--confirm", action="store_true")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(handler=cmd_skills_apply)
+    p = skills_sub.add_parser("remove", help="plan (and optionally apply) removing an imported skill")
+    p.add_argument("skill")
+    p.add_argument("--scope", choices=["global", "project"], default="global")
+    p.add_argument("--path", default=None, help="project root for project scope")
+    p.add_argument("--confirm", action="store_true")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(handler=cmd_skills_remove)
+    for command_name in ("enable", "disable"):
+        p = skills_sub.add_parser(command_name, help=f"{command_name} an imported skill or a single action")
+        p.add_argument("skill", nargs="?", default=None)
+        p.add_argument("--action", default=None, help="qualified action id (<skill>.<action>)")
+        p.add_argument("--scope", choices=["global", "project"], default="global")
+        p.add_argument("--path", default=None, help="project root for project scope")
+        p.add_argument("--confirm", action="store_true")
+        p.add_argument("--json", action="store_true")
+        p.set_defaults(handler=cmd_skills_toggle)
+    skills.set_defaults(handler=lambda args: _missing_subcommand(args, "skills"))
 
     ws = sub.add_parser("workspace", help="workspace federation operations")
     ws_sub = ws.add_subparsers(dest="ws_command")

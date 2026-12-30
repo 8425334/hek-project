@@ -205,25 +205,6 @@ def _build_app_qss_raw() -> str:
     QPushButton#agentSendButton[action="stop"]:hover {{
         background: {M3['error_hover']};
     }}
-    QFrame#agentAuxPopup {{
-        background: {M3['surface_container_lowest']};
-        border: 1px solid {M3['outline_variant']};
-        border-radius: 8px;
-    }}
-    QPushButton#agentAuxActionCard {{
-        background: {M3['surface_container_lowest']};
-        border: 1px solid {M3['outline_variant']};
-        border-radius: 6px;
-        padding: 0px;
-        text-align: left;
-    }}
-    QPushButton#agentAuxActionCard:hover {{
-        background: {M3['primary_container']};
-        border: 1px solid {M3['primary']};
-    }}
-    QPushButton#agentAuxActionCard:pressed {{
-        background: {M3['secondary_container']};
-    }}
     QFrame#agentAuxTag {{
         background: {M3['primary_container']};
         border: 1px solid {M3['primary']};
@@ -239,6 +220,89 @@ def _build_app_qss_raw() -> str:
     }}
     QFrame#agentComposer[focused="true"] {{
         border: 1px solid {M3['primary']};
+    }}
+    QWidget#agentActionBarHost {{
+        background: {M3['workspace_panel']};
+        border-top: 1px solid {M3['workspace_border']};
+    }}
+    QFrame#agentActionBarContent {{
+        background: transparent;
+        border: none;
+    }}
+    QWidget#agentActionListHost {{
+        background: transparent;
+        border: none;
+    }}
+    QPushButton#agentActionCategoryButton {{
+        background: transparent;
+        color: {M3['workspace_ink']};
+        border: 1px solid transparent;
+        border-radius: 6px;
+        padding: 3px 10px;
+        font-size: 12px;
+        text-align: left;
+    }}
+    QPushButton#agentActionCategoryButton:hover {{
+        background: {M3['workspace_subtle']};
+        border-color: {M3['workspace_border']};
+    }}
+    QPushButton#agentActionCategoryButton[expanded="true"] {{
+        background: {M3['primary_container']};
+        border-color: {M3['workspace_border_strong']};
+        color: {M3['workspace_accent_ink']};
+        font-weight: 600;
+    }}
+    QScrollArea#agentActionScroll {{
+        background: transparent;
+        border: none;
+    }}
+    QFrame#agentActionItemRow {{
+        background: {M3['workspace_panel']};
+        border: none;
+        border-left: 1px solid {M3['workspace_border']};
+        border-bottom: 1px solid {M3['workspace_border']};
+    }}
+    QFrame#agentActionItemRow:hover {{
+        background: {M3['workspace_subtle']};
+    }}
+    QFrame#agentActionItemRow[selected="true"] {{
+        background: {M3['primary_container']};
+    }}
+    QFrame#agentActionItemRow[enabled="false"],
+    QFrame#agentActionItemRow[enabled="false"]:hover {{
+        background: {M3['workspace_panel']};
+    }}
+    QFrame#agentActionItemRow[enabled="false"] QLabel {{
+        color: {M3['workspace_muted']};
+    }}
+    QLabel#agentActionItemIcon, QLabel#agentActionItemCheck {{
+        background: transparent;
+        color: {M3['workspace_accent_ink']};
+    }}
+    QLabel#agentActionItemTitle {{
+        background: transparent;
+        color: {M3['workspace_ink']};
+        font-size: 12px;
+    }}
+    QLabel#agentActionItemDesc {{
+        background: transparent;
+        color: {M3['workspace_muted']};
+        font-size: 11px;
+    }}
+    QPushButton#agentAddButton {{
+        background: transparent;
+        border: 1px solid transparent;
+        border-radius: 6px;
+        color: {M3['workspace_muted']};
+    }}
+    QPushButton#agentAddButton:hover {{
+        background: {M3['workspace_subtle']};
+        color: {M3['workspace_ink']};
+    }}
+    QPushButton#agentAddButton[expanded="true"] {{
+        background: {M3['primary_container']};
+        border-color: {M3['workspace_border']};
+        color: {M3['workspace_accent_ink']};
     }}
     QPlainTextEdit#agentInputField {{
         background: transparent;
@@ -280,6 +344,10 @@ def _build_app_qss_raw() -> str:
         border: 1px solid {M3['outline_variant']};
         border-radius: 8px;
     }}
+    QFrame#agentProgressCard {{
+        background: transparent;
+        border: none;
+    }}
     QLabel#agentMessageAvatar {{
         background: transparent;
         color: {M3['primary']};
@@ -289,6 +357,15 @@ def _build_app_qss_raw() -> str:
         background: {M3['surface_container']};
         border: 1px solid {M3['outline_variant']};
         border-radius: 8px;
+    }}
+    QFrame#agentUserTag {{
+        background: {M3['primary_container']};
+        border: 1px solid {M3['primary']};
+        border-radius: 5px;
+    }}
+    QLabel#agentUserTagIcon,
+    QLabel#agentUserTagText {{
+        color: {M3['on_primary_container']};
     }}
     QFrame#agentQuestionCard {{
         background: {M3['warning_container']};
@@ -1327,7 +1404,8 @@ def _workspace_chat_qss() -> str:
         color: {M3['workspace_ink']};
     }}
     #workspaceChatPage QFrame#agentMessageCard,
-    #workspaceChatPage QFrame#agentStreamCard {{
+    #workspaceChatPage QFrame#agentStreamCard,
+    #workspaceChatPage QFrame#agentProgressCard {{
         background: transparent;
         border: none;
         border-radius: 0px;
@@ -1346,6 +1424,15 @@ def _workspace_chat_qss() -> str:
         background: {M3['workspace_subtle']};
         border: 1px solid {M3['workspace_border']};
         border-radius: 8px;
+    }}
+    #workspaceChatPage QFrame#agentUserTag {{
+        background: {M3['workspace_accent_soft']};
+        border: 1px solid {M3['workspace_border']};
+        border-radius: 5px;
+    }}
+    #workspaceChatPage QLabel#agentUserTagIcon,
+    #workspaceChatPage QLabel#agentUserTagText {{
+        color: {M3['workspace_accent_ink']};
     }}
     #workspaceChatPage QFrame#agentGateCard {{
         background: {M3['workspace_panel']};
@@ -1446,13 +1533,6 @@ def _workspace_chat_qss() -> str:
     }}
     #workspaceChatPage QFrame#agentErrorCard {{
         border: 1px solid {M3['error']};
-        border-radius: 6px;
-    }}
-    #workspaceChatPage QFrame#agentAuxPopup {{
-        border: 1px solid {M3['workspace_border']};
-        border-radius: 8px;
-    }}
-    #workspaceChatPage QPushButton#agentAuxActionCard {{
         border-radius: 6px;
     }}
     #workspaceChatPage QLabel#workspaceFooterLabel {{

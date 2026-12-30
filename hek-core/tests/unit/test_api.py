@@ -440,5 +440,108 @@ class ApiTests(unittest.TestCase):
                 self.assertIn(name, methods())
 
 
+class SkillApiTests(unittest.TestCase):
+    def _request(self, method: str, params: dict | None = None) -> dict:
+        message = {"jsonrpc": "2.0", "id": 1, "method": method}
+        if params is not None:
+            message["params"] = params
+        response = handle_message(message)
+        assert response is not None
+        return response["result"]
+
+    def test_skill_catalog_and_import_lifecycle(self) -> None:
+        from hek_core.engine.skills import store as skill_store
+        from tests.unit.test_skills import _make_pack
+
+        with tempfile.TemporaryDirectory() as directory, isolated_env():
+            base = Path(directory)
+            root = base / "project"
+            root.mkdir()
+            pack = _make_pack(base / "pack")
+            catalog = self._request("skill.catalog", {"path": str(root)})
+            self.assertEqual(catalog["status"], "ok", catalog.get("errors"))
+            self.assertEqual(
+                [item["id"] for item in catalog["data"]["actions"]],
+                [
+                    "workspace-actions.requirement_create",
+                    "workspace-actions.requirement_explore",
+                    "workspace-actions.code_analysis",
+                ],
+            )
+            self.assertIn("workspace-actions", [item["name"] for item in catalog["data"]["skills"]])
+
+            plan = self._request("skill.import.plan", {"source": str(pack), "scope": "global"})
+            self.assertEqual(plan["status"], "preview", plan.get("errors"))
+            plan_id = plan["data"]["plan_id"]
+            self.assertEqual(plan["data"]["preview"]["name"], "internal-troubleshoot")
+            self.assertFalse((skill_store.global_plugins_dir() / "internal-troubleshoot").exists())
+
+            unconfirmed = self._request("skill.import.apply", {"plan_id": plan_id, "scope": "global"})
+            self.assertEqual(unconfirmed["status"], "blocked")
+            self.assertEqual(unconfirmed["error_code"], "operation.confirm-required")
+            self.assertEqual(unconfirmed["exit_code"], 2)
+
+            applied = self._request("skill.import.apply", {"plan_id": plan_id, "scope": "global", "confirm": True})
+            self.assertEqual(applied["status"], "ok", applied.get("errors"))
+            self.assertIn("receipt", applied["data"])
+            self.assertTrue((skill_store.global_plugins_dir() / "internal-troubleshoot" / "SKILL.md").is_file())
+
+            catalog2 = self._request("skill.catalog", {"path": str(root)})
+            ids = [item["id"] for item in catalog2["data"]["actions"]]
+            self.assertIn("internal-troubleshoot.investigate", ids)
+            self.assertTrue(any(item["name"] == "internal-troubleshoot" for item in catalog2["data"]["skills"]))
+
+            disable_plan = self._request(
+                "skill.set-enabled.plan",
+                {"scope": "global", "skill": "internal-troubleshoot", "enabled": False},
+            )
+            self.assertEqual(disable_plan["status"], "preview", disable_plan.get("errors"))
+            disabled = self._request(
+                "skill.set-enabled.apply",
+                {"plan_id": disable_plan["data"]["plan_id"], "scope": "global", "confirm": True},
+            )
+            self.assertEqual(disabled["status"], "ok", disabled.get("errors"))
+            catalog3 = self._request("skill.catalog", {"path": str(root)})
+            self.assertNotIn("internal-troubleshoot.investigate", [item["id"] for item in catalog3["data"]["actions"]])
+
+            enable_plan = self._request(
+                "skill.set-enabled.plan",
+                {"scope": "global", "action_id": "workspace-actions.code_analysis", "enabled": False},
+            )
+            self.assertEqual(enable_plan["status"], "preview", enable_plan.get("errors"))
+            self.assertEqual(
+                self._request(
+                    "skill.set-enabled.apply",
+                    {"plan_id": enable_plan["data"]["plan_id"], "scope": "global", "confirm": True},
+                )["status"],
+                "ok",
+            )
+            catalog4 = self._request("skill.catalog", {"path": str(root)})
+            self.assertNotIn("workspace-actions.code_analysis", [item["id"] for item in catalog4["data"]["actions"]])
+
+            remove_plan = self._request("skill.remove.plan", {"skill": "internal-troubleshoot", "scope": "global"})
+            self.assertEqual(remove_plan["status"], "preview", remove_plan.get("errors"))
+            removed = self._request(
+                "skill.remove.apply",
+                {"plan_id": remove_plan["data"]["plan_id"], "scope": "global", "confirm": True},
+            )
+            self.assertEqual(removed["status"], "ok", removed.get("errors"))
+            catalog5 = self._request("skill.catalog", {"path": str(root)})
+            self.assertFalse(any(item["name"] == "internal-troubleshoot" for item in catalog5["data"]["skills"]))
+            for name in (
+                "skill.catalog",
+                "skill.import.plan",
+                "skill.import.apply",
+                "skill.set-enabled.plan",
+                "skill.set-enabled.apply",
+                "skill.remove.plan",
+                "skill.remove.apply",
+                "skill.verify",
+                "skill.record-event",
+                "skill.metrics",
+            ):
+                self.assertIn(name, methods())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -250,7 +250,11 @@ def _environment_agents(params: dict[str, Any], ctx: ServerContext) -> dict[str,
     ]
     return envelope_ok(
         "environment.agents",
-        {"agents": agents, "workspace_mcp": False, "extensions": {}},
+        {
+            "agents": agents,
+            "workspace_mcp": False,
+            "extensions": {"skills": {"schema_version": 1, "pack_schema": "skill-pack.v1"}},
+        },
     )
 
 
@@ -329,7 +333,7 @@ def _project_inspect(params: dict[str, Any], ctx: ServerContext) -> dict[str, An
         raise RpcError(-32602, "path must be a string")
     inspection = onboarding_inspect.inspect_project(Path(path) if path else None)
     result = inspection.to_dict()
-    result["extensions"] = {}
+    result["extensions"] = {"skills": {"schema_version": 1, "pack_schema": "skill-pack.v1"}}
     if inspection.blocked:
         return envelope_error(
             "project.inspect",
@@ -1319,6 +1323,126 @@ def _skill_metrics(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]
 
     root = _root_from(params)
     return _envelope("skill.metrics", skill_audit.skill_metrics(root, skill=str(params.get("skill") or "")))
+
+
+def _skill_project_root(params: dict[str, Any]) -> str | None:
+    value = params.get("path") or params.get("project_root") or params.get("root")
+    return str(value) if isinstance(value, str) and value else None
+
+
+@method("skill.catalog")
+def _skill_catalog(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
+    from ..engine import chat_actions
+    from ..engine.skills import catalog as skill_catalog
+
+    root_value = _skill_project_root(params)
+    root = Path(root_value) if root_value else Path.cwd()
+    locale = str(params.get("locale") or "en")
+    context = params.get("context") if isinstance(params.get("context"), dict) else {}
+    actions_result = chat_actions.catalog_chat_actions(root, locale=locale, context=context)
+    skills_result = skill_catalog.list_skills(root, include_disabled=False, locale=locale)
+    diagnostics = list(skills_result.get("diagnostics") or [])
+    for item in actions_result.get("diagnostics") or []:
+        if item not in diagnostics:
+            diagnostics.append(item)
+    payload = {
+        "skills": skills_result.get("skills") or [],
+        "actions": actions_result.get("actions") or [],
+        "diagnostics": diagnostics,
+        "disabled_actions": actions_result.get("disabled_actions") or [],
+        "locale": locale,
+    }
+    return _envelope("skill.catalog", payload)
+
+
+@method("skill.import.plan")
+def _skill_import_plan(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
+    from ..engine.skills import service as skill_service
+
+    source = _require_str(params, "source")
+    scope = str(params.get("scope") or "global")
+    result = skill_service.skill_import_plan(
+        source,
+        scope,
+        project_root=_skill_project_root(params),
+        locale=str(params.get("locale") or "en"),
+    )
+    return _envelope("skill.import.plan", result)
+
+
+@method("skill.import.apply")
+def _skill_import_apply(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
+    from ..engine.skills import service as skill_service
+
+    plan_id = _require_str(params, "plan_id")
+    result = skill_service.skill_import_apply(
+        plan_id,
+        confirm=params.get("confirm") is True,
+        scope=str(params.get("scope") or "global"),
+        project_root=_skill_project_root(params),
+    )
+    if result.get("status") == "ok":
+        ctx.event("receipt", {"operation": "skill.import.apply", "status": result.get("status")})
+    return _envelope("skill.import.apply", result)
+
+
+@method("skill.set-enabled.plan")
+def _skill_set_enabled_plan(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
+    from ..engine.skills import service as skill_service
+
+    result = skill_service.skill_set_enabled_plan(
+        scope=str(params.get("scope") or "global"),
+        skill=params.get("skill") if isinstance(params.get("skill"), str) else None,
+        action_id=params.get("action_id") if isinstance(params.get("action_id"), str) else None,
+        enabled=params.get("enabled"),
+        project_root=_skill_project_root(params),
+    )
+    return _envelope("skill.set-enabled.plan", result)
+
+
+@method("skill.set-enabled.apply")
+def _skill_set_enabled_apply(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
+    from ..engine.skills import service as skill_service
+
+    plan_id = _require_str(params, "plan_id")
+    result = skill_service.skill_set_enabled_apply(
+        plan_id,
+        confirm=params.get("confirm") is True,
+        scope=str(params.get("scope") or "global"),
+        project_root=_skill_project_root(params),
+    )
+    if result.get("status") == "ok":
+        ctx.event("receipt", {"operation": "skill.set-enabled.apply", "status": result.get("status")})
+    return _envelope("skill.set-enabled.apply", result)
+
+
+@method("skill.remove.plan")
+def _skill_remove_plan(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
+    from ..engine.skills import service as skill_service
+
+    skill = _require_str(params, "skill")
+    result = skill_service.skill_remove_plan(
+        skill,
+        scope=str(params.get("scope") or "global"),
+        project_root=_skill_project_root(params),
+    )
+    return _envelope("skill.remove.plan", result)
+
+
+@method("skill.remove.apply")
+def _skill_remove_apply(params: dict[str, Any], ctx: ServerContext) -> dict[str, Any]:
+    from ..engine.skills import service as skill_service
+
+    plan_id = _require_str(params, "plan_id")
+    result = skill_service.skill_remove_apply(
+        plan_id,
+        confirm=params.get("confirm") is True,
+        scope=str(params.get("scope") or "global"),
+        project_root=_skill_project_root(params),
+    )
+    if result.get("status") == "ok":
+        ctx.event("receipt", {"operation": "skill.remove.apply", "status": result.get("status")})
+    return _envelope("skill.remove.apply", result)
 
 
 @method("lifecycle.sync-evidence.capture")

@@ -7,6 +7,7 @@ from .registry import (
     load_diagnostic_catalog,
     load_schema,
     validate,
+    validate_against_schema,
 )
 
 __all__ = [
@@ -16,4 +17,5 @@ __all__ = [
     "load_diagnostic_catalog",
     "load_schema",
     "validate",
+    "validate_against_schema",
 ]

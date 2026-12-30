@@ -1,0 +1,136 @@
+# HEK Skill 包（skill-pack.v1）
+
+Skill 包是 HEK 的声明式扩展单元：`SKILL.md` 说明 + 可选参考文档 + 声明的 Python 脚本 + 可选辅助操作。内置 `engineering`（兼容保留）与 `workspace-actions`（原三个辅助操作）以及外部导入的 Skill 共用同一套目录与 MCP 托管机制；**不会**把导入包复制到 `.claude/skills` 等 Agent Skill root，也不在 Desktop 进程内加载包代码。
+
+## 包结构
+
+```text
+internal-troubleshoot/
+├── manifest.yaml
+├── SKILL.md
+├── references/runbook.md
+└── scripts/query_db.py
+```
+
+- `manifest.yaml` 与 `SKILL.md` 必需；`SKILL.md` 必须以 YAML frontmatter 开头，声明 `name`（与 manifest 一致）与 `description`。
+- 允许文件类型：`.md`、`.yaml`、`.yml`、`.json`、`.txt`、`.py`；禁止符号链接、`.env*` / `secrets/` 凭据文件、二进制文件。
+- 限制：总大小 ≤ 2 MiB，文件数 ≤ 200，单文件 ≤ 512 KiB，单个路径 ≤ 200 字符。
+- Skill 名：`^[a-z0-9][a-z0-9-]{0,63}$`；保留名：内置名（`engineering`、`workspace-actions` 等）与 `openspec-*`。
+
+## manifest.yaml
+
+```yaml
+schema_version: 1
+name: internal-troubleshoot
+version: 1.0.0
+description: 公司内部问题排查（数据库 + 线上日志）
+entry: SKILL.md
+scripts:
+  - id: query_db
+    path: scripts/query_db.py
+    runtime: python
+    description: Query internal database (read-only)
+    args_schema:
+      type: object
+      properties:
+        env: { type: string, enum: [test, prod] }
+        sql: { type: string }
+      required: [env, sql]
+      additionalProperties: false
+    timeout_seconds: 30
+    risk: read
+    env_required: [TROUBLE_DB_DSN]
+  - id: query_logs
+    path: scripts/query_logs.py
+    runtime: python
+    args_schema:
+      type: object
+      properties:
+        service: { type: string }
+        keyword: { type: string }
+      required: [service, keyword]
+    timeout_seconds: 30
+    risk: read
+    env_required: [TROUBLE_LOG_API_URL, TROUBLE_LOG_API_TOKEN]
+actions:
+  - id: investigate
+    kind: prompt
+    labels:
+      title:
+        en: Troubleshoot
+        zh-CN: 问题排查
+      description:
+        en: Investigate with DB and log queries
+        zh-CN: 用数据库与线上日志定位问题
+    icon: bug_report
+    order: 30
+    prompt:
+      en: "Investigate {project_name} with the internal-troubleshoot Skill: read the Skill first, then run query_db / query_logs as needed. {input}"
+      zh-CN: "请使用 internal-troubleshoot 技能排查 {project_name}：先阅读技能说明，再按需调用 query_db / query_logs。{input}"
+    reference: references/runbook.md
+```
+
+字段说明：
+
+- `scripts[]`：`id`（`^[a-z][a-z0-9_]{0,31}$`）、`path`（`scripts/<name>.py`）、`runtime`（v1 仅 `python`）、`description`、`args_schema`（HEK 依赖无关 JSON Schema 子集：`type/required/properties/additionalProperties/enum/const/items/minItems/maxItems/pattern/minimum/maximum/minLength/maxLength`，根 `type: object`）、`timeout_seconds`（1–300，默认 60）、`risk`（`read` 或 `write`，默认 `read`）、`env_required`（只写环境变量名，禁止写值）。
+- `actions[]`：`id`（`^[a-z][a-z0-9_-]{0,47}$`）、`kind`（v1 仅 `prompt`，其他值在校验期以 `skill.action-kind-unsupported` 拒绝）、`labels.title` / `labels.description`（多语言映射，回退顺序：当前 locale → 主语言前缀 → `en` → 首项）、`icon`（Material 图标名；未知图标回退默认图标）、`order`（0–1000，升序排列）、`prompt`（多语言映射，支持变量 `{input}`、`{project}`、`{project_name}`、`{root}`、`{workspace}`、`{language}`；未知变量在导入校验期拒绝）、`reference`（可选 `references/<name>.md`）、`when`（可选条件，首期支持 `project_markers`、`agent`、`language`；同一 `when` 内多个键为 AND，列表内为 OR）。
+- 内置 Skill（仅 Core assets）额外支持 `title_i18n_key` / `description_i18n_key` / `prompt: {i18n_key: ...}`，外部包使用内联多语言映射。
+- 动作完整 id 为 `<skill_name>.<action_id>`，例如 `internal-troubleshoot.investigate`、`workspace-actions.code_analysis`。
+
+## 脚本协议
+
+1. HEK Core Runner 用 Core 的 Python 解释器（`sys.executable`，可用 `HEK_PYTHON` 覆盖）启动脚本，**不经过 shell**：
+   `python <abs script path> <temp args json path>`
+2. 脚本从 `sys.argv[1]` 读取 JSON 参数对象（已按 `args_schema` 校验）；stdout 输出结果，stderr 输出错误信息；退出码 0 表示成功，非 0 由 Core 映射为 `skill.script-failed`。
+3. 工作目录固定为项目根；超时由 `timeout_seconds` 控制，超时终止进程并返回 `skill.timeout`。
+4. 环境变量仅包含基础变量（`PATH`、`HOME`/`USERPROFILE`、`TMP`/`TEMP`、`LANG` 等）与 `env_required` 声明的变量；**不会**传入 `HEK_DESKTOP_SESSION_ID/TOKEN`、`HEK_GLOBAL_DIR` 或其他未声明变量。
+5. `env_required` 的值优先读取宿主环境变量，缺失时读取 `<HEK_GLOBAL_DIR>/secrets/<skill>.env`（简单 `KEY=VALUE` 行，不支持 shell 展开）；仍缺失则在启动前返回 `skill.env-missing`（只列出变量名）。
+6. stdout/stderr 每流最多 65536 字符（超出追加 `[output truncated]` 且 `truncated: true`）；输出会使用注入的凭据值与常见密钥模式脱敏（`redacted: true`）。
+7. 绝不把凭据写进包、manifest 或日志；不要在 Skill 中放 `.env` 文件。
+
+## 写风险脚本审批（risk: write）
+
+1. Agent 首次调用 `hek_skill_run(skill, script, arguments, path)`：Core 校验参数与环境后创建绑定当前 Desktop 会话的 `user.prompt` confirm 请求，返回 `status: pending` 数据（`request_id`、`requires_approval: true`、`poll: hek_desktop_request_status`）；此时脚本未执行。
+2. Desktop 在聊天中输入问题卡片供用户确认或取消；Agent 轮询 `hek_desktop_request_status` 查看结果。
+3. 用户确认后，Agent 使用相同参数并带 `approval_request_id` 再次调用 `hek_skill_run`：Core 校验请求为 `answered` + `confirmed: true`、会话/项目/Skill/脚本/参数指纹一致且审批未被消费，然后**仅执行一次**并标记消费。
+4. 用户拒绝/取消/超时 → `skill.denied` 并记录 `run-denied`；审批缺失、不匹配、跨会话、已消费 → `skill.approval-invalid`。
+5. 手动 CLI 等没有有效 Desktop 会话的环境调用 write 脚本直接返回 `desktop.channel-unavailable`（fail-closed）；`risk: read` 脚本不要求 Desktop 会话。
+
+## 目录、状态与作用域
+
+- 全局：`<HEK_GLOBAL_DIR>/plugins/skills/<name>/`（默认 `~/.hek-desktop/plugins/skills/`），状态 `<HEK_GLOBAL_DIR>/v2/skills.json`。
+- 项目：`<project>/.hek/plugins/skills/<name>/`，状态 `<project>/.hek/skills.yaml`；优先级 project > global > builtin。
+- 启用状态/动作停用：`disabled_actions` 记录限定动作 id（如 `workspace-actions.code_analysis`）；内置 Skill 不可整包禁用或移除，但其动作可单独停用；导入 Skill 可整包启用/禁用（更新保留原状态）。
+- 加载时重算文件 digest 并与状态记录比对；篡改（`skill.digest-mismatch`）或无状态记录（`skill.state-missing`）的包会被排除并给出诊断，不影响其他 Skill。
+- 所有导入/更新/启用/停用/移除都走 `Plan → Confirm → Apply → Receipt`：计划绑定目标快照，apply 需 `confirm=true`，备份旧版本，失败回滚并写回执；首次导入默认启用。
+
+## 导入与管理
+
+- Desktop：设置 → **技能与扩展**：查看内置/全局/项目 Skill、脚本、`risk`、`env_required`、贡献的动作与缺失环境变量警告；导入 zip 或文件夹 → 预览计划（文件、脚本、动作、冲突、旧版本）→ 确认应用 → 自动刷新聊天输入框 `+` 技能选择器；支持启停、动作开关与移除确认；无需重启。
+- CLI：`hek skills list|import|apply|enable|disable|remove`（见 `hek skills --help`；`import/remove/enable/disable` 默认只生成计划，`--confirm` 或后续 `hek skills apply --plan-id ... --confirm` 才应用）。
+- API：`skill.catalog`、`skill.import.plan/apply`、`skill.set-enabled.plan/apply`、`skill.remove.plan/apply`。
+- MCP：`hek_skill_list`、`hek_skill_read(skill, path, project_root?)`、`hek_skill_run(...)`；资源 `hek://skill/<name>` 与 `hek://skill/<name>/<relative>`（`hek://skill/engineering` 保持兼容）。
+
+## 最小示例
+
+```python
+# scripts/query_db.py
+import json
+import os
+import sys
+
+args = json.loads(open(sys.argv[1], encoding="utf-8").read())
+dsn = os.environ.get("TROUBLE_DB_DSN", "")
+if not dsn:
+    print("TROUBLE_DB_DSN is not configured", file=sys.stderr)
+    raise SystemExit(2)
+print(json.dumps({"ok": True, "env": args.get("env"), "sql": args.get("sql")}))
+```
+
+导入后，Agent 可在需要排查时调用：
+
+```text
+hek_skill_list(path="<project>")
+hek_skill_read(skill="internal-troubleshoot", path="SKILL.md", project_root="<project>")
+hek_skill_run(path="<project>", skill="internal-troubleshoot", script="query_db", arguments={"env": "prod", "sql": "select 1"})
+```

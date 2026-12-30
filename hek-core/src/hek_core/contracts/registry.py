@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from ..config import package_root
-from .validate import ContractError, ensure_valid, load_schema, validate
+from .validate import ContractError, ensure_valid, load_schema, validate, validate_against_schema
 
 __all__ = [
     "ContractError",
@@ -11,6 +11,7 @@ __all__ = [
     "ensure_valid",
     "load_schema",
     "validate",
+    "validate_against_schema",
     "load_diagnostic_catalog",
 ]
 

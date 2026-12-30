@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "change": "add-skill-pack-import",
+  "version": "2.0.120",
+  "runs": [
+    {
+      "tasks": ["1.1"],
+      "command": "python -m unittest hek-core/tests/unit/test_contracts.py -v",
+      "exit_code": 0,
+      "result": "13 tests OK — skill-pack.v1 schema loaded/validated, dynamic args_schema validation via validate_against_schema, existing contracts pass"
+    },
+    {
+      "tasks": ["1.2", "1.3", "1.4", "2.1", "2.2", "3.1", "4.1", "4.2", "4.3"],
+      "command": "cd hek-core && python -m unittest tests.unit.test_skills -q && python -m unittest tests.unit.test_chat_actions -q",
+      "exit_code": 0,
+      "result": "25 + 6 tests OK — pack validation/safety limits/zip-slip/symlink, builtin workspace-actions asset + engineering compatibility, catalog/precedence/tamper/state diagnostics, import/update/remove/set-enabled plan-apply transactions/rollback/preserve overrides, skill_audit run/run-failed/run-denied + by_script, controlled runner (args/env/timeout/truncation/redaction), write-risk two-phase Desktop approval/deny/replay/manual CLI fail-closed, Skill-driven chat action catalog/localization/prompt variables/when/ordering"
+    },
+    {
+      "tasks": ["3.2", "3.3", "4.4", "4.5"],
+      "command": "cd hek-core && python -m unittest tests.unit.test_api tests.unit.test_cli -q && python -m unittest tests.unit.test_mcp -q",
+      "exit_code": 0,
+      "result": "27 tests OK API/CLI (skill.* methods, hek skills list/import/apply/enable/disable/remove plan-apply envelopes); 11 tests OK MCP (hek_skill_list/read/run, engineering backward compatibility, imported/disabled/unknown errors, resources hek://skill/<name>/*, write approval flow)"
+    },
+    {
+      "tasks": ["5.1", "5.2", "5.3", "6.1", "6.2", "6.3"],
+      "command": "python -m compileall -q hek-desktop/src/hek_desktop && QT_QPA_PLATFORM=offscreen python <desktop smoke scripts: AgentDock, SkillsSettingsSection+SkillsController with real Core, MainWindow startup + settings section>",
+      "exit_code": 0,
+      "result": "compile OK; AgentDock dynamic popup (0/2/6 actions, grid positions, unknown icon fallback, tag/send/{input} substitution, stale selection clearing) OK; real-Core settings section/controller list/import plan preview/apply/action disable/skill disable/remove/error surfacing OK; MainWindow loaded workspace-actions auxiliary actions from Core and opened Skills & extensions section OK"
+    },
+    {
+      "tasks": ["7.1"],
+      "command": "docs updates (docs/desktop-v2-ui.md, docs/standards/README.md, docs/skill-packs.md, hek-core/assets/engineering/SKILL.md) verified via full Core suite including engineering Skill audit/structural tests",
+      "exit_code": 0,
+      "result": "engineering Skill required sections/manifest verification intact; authoring and UI docs aligned with implementation"
+    },
+    {
+      "tasks": ["7.2"],
+      "command": "python scripts/bump_version.py --all && python scripts/bump_version.py --show && python -m unittest discover -s hek-core/tests/unit -t hek-core -p \"test_version*.py\" -v",
+      "exit_code": 0,
+      "result": "core 2.0.119 -> 2.0.120, desktop 2.0.190 -> 2.0.191; version snapshot 2.0.120 rebuilt by bump; 14 version/snapshot tests OK; consistent: True"
+    },
+    {
+      "tasks": ["7.3"],
+      "command": "python -m unittest discover -s hek-core/tests -t hek-core -q && python -m hek_core.cli.main skills list --path . --json && python -m hek_core.cli.main --version",
+      "exit_code": 0,
+      "result": "352 tests OK (full Core suite); CLI skill.catalog envelope status ok listing engineering + workspace-actions; version 2.0.120"
+    }
+  ],
+  "blockers": []
+}

@@ -20,7 +20,7 @@ from PySide6.QtWidgets import QWidget
 from ..async_task import AsyncTaskSignals, submit
 from ..components.onboarding.wizard import OnboardingWizard
 from ..i18n import tr
-from ..services.conversation_store import ConversationStore
+from ..services.conversation_store import ConversationStore, default_conversation_root
 from ..services.desktop_request_service import DesktopRequestService
 from ..services.onboarding_service import OnboardingService
 from ..services.preflight_service import PreflightService
@@ -79,6 +79,7 @@ class ProjectHubController(QObject):
         self._chat: WorkspaceChatController | None = None
         self._scope: WorkspaceScope | None = None
         self._workspace_id = ""
+        self._startup_workspace_id = ""
         self._selected_path = ""
         self._request_seq = 0
         self._wizard: OnboardingWizard | None = None
@@ -139,12 +140,14 @@ class ProjectHubController(QObject):
     # ── page lifecycle ────────────────────────────────────────────────────
     def startup(self, initial_workspace_id: str = "") -> None:
         """Open the workbench immediately and bind the initial workspace."""
+        self._startup_workspace_id = str(initial_workspace_id or "").strip()
         if self._chat is None:
             self._chat = WorkspaceChatController(
                 self._page,
                 self._page,
                 conversation_store=self._conversation_store,
                 desktop_request_service=self._desktop_request_service,
+                default_workspace_provider=self.default_workspace_info,
             )
             self._chat.status_message.connect(self.status_message.emit)
             self._chat.agent_selected.connect(self._on_chat_agent_selected)
@@ -299,6 +302,70 @@ class ProjectHubController(QObject):
     def _refresh_project_options(self) -> None:
         if self._chat is not None:
             self._chat.set_projects(self._all_project_options())
+            self._chat.refresh_default_workspace()
+
+    def default_workspace_info(self) -> dict[str, str]:
+        """Resolve the default workspace for conversation creation.
+
+        Prefers the currently bound scope, then the startup/last workspace,
+        then the first valid known workspace; when none exists, creates and
+        registers a dedicated default workspace directory under the HEK global
+        data directory so a conversation can always be created.
+        """
+        workspaces = self._safe_list_workspaces()
+        known = {
+            os.path.normcase(os.path.normpath(item.path)): item
+            for item in workspaces
+            if item.path
+        }
+        scope = self._scope
+        if scope is not None and scope.workspace.path and Path(scope.workspace.path).is_dir():
+            return {
+                "path": scope.workspace.path,
+                "name": scope.workspace.name,
+                "workspace_id": scope.workspace_id,
+            }
+        for key in (self._workspace_id, self._startup_workspace_id):
+            match = next(
+                (
+                    item
+                    for item in workspaces
+                    if item.workspace_id == key and item.path and Path(item.path).is_dir()
+                ),
+                None,
+            )
+            if match is not None:
+                return {
+                    "path": match.path,
+                    "name": match.name,
+                    "workspace_id": match.workspace_id,
+                }
+        for item in workspaces:
+            if item.path and Path(item.path).is_dir():
+                return {
+                    "path": item.path,
+                    "name": item.name,
+                    "workspace_id": item.workspace_id,
+                }
+        try:
+            root = default_conversation_root().parent / "default-workspace"
+            root.mkdir(parents=True, exist_ok=True)
+            path = str(root.resolve())
+        except OSError:
+            return {}
+        name = tr("workspace.chat.default_workspace_name")
+        key = os.path.normcase(os.path.normpath(path))
+        workspace_id = ""
+        if key in known:
+            workspace_id = known[key].workspace_id
+            name = known[key].name or name
+        else:
+            try:
+                created = self._workspace_service.create_workspace(name, path)
+                workspace_id = created.workspace_id
+            except Exception:  # noqa: BLE001 - best-effort registration
+                workspace_id = ""
+        return {"path": path, "name": name, "workspace_id": workspace_id}
 
     @staticmethod
     def _normalize_path(path: str) -> str:

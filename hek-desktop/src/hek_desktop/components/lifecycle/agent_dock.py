@@ -11,12 +11,21 @@ from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import QEvent, QPoint, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFontMetrics
+from PySide6.QtCore import (
+    Property,
+    QEasingCurve,
+    QEvent,
+    QParallelAnimationGroup,
+    QPropertyAnimation,
+    QRect,
+    QSequentialAnimationGroup,
+    Qt,
+    QTimer,
+    Signal,
+)
+from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPalette
 from PySide6.QtWidgets import (
-    QApplication,
     QFrame,
-    QGraphicsDropShadowEffect,
     QHBoxLayout,
     QLabel,
     QPlainTextEdit,
@@ -46,10 +55,10 @@ from ...ui.spinner import RingSpinner
 from ...ui.style import (
     make_button,
     make_label,
+    material_icon,
     repolish,
     set_label_color,
 )
-from ...ui.widgets import MaterialComboBox
 
 _STATUS_TONES = {
     "idle": "neutral",
@@ -63,32 +72,61 @@ _QUICK_PROMPTS = (
     "workflow.agent.quick_next",
     "workflow.agent.quick_check",
 )
-_AUXILIARY_ITEMS = (
-    (
-        "requirement_create",
-        "workspace.chat.aux_requirement_create",
-        "workspace.chat.aux_requirement_create_desc",
+_AUX_ICON_FALLBACK = "add_task"
+_KNOWN_AUX_ICONS = frozenset(
+    {
         "add_task",
-    ),
-    (
-        "requirement_explore",
-        "workspace.chat.aux_requirement_explore",
-        "workspace.chat.aux_requirement_explore_desc",
         "explore",
-    ),
-    (
-        "code_analysis",
-        "workspace.chat.aux_code_analysis",
-        "workspace.chat.aux_code_analysis_desc",
         "code",
-    ),
+        "bug_report",
+        "search",
+        "build",
+        "checklist",
+        "extension",
+        "help",
+        "settings",
+        "terminal",
+        "database",
+        "article",
+        "description",
+        "edit",
+        "analytics",
+        "insights",
+        "auto_fix",
+        "rule",
+        "fact_check",
+        "manage_search",
+        "travel_explore",
+        "science",
+        "upgrade",
+        "restore",
+        "delete",
+    }
 )
-_AUXILIARY_BY_ACTION = {item[0]: item for item in _AUXILIARY_ITEMS}
-_AUXILIARY_PROMPT_KEYS = {
-    "requirement_create": "workspace.chat.prompt_requirement_create",
-    "requirement_explore": "workspace.chat.prompt_requirement_explore",
-    "code_analysis": "workspace.chat.prompt_code_analysis",
-}
+_HEK_ACTIONS = (
+    {
+        "id": "hek_upgrade",
+        "title_key": "workspace.chat.hek_upgrade",
+        "description_key": "workspace.chat.hek_upgrade_desc",
+        "prompt_key": "workspace.chat.prompt_hek_upgrade",
+        "icon": "upgrade",
+    },
+    {
+        "id": "hek_reinstall",
+        "title_key": "workspace.chat.hek_reinstall",
+        "description_key": "workspace.chat.hek_reinstall_desc",
+        "prompt_key": "workspace.chat.prompt_hek_reinstall",
+        "icon": "restore",
+    },
+    {
+        "id": "hek_uninstall",
+        "title_key": "workspace.chat.hek_uninstall",
+        "description_key": "workspace.chat.hek_uninstall_desc",
+        "prompt_key": "workspace.chat.prompt_hek_uninstall",
+        "icon": "delete",
+    },
+)
+_HEK_ACTION_IDS = frozenset(item["id"] for item in _HEK_ACTIONS)
 _PERMISSION_MODES = (
     (
         "approve-all",
@@ -112,8 +150,6 @@ class _ChatInputEdit(QPlainTextEdit):
     """Four-line scrollable chat input; Enter sends, Shift+Enter adds a newline."""
 
     returnPressed = Signal()
-    activated = Signal()
-    dismissed = Signal()
     focusChanged = Signal(bool)
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -129,10 +165,6 @@ class _ChatInputEdit(QPlainTextEdit):
     def setText(self, text: str) -> None:
         self.setPlainText(str(text or ""))
 
-    def mousePressEvent(self, event: object) -> None:  # noqa: N802 - Qt API
-        super().mousePressEvent(event)  # type: ignore[arg-type]
-        self.activated.emit()
-
     def focusInEvent(self, event: object) -> None:  # noqa: N802 - Qt API
         super().focusInEvent(event)  # type: ignore[arg-type]
         self.focusChanged.emit(True)
@@ -144,8 +176,6 @@ class _ChatInputEdit(QPlainTextEdit):
     def keyPressEvent(self, event: object) -> None:  # noqa: N802 - Qt API
         key = getattr(event, "key", lambda: None)()
         modifiers = getattr(event, "modifiers", lambda: Qt.KeyboardModifier.NoModifier)()
-        if key == Qt.Key.Key_Escape:
-            self.dismissed.emit()
         if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and not (
             modifiers & Qt.KeyboardModifier.ShiftModifier
         ):
@@ -153,6 +183,143 @@ class _ChatInputEdit(QPlainTextEdit):
             self.returnPressed.emit()
             return
         super().keyPressEvent(event)  # type: ignore[arg-type]
+
+
+class _PlusToggleButton(QPushButton):
+    """+ 操作按钮：旋转字形让 + 平滑变形为 ×，并随主题色更新。"""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__("", parent)
+        self._rotation = 0.0
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+        self.setFont(icon_font(18))
+
+    def _get_rotation(self) -> float:
+        return self._rotation
+
+    def _set_rotation(self, value: float) -> None:
+        self._rotation = max(0.0, min(45.0, float(value)))
+        self.update()
+
+    rotation = Property(float, _get_rotation, _set_rotation)
+
+    def paintEvent(self, event: object) -> None:  # noqa: N802 - Qt API
+        """先由 QSS 绘制按钮底板，再旋转绘制 Material 加号字形。"""
+        super().paintEvent(event)  # type: ignore[arg-type]
+        expanded = str(self.property("expanded") or "").lower() == "true"
+        color = M3["workspace_accent_ink"] if expanded else M3["on_surface_variant"]
+        if not self.isEnabled():
+            color = M3["workspace_muted"]
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(QColor(color))
+        painter.setFont(self.font())
+        painter.translate(self.width() / 2.0, self.height() / 2.0)
+        painter.rotate(self._rotation)
+        rect = QRect(-self.width() // 2, -self.height() // 2, self.width(), self.height())
+        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, "add")
+        painter.end()
+
+
+class _ActionBarHost(QWidget):
+    """操作栏展开容器：通过 progress 属性控制高度，收起时完全隐藏。"""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("agentActionBarHost")
+        self._progress = 0.0
+        self._target_height = 0
+        self.setFixedHeight(0)
+        self.hide()
+
+    def _get_progress(self) -> float:
+        return self._progress
+
+    def _set_progress(self, value: float) -> None:
+        self._progress = max(0.0, min(1.0, float(value)))
+        height = int(round(self._target_height * self._progress))
+        self.setVisible(self._progress > 0.0 and self._target_height > 0)
+        self.setFixedHeight(height)
+
+    progress = Property(float, _get_progress, _set_progress)
+
+    def set_target_height(self, height: int) -> None:
+        """记录展开目标高度并在动画进行中同步当前高度。"""
+        self._target_height = max(0, int(height))
+        if self._progress > 0.0:
+            self.setFixedHeight(int(round(self._target_height * self._progress)))
+
+
+class _ActionItemRow(QFrame):
+    """分类操作栏中的对齐条目行：图标、标题、说明与选中标记。"""
+
+    activated = Signal()
+
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        *,
+        icon_name: str = "",
+        title: str = "",
+        description: str = "",
+        selected: bool = False,
+        enabled: bool = True,
+        indent: int = 12,
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName("agentActionItemRow")
+        self.setProperty("selected", "true" if selected else "false")
+        self.setProperty("enabled", "true" if enabled else "false")
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+        self._enabled = bool(enabled)
+        self.setCursor(
+            Qt.CursorShape.PointingHandCursor
+            if self._enabled
+            else Qt.CursorShape.ArrowCursor
+        )
+        row = QHBoxLayout(self)
+        metrics.margins(row, indent, 5, 10, 5)
+        metrics.spacing(row, 8)
+        if icon_name:
+            icon = QLabel(icon_name, self)
+            icon.setObjectName("agentActionItemIcon")
+            icon.setFont(icon_font(15))
+            row.addWidget(icon, 0)
+        self.title_label = make_label(
+            title, "body_medium", parent=self, object_name="agentActionItemTitle"
+        )
+        self.title_label.setSizePolicy(
+            QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred
+        )
+        row.addWidget(self.title_label, 0)
+        self.desc_label = make_label(
+            description,
+            "body_small",
+            color=M3["workspace_muted"],
+            parent=self,
+            object_name="agentActionItemDesc",
+        )
+        self.desc_label.setMinimumWidth(0)
+        self.desc_label.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
+        row.addWidget(self.desc_label, 1)
+        check = QLabel("check" if selected else "", self)
+        check.setObjectName("agentActionItemCheck")
+        check.setFont(icon_font(14))
+        row.addWidget(check, 0)
+        metrics.fixed_height(self, 30)
+
+    def mouseReleaseEvent(self, event: object) -> None:  # noqa: N802 - Qt API
+        """仅在启用且点击位于行内时发出选择信号。"""
+        button = getattr(event, "button", lambda: None)()
+        position = getattr(event, "position", None)
+        inside = True
+        if callable(position):
+            inside = self.rect().contains(position().toPoint())
+        if self._enabled and button == Qt.MouseButton.LeftButton and inside:
+            self.activated.emit()
+        super().mouseReleaseEvent(event)  # type: ignore[arg-type]
 
 
 def _compact_button(
@@ -194,6 +361,7 @@ class AgentDock(QFrame):
     """Agent conversation panel bound to the active workspace conversation."""
 
     send_requested = Signal(str)
+    action_send_requested = Signal(str, str, str, str, str)
     quick_prompt_requested = Signal(str)
     auxiliary_action_requested = Signal(str)
     permission_mode_changed = Signal(str)
@@ -217,6 +385,15 @@ class AgentDock(QFrame):
         self._stream_label: QLabel | None = None
         self._stream_status_label: QLabel | None = None
         self._stream_toggle_button: QPushButton | None = None
+        self._progress_event: dict[str, Any] | None = None
+        self._progress_label: QLabel | None = None
+        self._progress_spinner: RingSpinner | None = None
+        self._progress_status_label: QLabel | None = None
+        self._progress_target_text = ""
+        self._progress_shown_text = ""
+        self._progress_timer = QTimer(self)
+        self._progress_timer.setInterval(18)
+        self._progress_timer.timeout.connect(self._progress_tick)
         self._feed_stick_bottom = True
         self._suppress_feed_scroll = False
         self._title_key = "workflow.agent.title"
@@ -226,11 +403,18 @@ class AgentDock(QFrame):
         self._footer_key = "workflow.agent.footer"
         self._quick_prompt_keys: tuple[str, ...] = _QUICK_PROMPTS
         self._auxiliary_action = ""
+        self._auxiliary_actions: list[dict[str, Any]] = []
+        self._auxiliary_by_id: dict[str, dict[str, Any]] = {
+            item["id"]: item for item in self._hek_action_descriptors()
+        }
         self._permission_mode = "approve-all"
         self._permission_prompt_id = ""
+        self._action_bar_open = False
+        self._action_bar_animation: QSequentialAnimationGroup | None = None
+        self._action_bar_height_animation: QParallelAnimationGroup | None = None
+        self._active_category = ""
+        self._category_buttons: dict[str, QPushButton] = {}
         self.permission_prompt_buttons: dict[str, QPushButton] = {}
-        self._aux_popup: QFrame | None = None
-        self._aux_filter_installed = False
         self._build_ui()
         language_manager.language_changed.connect(self.retranslate)
         theme_manager.theme_changed.connect(self.retranslate)
@@ -402,26 +586,23 @@ class AgentDock(QFrame):
         _apply_input_height()
         metrics.bind(self.input_field, _apply_input_height)
         self.input_field.returnPressed.connect(self._try_send)
-        self.input_field.activated.connect(self._show_auxiliary_popup)
-        self.input_field.dismissed.connect(self._hide_auxiliary_popup)
         self.input_field.textChanged.connect(self._on_input_text_changed)
         self.input_field.focusChanged.connect(self._on_input_focus_changed)
         input_layout.addWidget(self.input_field)
+        self.action_bar_host = _ActionBarHost(self.composer_frame)
+        input_layout.addWidget(self.action_bar_host)
+        self._build_action_bar()
         toolbar = QHBoxLayout()
         metrics.margins(toolbar, 10, 2, 8, 8)
         metrics.spacing(toolbar, 6)
-        self.permission_combo = MaterialComboBox(self.composer_frame, size="small")
-        self.permission_combo.setObjectName("agentPermissionModeCombo")
-        metrics.min_width(self.permission_combo, 150)
-        for mode, _label_key, _desc_key in _PERMISSION_MODES:
-            self.permission_combo.addItem("", mode)
-        default_index = self.permission_combo.findData("approve-all")
-        if default_index >= 0:
-            self.permission_combo.setCurrentIndex(default_index)
-        self.permission_combo.currentIndexChanged.connect(
-            self._on_permission_mode_changed
-        )
-        toolbar.addWidget(self.permission_combo, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.add_button = _PlusToggleButton(self.composer_frame)
+        self.add_button.setObjectName("agentAddButton")
+        self.add_button.setProperty("variant", "icon")
+        self.add_button.setProperty("expanded", "false")
+        metrics.fixed_size(self.add_button, 28, 28)
+        self.add_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.add_button.clicked.connect(self._toggle_action_bar)
+        toolbar.addWidget(self.add_button, 0, Qt.AlignmentFlag.AlignVCenter)
         toolbar.addStretch(1)
         self.send_button = QPushButton("send", self.composer_frame)
         self.send_button.setObjectName("agentSendButton")
@@ -445,79 +626,385 @@ class AgentDock(QFrame):
             wrap=True,
         )
         layout.addWidget(self.footer_label)
-        self._build_auxiliary_popup()
 
-    def _build_auxiliary_popup(self) -> None:
-        popup = QFrame(self)
-        popup.setObjectName("agentAuxPopup")
-        popup.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        popup.hide()
-        shadow = QGraphicsDropShadowEffect(popup)
-        shadow.setBlurRadius(30)
-        shadow.setOffset(0, 8)
-        shadow.setColor(QColor(0, 0, 0, 60))
-        popup.setGraphicsEffect(shadow)
-        outer = QVBoxLayout(popup)
-        metrics.margins(outer, 12, 10, 12, 12)
-        metrics.spacing(outer, 8)
-        self.auxiliary_title_label = make_label(
-            "", "label_medium", color=M3["on_surface_variant"], parent=popup
+    @staticmethod
+    def _auxiliary_icon_name(value: object) -> str:
+        name = str(value or "").strip()
+        if name and name in _KNOWN_AUX_ICONS:
+            return name
+        return _AUX_ICON_FALLBACK
+
+    @staticmethod
+    def _hek_action_descriptors() -> list[dict[str, Any]]:
+        return [
+            {
+                "id": str(item["id"]),
+                "title": tr(str(item["title_key"])),
+                "description": tr(str(item["description_key"])),
+                "icon": str(item["icon"]),
+                "prompt": tr(str(item["prompt_key"])),
+                "kind": "prompt",
+            }
+            for item in _HEK_ACTIONS
+        ]
+
+    def _resolve_auxiliary_descriptor(
+        self, action: str
+    ) -> dict[str, Any] | None:
+        key = str(action or "")
+        if key in _HEK_ACTION_IDS:
+            return next(
+                (
+                    item
+                    for item in self._hek_action_descriptors()
+                    if item["id"] == key
+                ),
+                None,
+            )
+        return self._auxiliary_by_id.get(key)
+
+    def _build_action_bar(self) -> None:
+        """构建输入区下方的竖向操作栏：类别纵向排列，条目嵌套在类别下方。"""
+        self.action_bar_host.setLayout(QVBoxLayout())
+        self.action_bar_host.layout().setContentsMargins(0, 0, 0, 0)
+        self._action_scroll = QScrollArea(self.action_bar_host)
+        self._action_scroll.setObjectName("agentActionScroll")
+        self._action_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._action_scroll.setWidgetResizable(True)
+        self._action_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         )
-        self.auxiliary_title_label.setSizePolicy(
-            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+        self._action_scroll.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
         )
-        outer.addWidget(self.auxiliary_title_label)
-        cards = QHBoxLayout()
-        cards.setContentsMargins(0, 0, 0, 0)
-        metrics.spacing(cards, 8)
-        self.auxiliary_action_buttons: dict[str, QPushButton] = {}
-        self._auxiliary_action_labels: dict[str, tuple[QLabel, QLabel]] = {}
-        for action, key, desc_key, icon_name in _AUXILIARY_ITEMS:
-            button = QPushButton(popup)
-            button.setObjectName("agentAuxActionCard")
-            button.setCursor(Qt.CursorShape.PointingHandCursor)
-            button.setSizePolicy(
-                QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
-            )
-            metrics.min_height(button, 76)
-            inner = QVBoxLayout(button)
-            metrics.margins(inner, 10, 9, 10, 9)
-            metrics.spacing(inner, 4)
-            head = QHBoxLayout()
-            head.setContentsMargins(0, 0, 0, 0)
-            metrics.spacing(head, 6)
-            icon = QLabel(icon_name, button)
-            icon.setFont(icon_font(18))
-            set_label_color(icon, M3["primary"])
-            metrics.fixed_size(icon, 22, 22)
-            icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            title_label = make_label("", "label_medium", parent=button)
-            head.addWidget(icon)
-            head.addWidget(title_label, 1)
-            inner.addLayout(head)
-            desc_label = make_label(
-                "",
-                "body_small",
-                color=M3["on_surface_variant"],
-                parent=button,
-                wrap=True,
-            )
-            desc_label.setAlignment(
-                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
-            )
-            inner.addWidget(desc_label, 1)
-            for child in (icon, title_label, desc_label):
-                child.setAttribute(
-                    Qt.WidgetAttribute.WA_TransparentForMouseEvents, True
+        self._action_list_host = QWidget(self._action_scroll)
+        self._action_list_host.setObjectName("agentActionListHost")
+        self._action_list_layout = QVBoxLayout(self._action_list_host)
+        metrics.margins(self._action_list_layout, 4, 4, 4, 4)
+        metrics.spacing(self._action_list_layout, 2)
+        self._action_list_layout.addStretch(1)
+        self._action_scroll.setWidget(self._action_list_host)
+        self.action_bar_host.layout().addWidget(self._action_scroll)
+        self._refresh_action_bar()
+
+    def _clear_action_list(self) -> None:
+        """清空竖向操作列表，保留末尾弹性占位并重建类别按钮缓存。"""
+        while self._action_list_layout.count() > 1:
+            item = self._action_list_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.setParent(None)
+                widget.deleteLater()
+        self._category_buttons.clear()
+
+    def _append_category_button(
+        self, key: str, *, label: str, count: int, active: bool
+    ) -> None:
+        """追加一个整行宽度的竖向类别按钮。"""
+        button = QPushButton(self._action_list_host)
+        button.setObjectName("agentActionCategoryButton")
+        button.setProperty("categoryKey", key)
+        button.setProperty("expanded", "true" if active else "false")
+        text = f"{label}  {count}  {'▴' if active else '▾'}"
+        button.setText(text)
+        button.setToolTip(label)
+        button.setAccessibleName(text)
+        button.setFont(make_font("label_medium"))
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        metrics.fixed_height(button, 32)
+        button.clicked.connect(
+            lambda _checked=False, category=key: self._on_action_category_clicked(category)
+        )
+        self._action_list_layout.insertWidget(
+            self._action_list_layout.count() - 1, button
+        )
+        self._category_buttons[key] = button
+
+    def _append_action_item(
+        self,
+        *,
+        icon_name: str,
+        title: str,
+        description: str,
+        selected: bool,
+        enabled: bool,
+        on_activate: object,
+    ) -> None:
+        """在当前类别下方追加一行缩进的主题化条目。"""
+        row = _ActionItemRow(
+            self._action_list_host,
+            icon_name=icon_name,
+            title=title,
+            description=description,
+            selected=selected,
+            enabled=enabled,
+            indent=24,
+        )
+        row.activated.connect(on_activate)  # type: ignore[arg-type]
+        self._action_list_layout.insertWidget(
+            self._action_list_layout.count() - 1, row
+        )
+
+    def _category_rows(self, category: str, *, prompt_enabled: bool) -> int:
+        """渲染当前类别的条目行并返回行数，供操作栏计算展开高度。"""
+        if category == "skill":
+            if not self._auxiliary_actions:
+                empty = make_label(
+                    tr("workspace.chat.skills_empty"),
+                    "body_small",
+                    color=M3["workspace_muted"],
+                    parent=self._action_list_host,
                 )
-            button.clicked.connect(
-                lambda _checked=False, a=action: self._choose_auxiliary_action(a)
+                metrics.margins(empty, 24, 6, 10, 6)
+                self._action_list_layout.insertWidget(0, empty)
+                return 1
+            count = 0
+            for descriptor in self._auxiliary_actions:
+                action_id = str(descriptor.get("id") or "")
+                if not action_id:
+                    continue
+                self._append_action_item(
+                    icon_name=self._auxiliary_icon_name(descriptor.get("icon")),
+                    title=str(descriptor.get("title") or action_id),
+                    description=str(descriptor.get("description") or ""),
+                    selected=self._auxiliary_action == action_id,
+                    enabled=prompt_enabled,
+                    on_activate=lambda aid=action_id: self._on_action_chip_clicked(aid),
+                )
+                count += 1
+            return count
+        if category == "hek":
+            for descriptor in self._hek_action_descriptors():
+                action_id = str(descriptor["id"])
+                self._append_action_item(
+                    icon_name=str(descriptor["icon"]),
+                    title=str(descriptor["title"]),
+                    description=str(descriptor["description"]),
+                    selected=self._auxiliary_action == action_id,
+                    enabled=prompt_enabled,
+                    on_activate=lambda aid=action_id: self._on_action_chip_clicked(aid),
+                )
+            return len(_HEK_ACTIONS)
+        if category == "permission":
+            for mode, label_key, desc_key in _PERMISSION_MODES:
+                self._append_action_item(
+                    icon_name="",
+                    title=tr(label_key),
+                    description=tr(desc_key),
+                    selected=mode == self.permission_mode,
+                    enabled=True,
+                    on_activate=lambda value=mode: self._on_permission_chip_clicked(value),
+                )
+            return len(_PERMISSION_MODES)
+        return 0
+
+    def _refresh_action_bar(self) -> None:
+        """按竖向手风琴重建类别行与当前展开类别的条目，并同步高度。"""
+        self._clear_action_list()
+        categories = (
+            ("skill", tr("workspace.chat.skills_menu"), len(self._auxiliary_actions)),
+            ("hek", tr("workspace.chat.hek_menu"), len(_HEK_ACTIONS)),
+            ("permission", tr("workflow.agent.permission_mode"), len(_PERMISSION_MODES)),
+        )
+        item_count = 0
+        for key, label, count in categories:
+            active = self._active_category == key
+            self._append_category_button(
+                key, label=label, count=count, active=active
             )
-            cards.addWidget(button, 1)
-            self.auxiliary_action_buttons[action] = button
-            self._auxiliary_action_labels[action] = (title_label, desc_label)
-        outer.addLayout(cards)
-        self._aux_popup = popup
+            if active:
+                item_count = self._category_rows(
+                    key,
+                    prompt_enabled=not self._busy and not self._send_blocked,
+                )
+        gap = metrics.px(2)
+        target = metrics.px(8) + len(categories) * metrics.px(32) + (len(categories) - 1) * gap
+        if item_count:
+            target += item_count * metrics.px(30) + item_count * gap + metrics.px(2)
+        target = min(target, metrics.px(220))
+        self._action_scroll.setFixedHeight(target)
+        self._sync_action_bar_height(target)
+
+    def _sync_action_bar_height(self, target: int) -> None:
+        """更新操作栏目标高度，展开态下以轻动画过渡类别切换。"""
+        host = self.action_bar_host
+        previous = host.height()
+        host.set_target_height(target)
+        if (
+            not self._action_bar_open
+            or host.progress < 0.99
+            or previous == target
+        ):
+            return
+        self._stop_action_bar_height_animation()
+        min_anim = QPropertyAnimation(host, b"minimumHeight", self)
+        max_anim = QPropertyAnimation(host, b"maximumHeight", self)
+        for anim in (min_anim, max_anim):
+            anim.setDuration(160)
+            anim.setStartValue(previous)
+            anim.setEndValue(target)
+            anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        group = QParallelAnimationGroup(self)
+        group.addAnimation(min_anim)
+        group.addAnimation(max_anim)
+        self._action_bar_height_animation = group
+        group.finished.connect(self._on_action_bar_height_animation_finished)
+        group.start()
+
+    def _on_action_bar_height_animation_finished(self) -> None:
+        """类别切换高度动画结束后释放引用。"""
+        self._stop_action_bar_height_animation()
+
+    def _stop_action_bar_height_animation(self) -> None:
+        """停止类别切换高度动画。"""
+        if self._action_bar_height_animation is not None:
+            self._action_bar_height_animation.stop()
+            self._action_bar_height_animation.deleteLater()
+            self._action_bar_height_animation = None
+
+    def _on_action_category_clicked(self, category: str) -> None:
+        """点击类别时只展开该类别条目，再次点击则收起。"""
+        self._active_category = "" if self._active_category == category else category
+        self._refresh_action_bar()
+
+    def _stop_action_bar_animation(self) -> None:
+        """停止正在进行的操作栏与图标动画。"""
+        self._stop_action_bar_height_animation()
+        if self._action_bar_animation is not None:
+            self._action_bar_animation.stop()
+            self._action_bar_animation.deleteLater()
+            self._action_bar_animation = None
+
+    def _set_add_button_expanded(self, expanded: bool) -> None:
+        """同步 + / × 按钮的语义属性与提示文案。"""
+        self.add_button.setProperty("expanded", "true" if expanded else "false")
+        repolish(self.add_button)
+        tooltip = (
+            tr("workspace.chat.action_bar_close")
+            if expanded
+            else tr("workspace.chat.skills_picker_tooltip")
+        )
+        self.add_button.setToolTip(tooltip)
+        self.add_button.setAccessibleName(tooltip)
+
+    def _toggle_action_bar(self) -> None:
+        """点击 + 后先把加号旋转为 ×，再展开操作栏；再次点击反向收起。"""
+        if self._action_bar_open:
+            self._close_action_bar()
+        else:
+            self._open_action_bar()
+
+    def _open_action_bar(self) -> None:
+        """播放 + → × 旋转，再展开类别操作栏（默认仅显示类别行）。"""
+        if self._action_bar_open or self._send_blocked or not self._auxiliary_by_id:
+            return
+        self._action_bar_open = True
+        self._stop_action_bar_animation()
+        self._active_category = ""
+        self._refresh_action_bar()
+        host = self.action_bar_host
+        self._set_add_button_expanded(True)
+
+        rotate = QPropertyAnimation(self.add_button, b"rotation", self)
+        rotate.setDuration(150)
+        rotate.setStartValue(self.add_button.rotation)
+        rotate.setEndValue(45.0)
+        rotate.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+        expand = QPropertyAnimation(host, b"progress", self)
+        expand.setDuration(180)
+        expand.setStartValue(host.progress)
+        expand.setEndValue(1.0)
+        expand.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+        sequence = QSequentialAnimationGroup(self)
+        sequence.addAnimation(rotate)
+        sequence.addAnimation(expand)
+        self._action_bar_animation = sequence
+        sequence.finished.connect(self._on_action_bar_animation_finished)
+        sequence.start()
+
+    def _close_action_bar(self, *, immediate: bool = False) -> None:
+        """先收起操作栏，再把 × 旋回 +。"""
+        if not self._action_bar_open:
+            return
+        self._action_bar_open = False
+        self._stop_action_bar_animation()
+        self._set_add_button_expanded(False)
+        host = self.action_bar_host
+        if immediate:
+            host.progress = 0.0
+            self.add_button.rotation = 0.0
+            return
+
+        collapse = QPropertyAnimation(host, b"progress", self)
+        collapse.setDuration(160)
+        collapse.setStartValue(host.progress)
+        collapse.setEndValue(0.0)
+        collapse.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+        rotate = QPropertyAnimation(self.add_button, b"rotation", self)
+        rotate.setDuration(140)
+        rotate.setStartValue(self.add_button.rotation)
+        rotate.setEndValue(0.0)
+        rotate.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+        sequence = QSequentialAnimationGroup(self)
+        sequence.addAnimation(collapse)
+        sequence.addAnimation(rotate)
+        self._action_bar_animation = sequence
+        sequence.finished.connect(self._on_action_bar_animation_finished)
+        sequence.start()
+
+    def _on_action_bar_animation_finished(self) -> None:
+        """动画结束后释放动画组引用。"""
+        self._stop_action_bar_animation()
+
+    def _on_action_chip_clicked(self, action_id: str) -> None:
+        """选择技能或 HEK 操作并收起操作栏。"""
+        self._choose_auxiliary_action(action_id)
+        self._close_action_bar()
+
+    def _on_permission_chip_clicked(self, mode: str) -> None:
+        """切换权限模式并收起操作栏。"""
+        self._choose_permission_mode(mode)
+        self._close_action_bar()
+
+    def _choose_permission_mode(self, mode: str) -> None:
+        self.set_permission_mode(mode)
+
+    def set_auxiliary_actions(self, actions: list[dict[str, Any]] | None) -> None:
+        """Replace the skill entries offered by the composer + selector."""
+        normalized: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for item in actions or []:
+            if not isinstance(item, dict):
+                continue
+            action_id = str(item.get("id") or "").strip()
+            if not action_id or action_id in seen:
+                continue
+            seen.add(action_id)
+            kind = str(item.get("kind") or "prompt")
+            if kind != "prompt":
+                continue
+            normalized.append(
+                {
+                    "id": action_id,
+                    "title": str(item.get("title") or action_id),
+                    "description": str(item.get("description") or ""),
+                    "icon": self._auxiliary_icon_name(item.get("icon")),
+                    "prompt": str(item.get("prompt") or ""),
+                    "kind": "prompt",
+                }
+            )
+        self._auxiliary_actions = normalized
+        self._auxiliary_by_id = {item["id"]: item for item in normalized}
+        for item in self._hek_action_descriptors():
+            self._auxiliary_by_id[item["id"]] = item
+        if self._auxiliary_action and self._auxiliary_action not in self._auxiliary_by_id:
+            self.clear_auxiliary_action()
+        self._refresh_action_bar()
+        self._sync_composer()
 
     # ── public API ────────────────────────────────────────────────────────
     @property
@@ -533,35 +1020,30 @@ class AgentDock(QFrame):
         return self._status
 
     @property
-    def auxiliary_popup(self) -> QFrame | None:
-        return self._aux_popup
-
-    @property
     def auxiliary_action(self) -> str:
         return self._auxiliary_action
 
     @property
     def permission_mode(self) -> str:
-        combo = getattr(self, "permission_combo", None)
-        if combo is not None:
-            data = combo.currentData()
-            if isinstance(data, str) and data:
-                return data
         return self._permission_mode or "approve-all"
 
     def set_permission_mode(self, mode: str) -> None:
         value = str(mode or "").strip().lower().replace("_", "-")
         if value.startswith("--"):
             value = value[2:]
-        index = self.permission_combo.findData(value)
-        if index < 0:
+        if value not in {item[0] for item in _PERMISSION_MODES}:
             return
-        self.permission_combo.setCurrentIndex(index)
+        changed = value != self._permission_mode
+        self._permission_mode = value
+        if changed:
+            self.permission_mode_changed.emit(value)
+            self._refresh_action_bar()
 
     def set_auxiliary_action(self, action: str) -> None:
         value = str(action or "")
-        self._auxiliary_action = value if value in _AUXILIARY_BY_ACTION else ""
+        self._auxiliary_action = value if value in self._auxiliary_by_id else ""
         self._render_auxiliary_tag()
+        self._refresh_action_bar()
         self._sync_composer()
 
     def clear_auxiliary_action(self) -> None:
@@ -569,6 +1051,7 @@ class AgentDock(QFrame):
             return
         self._auxiliary_action = ""
         self._render_auxiliary_tag()
+        self._refresh_action_bar()
         self._sync_composer()
 
     def set_context(
@@ -649,6 +1132,12 @@ class AgentDock(QFrame):
     def append_event(self, event: dict[str, Any]) -> None:
         if not isinstance(event, dict):
             return
+        if str(event.get("type") or "") == "progress":
+            self._events = [
+                item
+                for item in self._events
+                if str(item.get("type") or "") != "progress"
+            ]
         self._events.append(dict(event))
         self._rebuild_feed()
 
@@ -889,49 +1378,22 @@ class AgentDock(QFrame):
             label.setText(text)
         self._style_stream_label(label, event)
 
-    def resizeEvent(self, event: object) -> None:  # noqa: N802 - Qt API
-        super().resizeEvent(event)  # type: ignore[arg-type]
-        popup = self._aux_popup
-        if popup is not None and popup.isVisible():
-            self._position_auxiliary_popup()
-
     def eventFilter(self, watched: object, event: object) -> bool:  # noqa: N802
         event_type = getattr(event, "type", lambda: None)()
-        popup = self._aux_popup
-        if (
-            event_type == QEvent.Type.MouseButtonPress
-            and popup is not None
-            and popup.isVisible()
-        ):
-            position = self._event_global_position(event)
-            if position is not None:
-                in_popup = popup.rect().contains(popup.mapFromGlobal(position))
-                in_input = self.input_field.rect().contains(
-                    self.input_field.mapFromGlobal(position)
-                )
-                if not in_popup and not in_input:
-                    self._hide_auxiliary_popup()
         if event_type == QEvent.Type.Resize and watched is not None:
             stream_event = getattr(watched, "_agent_stream_event", None)
             if isinstance(stream_event, dict):
                 self._apply_stream_text(watched, stream_event)  # type: ignore[arg-type]
         return super().eventFilter(watched, event)  # type: ignore[arg-type]
 
-    @staticmethod
-    def _event_global_position(event: object) -> QPoint | None:
-        getter = getattr(event, "globalPosition", None)
-        if callable(getter):
-            try:
-                return getter().toPoint()
-            except Exception:  # noqa: BLE001 - best effort across Qt bindings
-                pass
-        legacy = getattr(event, "globalPos", None)
-        if callable(legacy):
-            try:
-                return legacy()
-            except Exception:  # noqa: BLE001
-                pass
-        return None
+    def keyPressEvent(self, event: object) -> None:  # noqa: N802 - Qt API
+        """按 Escape 收起已展开的操作栏。"""
+        key = getattr(event, "key", lambda: None)()
+        if key == Qt.Key.Key_Escape and self._action_bar_open:
+            self._close_action_bar()
+            event.accept()  # type: ignore[attr-defined]
+            return
+        super().keyPressEvent(event)  # type: ignore[arg-type]
 
     def _toggle_stream_event(self, event: dict[str, Any]) -> None:
         event["collapsed"] = not bool(event.get("collapsed", True))
@@ -973,6 +1435,90 @@ class AgentDock(QFrame):
             except RuntimeError:
                 self._stream_status_label = None
 
+    # ── assistant progress: spinner + typewriter thinking ──────────────────
+    def start_agent_progress(self, agent_name: str = "") -> None:
+        event = {
+            "type": "progress",
+            "id": f"progress-{len(self._events) + 1}",
+            "agent": str(agent_name or self._agent_name),
+            "text": "",
+            "live": True,
+        }
+        self.append_event(event)
+
+    def set_agent_progress(self, text: str) -> None:
+        payload = str(text or "")
+        event = self._progress_event
+        if event is None:
+            event = next(
+                (
+                    item
+                    for item in reversed(self._events)
+                    if isinstance(item, dict) and item.get("type") == "progress"
+                ),
+                None,
+            )
+            if event is None:
+                return
+            self._progress_event = event
+        if str(event.get("text") or "") == payload and self._progress_target_text == payload:
+            return
+        event["text"] = payload
+        self._progress_target_text = payload
+        if not payload.startswith(self._progress_shown_text):
+            self._progress_shown_text = ""
+        if payload and not self._progress_timer.isActive():
+            self._progress_timer.start()
+
+    def remove_agent_progress(self) -> None:
+        self._progress_timer.stop()
+        if self._progress_spinner is not None:
+            try:
+                self._progress_spinner.stop()
+            except RuntimeError:
+                pass
+        self._progress_event = None
+        self._progress_label = None
+        self._progress_spinner = None
+        self._progress_status_label = None
+        self._progress_target_text = ""
+        self._progress_shown_text = ""
+        self._events = [
+            item
+            for item in self._events
+            if str(item.get("type") or "") != "progress"
+        ]
+        self._rebuild_feed()
+
+    def _progress_tick(self) -> None:
+        label = self._progress_label
+        if label is None:
+            self._progress_timer.stop()
+            return
+        target = self._progress_target_text
+        shown = self._progress_shown_text
+        if not target.startswith(shown):
+            shown = ""
+            self._progress_shown_text = ""
+        remaining = target[len(shown) :]
+        if not remaining:
+            self._progress_timer.stop()
+            return
+        step = min(len(remaining), max(2, len(remaining) // 10))
+        shown = shown + remaining[:step]
+        self._progress_shown_text = shown
+        try:
+            label.setText(shown)
+            label.setVisible(bool(shown))
+        except RuntimeError:
+            self._progress_label = None
+            self._progress_timer.stop()
+            return
+        if self._feed_stick_bottom:
+            self._scroll_feed_to_bottom()
+        if shown == target:
+            self._progress_timer.stop()
+
     def resume_live_output(self) -> None:
         """Re-adopt a live stream event after loading stored messages."""
         event = next(
@@ -995,8 +1541,6 @@ class AgentDock(QFrame):
 
     def set_busy(self, busy: bool) -> None:
         self._busy = bool(busy)
-        if self._busy:
-            self._hide_auxiliary_popup()
         self._sync_composer()
 
     # ── header / composer ─────────────────────────────────────────────────
@@ -1016,7 +1560,6 @@ class AgentDock(QFrame):
 
     def _on_input_text_changed(self) -> None:
         self._sync_composer()
-        self._hide_auxiliary_popup()
 
     def _on_input_focus_changed(self, focused: bool) -> None:
         if getattr(self, "composer_frame", None) is None:
@@ -1024,55 +1567,18 @@ class AgentDock(QFrame):
         self.composer_frame.setProperty("focused", "true" if focused else "false")
         repolish(self.composer_frame)
 
-    def _refresh_permission_combo(self) -> None:
-        combo = getattr(self, "permission_combo", None)
-        if combo is None:
-            return
-        combo.blockSignals(True)
-        try:
-            for index, (mode, label_key, desc_key) in enumerate(_PERMISSION_MODES):
-                item_index = combo.findData(mode)
-                if item_index < 0:
-                    continue
-                combo.setItemText(item_index, tr(label_key))
-                combo.setItemData(
-                    item_index,
-                    tr(desc_key),
-                    Qt.ItemDataRole.ToolTipRole,
-                )
-            display_index = combo.findData(self.permission_mode)
-            if display_index >= 0:
-                combo.setCurrentIndex(display_index)
-        finally:
-            combo.blockSignals(False)
-        self._update_permission_combo_tooltip()
-
-    def _update_permission_combo_tooltip(self) -> None:
-        combo = getattr(self, "permission_combo", None)
-        if combo is None:
-            return
-        tooltip = tr("workflow.agent.permission_mode_tooltip")
-        combo.setToolTip(tooltip)
-        combo.setAccessibleName(tr("workflow.agent.permission_mode"))
-
-    def _on_permission_mode_changed(self, _index: int = -1) -> None:
-        mode = self.permission_mode
-        changed = mode != self._permission_mode
-        self._permission_mode = mode
-        self._update_permission_combo_tooltip()
-        if changed:
-            self.permission_mode_changed.emit(mode)
-
     def _render_auxiliary_tag(self) -> None:
         action = self._auxiliary_action
-        if not action or action not in _AUXILIARY_BY_ACTION:
+        descriptor = self._resolve_auxiliary_descriptor(action)
+        if not action or descriptor is None:
             self.auxiliary_tag.hide()
             return
-        _action, title_key, desc_key, icon_name = _AUXILIARY_BY_ACTION[action]
-        self.auxiliary_tag_icon.setText(icon_name)
-        self.auxiliary_tag_label.setText(tr(title_key))
-        self.auxiliary_tag.setToolTip(tr(desc_key))
-        self.auxiliary_tag.setAccessibleName(tr(title_key))
+        title = str(descriptor.get("title") or action)
+        description = str(descriptor.get("description") or "")
+        self.auxiliary_tag_icon.setText(self._auxiliary_icon_name(descriptor.get("icon")))
+        self.auxiliary_tag_label.setText(title)
+        self.auxiliary_tag.setToolTip(description)
+        self.auxiliary_tag.setAccessibleName(title)
         self.auxiliary_tag.show()
 
     def set_send_blocked(self, blocked: bool) -> None:
@@ -1087,9 +1593,13 @@ class AgentDock(QFrame):
         if self._send_blocked:
             has_content = False
         self.input_field.setEnabled(not self._busy)
-        # Permission scope can be changed while a turn is running; the
-        # controller forwards the change to the active structured turn.
-        self.permission_combo.setEnabled(True)
+        # Keep + available while running so the permission mode can
+        # still change the active turn's scope.
+        self.add_button.setEnabled(
+            not self._send_blocked and bool(self._auxiliary_by_id)
+        )
+        if self._send_blocked and self._action_bar_open:
+            self._close_action_bar(immediate=True)
         self.auxiliary_tag_remove.setEnabled(not self._busy)
         if self._busy:
             # Running: the send action becomes a stop action in place.
@@ -1112,60 +1622,7 @@ class AgentDock(QFrame):
             return
         self._try_send()
 
-    def _show_auxiliary_popup(self) -> None:
-        popup = self._aux_popup
-        if popup is None or self._busy or not self.input_field.isEnabled():
-            return
-        self._position_auxiliary_popup()
-        popup.show()
-        popup.raise_()
-        app = QApplication.instance()
-        if app is not None and not self._aux_filter_installed:
-            app.installEventFilter(self)
-            self._aux_filter_installed = True
-
-    def _hide_auxiliary_popup(self) -> None:
-        if self._aux_filter_installed:
-            app = QApplication.instance()
-            if app is not None:
-                app.removeEventFilter(self)
-            self._aux_filter_installed = False
-        popup = self._aux_popup
-        if popup is not None and popup.isVisible():
-            popup.hide()
-
-    def _position_auxiliary_popup(self) -> None:
-        popup = self._aux_popup
-        if popup is None:
-            return
-        width = min(
-            max(metrics.px(320), self.input_field.width()),
-            max(metrics.px(280), self.width() - metrics.px(16)),
-        )
-        popup.setFixedWidth(width)
-        layout = popup.layout()
-        if layout is not None:
-            layout.activate()
-        height = max(
-            1,
-            layout.sizeHint().height() if layout is not None else popup.sizeHint().height(),
-        )
-        origin = self.input_field.mapTo(self, QPoint(0, 0))
-        x = origin.x()
-        margin = metrics.px(8)
-        gap = metrics.px(10)
-        if x + width > self.width() - margin:
-            x = max(margin, self.width() - width - margin)
-        y = origin.y() - height - gap
-        if y < margin:
-            y = min(
-                self.height() - height - margin,
-                origin.y() + self.input_field.height() + gap,
-            )
-        popup.setGeometry(x, max(margin, y), width, height)
-
     def _choose_auxiliary_action(self, action: str) -> None:
-        self._hide_auxiliary_popup()
         self.auxiliary_action_requested.emit(action)
 
     def _emit_quick_index(self, index: int) -> None:
@@ -1180,17 +1637,33 @@ class AgentDock(QFrame):
         action = self._auxiliary_action
         if self._busy or self._send_blocked:
             return
-        message = typed
-        prompt_key = _AUXILIARY_PROMPT_KEYS.get(action)
-        if prompt_key:
-            prompt = tr(prompt_key)
-            message = f"{prompt}\n{typed}" if typed else prompt
-        if not message:
+        descriptor = self._resolve_auxiliary_descriptor(action) if action else None
+        if descriptor is not None:
+            prompt = str(descriptor.get("prompt") or "")
+            if prompt:
+                if "{input}" in prompt:
+                    agent_message = prompt.replace("{input}", typed).strip()
+                else:
+                    agent_message = f"{prompt}\n{typed}" if typed else prompt
+            else:
+                agent_message = typed
+            if not agent_message and not typed:
+                return
+            action_id = str(descriptor.get("id") or action)
+            title = str(descriptor.get("title") or action_id)
+            icon = str(descriptor.get("icon") or "")
+            self._auxiliary_action = ""
+            self._render_auxiliary_tag()
+            self._refresh_action_bar()
+            self.input_field.clear()
+            self.action_send_requested.emit(
+                action_id, title, icon, typed, agent_message
+            )
             return
-        self._auxiliary_action = ""
-        self._render_auxiliary_tag()
+        if not typed:
+            return
         self.input_field.clear()
-        self.send_requested.emit(message)
+        self.send_requested.emit(typed)
 
     # ── feed rendering ────────────────────────────────────────────────────
     def _on_feed_scroll_value(self, value: int) -> None:
@@ -1240,6 +1713,18 @@ class AgentDock(QFrame):
         sticky = self._feed_stick_bottom
         previous_value = bar.value() if bar is not None else 0
         self._suppress_feed_scroll = True
+        self._progress_timer.stop()
+        if self._progress_spinner is not None:
+            try:
+                self._progress_spinner.stop()
+            except RuntimeError:
+                pass
+        self._progress_label = None
+        self._progress_spinner = None
+        self._progress_status_label = None
+        self._progress_event = None
+        self._progress_target_text = ""
+        self._progress_shown_text = ""
         try:
             _clear_layout(self.feed_layout)
             self._stream_label = None
@@ -1276,7 +1761,7 @@ class AgentDock(QFrame):
     def _build_event_widget(self, event: dict[str, Any]) -> QWidget | None:
         kind = str(event.get("type") or "activity")
         if kind == "user":
-            return self._build_user_bubble(str(event.get("text") or ""))
+            return self._build_user_bubble(event)
         if kind == "agent":
             return self._build_agent_card(event)
         if kind == "question":
@@ -1287,13 +1772,26 @@ class AgentDock(QFrame):
             return self._build_gate_card(event)
         if kind == "stream":
             return self._build_stream_card(event)
+        if kind == "progress":
+            return self._build_progress_card(event)
         if kind == "thinking":
             return self._build_thinking_row(str(event.get("text") or ""))
         if kind == "error":
             return self._build_error_card(str(event.get("text") or ""))
         return self._build_activity_row(event)
 
-    def _build_user_bubble(self, text: str) -> QWidget:
+    def _build_user_bubble(self, event: dict[str, Any] | str) -> QWidget:
+        payload = event if isinstance(event, dict) else {"text": str(event or "")}
+        text = str(payload.get("text") or "")
+        action_id = str(payload.get("action_id") or "")
+        action_label = str(payload.get("action_label") or "")
+        action_icon = str(payload.get("action_icon") or "")
+        descriptor = (
+            self._resolve_auxiliary_descriptor(action_id) if action_id else None
+        )
+        if descriptor is not None:
+            action_label = action_label or str(descriptor.get("title") or action_id)
+            action_icon = action_icon or str(descriptor.get("icon") or "")
         row = QWidget(self.feed)
         layout = QHBoxLayout(row)
         metrics.margins(layout, 64, 0, 0, 0)
@@ -1304,8 +1802,32 @@ class AgentDock(QFrame):
         metrics.max_width(bubble, 620)
         bubble_layout = QVBoxLayout(bubble)
         metrics.margins(bubble_layout, 10, 7, 10, 7)
-        label = make_label(text, "body_medium", parent=bubble, wrap=True)
-        bubble_layout.addWidget(label)
+        metrics.spacing(bubble_layout, 4)
+        if action_label:
+            tag = QFrame(bubble)
+            tag.setObjectName("agentUserTag")
+            tag.setSizePolicy(
+                QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed
+            )
+            tag_layout = QHBoxLayout(tag)
+            metrics.margins(tag_layout, 6, 2, 6, 2)
+            metrics.spacing(tag_layout, 4)
+            icon_name = self._auxiliary_icon_name(action_icon)
+            tag_icon = QLabel(icon_name, tag)
+            tag_icon.setObjectName("agentUserTagIcon")
+            tag_icon.setFont(icon_font(13))
+            tag_layout.addWidget(tag_icon, 0, Qt.AlignmentFlag.AlignVCenter)
+            tag_text = make_label(
+                action_label, "body_small", parent=tag
+            )
+            tag_text.setObjectName("agentUserTagText")
+            tag_layout.addWidget(tag_text, 0, Qt.AlignmentFlag.AlignVCenter)
+            if action_id:
+                tag.setToolTip(action_id)
+            bubble_layout.addWidget(tag, 0, Qt.AlignmentFlag.AlignLeft)
+        if text:
+            label = make_label(text, "body_medium", parent=bubble, wrap=True)
+            bubble_layout.addWidget(label)
         layout.addWidget(bubble, 0)
         return row
 
@@ -1735,6 +2257,69 @@ class AgentDock(QFrame):
             layout.addLayout(self._build_actions_row(card, actions))
         return card
 
+    def _build_progress_card(self, event: dict[str, Any]) -> QWidget:
+        card = QFrame(self.feed)
+        card.setObjectName("agentProgressCard")
+        outer = QHBoxLayout(card)
+        metrics.margins(outer, 0, 2, 0, 2)
+        metrics.spacing(outer, 8)
+        avatar = QLabel("smart_toy", card)
+        avatar.setObjectName("agentMessageAvatar")
+        avatar.setFont(icon_font(16))
+        metrics.fixed_size(avatar, 22, 22)
+        avatar.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        outer.addWidget(avatar, 0, Qt.AlignmentFlag.AlignTop)
+        column = QVBoxLayout()
+        column.setContentsMargins(0, 0, 0, 0)
+        metrics.spacing(column, 4)
+        header = QHBoxLayout()
+        header.setContentsMargins(0, 0, 0, 0)
+        metrics.spacing(header, 6)
+        header.addWidget(
+            make_label(
+                str(event.get("agent") or self._agent_name),
+                "label_medium",
+                parent=card,
+            )
+        )
+        live = bool(event.get("live", True))
+        spinner = RingSpinner(14, 2.0, card)
+        spinner.setVisible(live)
+        if live:
+            spinner.start()
+        header.addWidget(spinner, 0, Qt.AlignmentFlag.AlignVCenter)
+        status_label = make_label(
+            tr("workflow.agent.processing") if live else tr("workflow.agent.output_finished"),
+            "body_small",
+            color=M3["on_surface_variant"],
+            parent=card,
+        )
+        status_label.setObjectName("agentProgressStatus")
+        header.addWidget(status_label, 0, Qt.AlignmentFlag.AlignVCenter)
+        header.addStretch(1)
+        column.addLayout(header)
+        content = make_label(
+            "",
+            "body_small",
+            color=M3["on_surface_variant"],
+            parent=card,
+            wrap=True,
+        )
+        content.setObjectName("agentProgressText")
+        content.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        content.setVisible(False)
+        column.addWidget(content, 1)
+        outer.addLayout(column, 1)
+        self._progress_event = event
+        self._progress_label = content
+        self._progress_spinner = spinner
+        self._progress_status_label = status_label
+        self._progress_target_text = str(event.get("text") or "")
+        self._progress_shown_text = ""
+        if self._progress_target_text and live:
+            self._progress_timer.start()
+        return card
+
     def _build_stream_card(self, event: dict[str, Any]) -> QWidget:
         card = QFrame(self.feed)
         card.setObjectName("agentMessageCard")
@@ -1926,20 +2511,11 @@ class AgentDock(QFrame):
             button.setText(tr(key) if key else "")
         self.input_field.setPlaceholderText(tr(self._placeholder_key))
         self.input_field.setAccessibleName(tr(self._input_label_key))
-        self._refresh_permission_combo()
         self.auxiliary_tag_remove.setToolTip(tr("common.close"))
         self.auxiliary_tag_remove.setAccessibleName(tr("common.close"))
         self._render_auxiliary_tag()
-        self.auxiliary_title_label.setText(tr("workspace.chat.auxiliary"))
-        for action, key, desc_key, _icon in _AUXILIARY_ITEMS:
-            button = self.auxiliary_action_buttons.get(action)
-            if button is None:
-                continue
-            title_label, desc_label = self._auxiliary_action_labels[action]
-            title_label.setText(tr(key))
-            desc_label.setText(tr(desc_key))
-            button.setAccessibleName(tr(key))
-            button.setToolTip(tr(desc_key))
+        self._refresh_action_bar()
+        self._set_add_button_expanded(self._action_bar_open)
         self.footer_label.setText(tr(self._footer_key))
         self._sync_composer()
         self._rebuild_feed()

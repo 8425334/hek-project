@@ -15,7 +15,27 @@ from .onboarding.engineering_skill import (
 )
 
 SKILL_EVENTS_REL = ".hek/state/skill-events.jsonl"
-SKILL_EVENTS = ("loaded", "selected", "verified", "fallback", "completed")
+SKILL_EVENTS = (
+    "loaded",
+    "selected",
+    "verified",
+    "fallback",
+    "completed",
+    "run",
+    "run-failed",
+    "run-denied",
+)
+RUN_SKILL_EVENTS = ("run", "run-failed", "run-denied")
+_RUN_DETAIL_FIELDS = (
+    "script",
+    "exit_code",
+    "duration_ms",
+    "truncated",
+    "redacted",
+    "ok",
+    "error_code",
+    "approval_request_id",
+)
 _HEADING_RE = re.compile(r"(?m)^#{1,3}\s+(.+?)\s*$")
 _REQUIRED_MANIFEST_FIELDS = (
     "name",
@@ -35,6 +55,24 @@ _REQUIRED_MANIFEST_FIELDS = (
 
 def _diag(code: str, message: str) -> dict[str, Any]:
     return {"code": code, "level": "blocked", "area": "skill", "message": message}
+
+
+def _sanitize_run_detail(detail: object) -> dict[str, Any]:
+    """Keep only bounded metadata fields for script run events (never output/secret text)."""
+    if not isinstance(detail, dict):
+        return {}
+    cleaned: dict[str, Any] = {}
+    for field in _RUN_DETAIL_FIELDS:
+        if field not in detail:
+            continue
+        value = detail.get(field)
+        if isinstance(value, bool):
+            cleaned[field] = value
+        elif isinstance(value, int) and not isinstance(value, bool):
+            cleaned[field] = value
+        elif isinstance(value, str):
+            cleaned[field] = value[:200]
+    return cleaned
 
 
 def record_skill_event(
@@ -58,6 +96,10 @@ def record_skill_event(
             "errors": [f"invalid skill event: {event!r} (expected one of {', '.join(SKILL_EVENTS)})"],
             "diagnostics": [_diag("skill.event-invalid", f"invalid skill event: {event!r}")],
         }
+    if normalized in RUN_SKILL_EVENTS:
+        detail = _sanitize_run_detail(detail)
+    elif not isinstance(detail, (dict, list, str)):
+        detail = None
     record = {
         "schema_version": 1,
         "kind": "skill-event",
@@ -67,7 +109,7 @@ def record_skill_event(
         "version": str(version or ""),
         "change_id": str(change_id or ""),
         "actor": str(actor or ""),
-        "detail": detail if isinstance(detail, (dict, list, str)) else None,
+        "detail": detail,
     }
     path = Path(root) / SKILL_EVENTS_REL
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -82,6 +124,7 @@ def skill_metrics(root: Path | str, *, skill: str = "") -> dict[str, Any]:
     counts: dict[str, int] = {}
     by_version: dict[str, int] = {}
     by_skill: dict[str, int] = {}
+    by_script: dict[str, int] = {}
     changes: set[str] = set()
     total = 0
     if path.is_file():
@@ -110,6 +153,10 @@ def skill_metrics(root: Path | str, *, skill: str = "") -> dict[str, Any]:
             change_id = str(payload.get("change_id") or "")
             if change_id:
                 changes.add(change_id)
+            detail = payload.get("detail")
+            if isinstance(detail, dict) and isinstance(detail.get("script"), str) and detail["script"]:
+                script_id = detail["script"]
+                by_script[script_id] = by_script.get(script_id, 0) + 1
     return {
         "status": "ok",
         "exit_code": 0,
@@ -119,6 +166,7 @@ def skill_metrics(root: Path | str, *, skill: str = "") -> dict[str, Any]:
         "by_event": counts,
         "by_skill": by_skill,
         "by_version": by_version,
+        "by_script": by_script,
         "changes": len(changes),
     }
 

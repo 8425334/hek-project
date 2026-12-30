@@ -161,5 +161,89 @@ class CliTests(unittest.TestCase):
             self.assertEqual(json.loads(out)["error_code"], "knowledge.not-found")
 
 
+class SkillCliTests(unittest.TestCase):
+    def _run(self, argv: list[str]) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = main(argv)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_skills_cli_list_import_apply_toggle_remove(self) -> None:
+        from hek_core.engine.skills import store as skill_store
+        from tests.unit.test_skills import _make_pack
+
+        with tempfile.TemporaryDirectory() as directory, isolated_env():
+            base = Path(directory)
+            root = base / "project"
+            root.mkdir()
+            pack = _make_pack(base / "pack")
+            code, out, _err = self._run(["skills", "list", "--path", str(root), "--json"])
+            self.assertEqual(code, 0)
+            listing = json.loads(out)
+            self.assertEqual(listing["operation"], "skill.catalog")
+            self.assertIn("workspace-actions", [item["name"] for item in listing["data"]["skills"]])
+
+            code, out, _err = self._run(["skills", "import", str(pack), "--scope", "global", "--json"])
+            self.assertEqual(code, 0)
+            plan = json.loads(out)
+            self.assertEqual(plan["status"], "preview")
+            plan_id = plan["data"]["plan_id"]
+            self.assertFalse((skill_store.global_plugins_dir() / "internal-troubleshoot").exists())
+
+            code, out, _err = self._run(["skills", "apply", "--plan-id", plan_id, "--scope", "global", "--json"])
+            self.assertEqual(code, 2)
+            self.assertEqual(json.loads(out)["error_code"], "operation.confirm-required")
+
+            code, out, _err = self._run(
+                ["skills", "apply", "--plan-id", plan_id, "--scope", "global", "--confirm", "--json"]
+            )
+            self.assertEqual(code, 0)
+            applied = json.loads(out)
+            self.assertEqual(applied["operation"], "skill.apply")
+            self.assertEqual(applied["status"], "ok")
+            self.assertIn("receipt", applied["data"])
+            self.assertTrue((skill_store.global_plugins_dir() / "internal-troubleshoot" / "SKILL.md").is_file())
+
+            code, out, _err = self._run(["skills", "list", "--path", str(root), "--json"])
+            self.assertEqual(code, 0)
+            self.assertIn("internal-troubleshoot", [item["name"] for item in json.loads(out)["data"]["skills"]])
+
+            code, out, _err = self._run(
+                ["skills", "disable", "internal-troubleshoot", "--scope", "global", "--confirm", "--json"]
+            )
+            self.assertEqual(code, 0)
+            self.assertEqual(json.loads(out)["status"], "ok")
+            code, out, _err = self._run(["skills", "list", "--path", str(root), "--json"])
+            self.assertNotIn("internal-troubleshoot", [item["name"] for item in json.loads(out)["data"]["skills"]])
+            code, out, _err = self._run(["skills", "list", "--path", str(root), "--all", "--json"])
+            disabled_entry = next(
+                item for item in json.loads(out)["data"]["skills"] if item["name"] == "internal-troubleshoot"
+            )
+            self.assertFalse(disabled_entry["enabled"])
+
+            code, out, _err = self._run(
+                ["skills", "enable", "internal-troubleshoot", "--scope", "global", "--confirm", "--json"]
+            )
+            self.assertEqual(code, 0)
+            code, out, _err = self._run(
+                ["skills", "disable", "--action", "workspace-actions.code_analysis", "--scope", "global", "--confirm", "--json"]
+            )
+            self.assertEqual(code, 0)
+            self.assertEqual(json.loads(out)["status"], "ok")
+
+            code, out, _err = self._run(
+                ["skills", "remove", "internal-troubleshoot", "--scope", "global", "--confirm", "--json"]
+            )
+            self.assertEqual(code, 0)
+            self.assertFalse((skill_store.global_plugins_dir() / "internal-troubleshoot").exists())
+
+            code, out, _err = self._run(["skills", "remove", "workspace-actions", "--scope", "global", "--json"])
+            self.assertEqual(code, 2)
+            self.assertEqual(json.loads(out)["error_code"], "skill.builtin-readonly")
+            code, out, _err = self._run(["skills", "import", str(pack), "--scope", "project", "--json"])
+            self.assertEqual(code, 2)
+            self.assertEqual(json.loads(out)["error_code"], "project.root-missing")
+
+
 if __name__ == "__main__":
     unittest.main()

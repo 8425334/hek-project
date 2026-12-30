@@ -114,11 +114,16 @@ def _check(
                 _check(item, item_schema, f"{path}[{index}]", errors, directory=directory)
 
 
-def validate(schema_id: str, data: Any, *, directory: Path | None = None) -> list[str]:
-    schema = load_schema(schema_id, directory)
+def validate_against_schema(schema: dict[str, Any], data: Any, *, directory: Path | None = None) -> list[str]:
+    """Validate data against an in-memory schema object using the supported subset."""
     errors: list[str] = []
     _check(data, schema, "$", errors, directory=directory)
     return errors
+
+
+def validate(schema_id: str, data: Any, *, directory: Path | None = None) -> list[str]:
+    schema = load_schema(schema_id, directory)
+    return validate_against_schema(schema, data, directory=directory)
 
 
 def ensure_valid(schema_id: str, data: Any, *, directory: Path | None = None) -> None:
