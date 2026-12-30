@@ -57,14 +57,14 @@ _OPERATION_TYPES = (
     "activity",
     "error",
 )
-_STATUS_LINE_RE = re.compile(r"(?m)^\s*\[status\][^\n]*\n?")
+_NOISE_LINE_RE = re.compile(r"(?m)^\s*\[(?:status|tool)\][^\n]*\n?")
 
 
 def _clean_stream_text(text: str) -> str:
     raw = str(text or "")
-    if "[status]" not in raw:
+    if "[status]" not in raw and "[tool]" not in raw:
         return raw
-    cleaned = _STATUS_LINE_RE.sub("", raw)
+    cleaned = _NOISE_LINE_RE.sub("", raw)
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
     return cleaned.strip("\n")
 
@@ -1144,7 +1144,7 @@ class SessionWorkspacePanel(QFrame):
         self._kv_row(layout, "session_workspace.overview_project", str(context.get("project_name") or "—"))
         self._kv_row(layout, "session_workspace.overview_path", str(context.get("project_path") or "—"))
         self._kv_row(layout, "session_workspace.overview_agent", str(context.get("agent_name") or "—"))
-        permission = str(context.get("permission_mode") or "approve-reads")
+        permission = str(context.get("permission_mode") or "approve-all")
         self._kv_row(
             layout,
             "session_workspace.overview_permission",

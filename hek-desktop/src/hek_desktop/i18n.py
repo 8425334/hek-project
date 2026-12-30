@@ -31,8 +31,6 @@ _MESSAGES: dict[str, dict[str, str]] = {
         "common.unknown_error": "Unknown error",
         "common.close": "Close",
         # menu
-        "menu.file": "File",
-        "menu.quit": "Quit",
         "window.minimize": "Minimize",
         "window.maximize": "Maximize",
         "window.restore": "Restore",
@@ -720,8 +718,6 @@ _MESSAGES: dict[str, dict[str, str]] = {
         "common.unknown_error": "未知错误",
         "common.close": "关闭",
         # menu
-        "menu.file": "文件",
-        "menu.quit": "退出",
         "window.minimize": "最小化",
         "window.maximize": "最大化",
         "window.restore": "还原",

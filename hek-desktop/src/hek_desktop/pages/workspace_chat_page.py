@@ -501,6 +501,13 @@ class WorkspaceChatPage(Page):
         self._sync_workspace_width()
 
     # ── public state ──────────────────────────────────────────────────────
+    def title_bar_actions(self) -> list[Any]:
+        """Expose the sidebar collapse toggle in the window title bar."""
+        button = self.conversation_history.collapse_button
+        button.setProperty("titleBarLeading", "true")
+        button.setProperty("titleBarControl", "default")
+        return [button]
+
     @property
     def action_buttons(self) -> dict[str, Any]:
         return {

@@ -15,15 +15,15 @@ from typing import Any, Callable
 from ..services.tool_call_filter import should_hide_tool_call, visible_tool_labels
 
 CHAT_EVENT_TYPES = ("user", "agent", "error")
-_STATUS_LINE_RE = re.compile(r"(?m)^\s*\[status\][^\n]*\n?")
+_NOISE_LINE_RE = re.compile(r"(?m)^\s*\[(?:status|tool)\][^\n]*\n?")
 
 
 def clean_stream_text(text: str) -> str:
-    """Drop raw driver status noise such as ``[status] thinking_tokens``."""
+    """Drop raw driver trace noise such as ``[status]`` / ``[tool]`` lines."""
     raw = str(text or "")
-    if "[status]" not in raw:
+    if "[status]" not in raw and "[tool]" not in raw:
         return raw
-    cleaned = _STATUS_LINE_RE.sub("", raw)
+    cleaned = _NOISE_LINE_RE.sub("", raw)
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
     return cleaned.strip("\n")
 
@@ -52,7 +52,7 @@ class ConversationDock:
         events: list[Any] | None = None,
         *,
         agent_name: str = "",
-        permission_mode: str = "approve-reads",
+        permission_mode: str = "approve-all",
         on_change: Callable[[], None] | None = None,
     ) -> None:
         self._events: list[dict[str, Any]] = []
@@ -83,7 +83,7 @@ class ConversationDock:
         self._busy = False
         self._status = "idle"
         self._agent_name = str(agent_name or "")
-        self._permission_mode = str(permission_mode or "approve-reads")
+        self._permission_mode = str(permission_mode or "approve-all")
         self._stream_event: dict[str, Any] | None = None
         self._on_change = on_change
 
@@ -118,7 +118,7 @@ class ConversationDock:
 
     @property
     def permission_mode(self) -> str:
-        return self._permission_mode or "approve-reads"
+        return self._permission_mode or "approve-all"
 
     @property
     def agent_name(self) -> str:
@@ -146,7 +146,7 @@ class ConversationDock:
 
     # ── AgentDock-compatible API ──────────────────────────────────────────
     def set_permission_mode(self, mode: str) -> None:
-        self._permission_mode = str(mode or "approve-reads")
+        self._permission_mode = str(mode or "approve-all")
 
     def set_agent(self, agent_name: str) -> None:
         self._agent_name = str(agent_name or "")

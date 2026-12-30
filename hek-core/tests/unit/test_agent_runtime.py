@@ -167,6 +167,7 @@ class AgentRuntimeDriverTests(unittest.TestCase):
                     root=".",
                     agent_id="claude",
                     prompt="hello",
+                    permission_mode="approve-reads",
                     session_env={"HEK_DESKTOP_SESSION_ID": "ds-1"},
                 ),
                 emit=events.append,
@@ -212,7 +213,12 @@ class AgentRuntimeDriverTests(unittest.TestCase):
                 )
 
             return await denied_driver.run(
-                rt.TurnRequest(root=".", agent_id="claude", prompt="hello"),
+                rt.TurnRequest(
+                    root=".",
+                    agent_id="claude",
+                    prompt="hello",
+                    permission_mode="approve-reads",
+                ),
                 emit=events.append,
                 request_permission=request_permission,
             )
@@ -231,7 +237,12 @@ class AgentRuntimeDriverTests(unittest.TestCase):
                 return rt.PermissionDecision(option_id="allow_once", allowed=True)
 
             return await error_driver.run(
-                rt.TurnRequest(root=".", agent_id="claude", prompt="hello"),
+                rt.TurnRequest(
+                    root=".",
+                    agent_id="claude",
+                    prompt="hello",
+                    permission_mode="approve-reads",
+                ),
                 emit=lambda event: None,
                 request_permission=request_permission,
             )
@@ -341,8 +352,8 @@ class AgentRuntimeDriverTests(unittest.TestCase):
         self.assertEqual(rt.normalize_permission_mode("--approve-all"), "approve-all")
         self.assertEqual(rt.normalize_permission_mode("approve_reads"), "approve-reads")
         self.assertEqual(rt.normalize_permission_mode("deny-all"), "deny-all")
-        self.assertEqual(rt.normalize_permission_mode("unknown"), "approve-reads")
-        self.assertEqual(rt.TurnRequest(root=".", agent_id="claude", prompt="hi").permission_mode, "approve-reads")
+        self.assertEqual(rt.normalize_permission_mode("unknown"), "approve-all")
+        self.assertEqual(rt.TurnRequest(root=".", agent_id="claude", prompt="hi").permission_mode, "approve-all")
 
         async def scenario(mode: str):
             decisions: list[tuple[str, object]] = []

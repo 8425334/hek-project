@@ -21,7 +21,7 @@ def _normalize_permission_mode(value: Any) -> str:
     text = str(value or "").strip().lower().replace("_", "-")
     if text.startswith("--"):
         text = text[2:]
-    return text if text in _PERMISSION_MODES else "approve-reads"
+    return text if text in _PERMISSION_MODES else "approve-all"
 
 
 def _driver_for(agent_id: str) -> Any:
@@ -71,7 +71,7 @@ class DesktopAgentTurn:
         session_env: dict[str, str] | None = None,
         resume_session: str = "",
         model: str = "",
-        permission_mode: str = "approve-reads",
+        permission_mode: str = "approve-all",
         permission_handler: Callable[[Any], Any] | None = None,
         user_prompt_handler: Callable[[Any], Any] | None = None,
         driver: Any | None = None,

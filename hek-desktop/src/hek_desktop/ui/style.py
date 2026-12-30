@@ -58,8 +58,23 @@ def build_app_qss() -> str:
 
 def _build_app_qss_raw() -> str:
     return f"""
-    QMainWindow, QDialog, QWidget#page {{ background: {M3['surface']}; }}
+    QMainWindow {{ background: transparent; }}
+    QDialog, QWidget#page {{ background: {M3['surface']}; }}
     QStackedWidget {{ background: transparent; }}
+    QFrame#windowShadowBackdrop {{
+        background: {M3['surface']};
+        border: none;
+    }}
+    QFrame#windowShell {{
+        background: {M3['workspace_canvas']};
+        border: 1px solid {M3['workspace_border']};
+    }}
+    QStatusBar#windowStatusBar {{
+        background: {M3['workspace_canvas']};
+        color: {M3['workspace_muted']};
+        border: none;
+        border-top: 1px solid {M3['workspace_border']};
+    }}
     QLabel {{ background: transparent; color: {M3['on_surface']}; }}
     QLabel[labelRole="headline_large"] {{ font-size: 20px; font-weight: 600; }}
     QLabel[labelRole="headline_medium"] {{ font-size: 18px; font-weight: 600; }}
@@ -418,8 +433,20 @@ def _build_app_qss_raw() -> str:
         color: {M3['primary']};
     }}
     QWidget#windowTitleBar {{
-        background: {M3['surface']};
-        border-bottom: 1px solid {M3['outline_variant']};
+        background: {M3['workspace_canvas']};
+        border-bottom: 1px solid {M3['workspace_border']};
+    }}
+    QPushButton#conversationHistoryCollapseButton {{
+        background: transparent;
+        border: none;
+        border-radius: 6px;
+        padding: 0px;
+    }}
+    QPushButton#conversationHistoryCollapseButton:hover {{
+        background: {M3['workspace_subtle']};
+    }}
+    QPushButton#conversationHistoryCollapseButton:pressed {{
+        background: {M3['workspace_accent_soft']};
     }}
     QPushButton[titleBarControl="default"] {{
         border-radius: 0px;
@@ -435,20 +462,6 @@ def _build_app_qss_raw() -> str:
     QPushButton[titleBarControl="close"]:hover {{
         background: {M3['error']};
         color: {M3['on_error']};
-    }}
-    QMenuBar {{
-        background: transparent;
-        color: {M3['on_surface']};
-        border: none;
-    }}
-    QMenuBar::item {{
-        background: transparent;
-        color: {M3['on_surface']};
-        padding: 4px 8px;
-        border-radius: 6px;
-    }}
-    QMenuBar::item:selected {{
-        background: {M3['surface_container_high']};
     }}
     QPushButton:disabled {{
         background: {M3['surface_container_highest']};
@@ -935,6 +948,71 @@ def _new_conversation_dialog_qss() -> str:
     """
 
 
+def _workspace_confirm_dialog_qss() -> str:
+    """工作台风格的确认对话框：沿用中性面板、细边框与紧凑控件。"""
+    panel = M3["workspace_panel"]
+    border = M3["workspace_border"]
+    border_strong = M3["workspace_border_strong"]
+    ink = M3["workspace_ink"]
+    muted = M3["workspace_muted"]
+    subtle = M3["workspace_subtle"]
+    accent_ink = M3["workspace_accent_ink"]
+    error = M3["error"]
+    error_hover = M3["error_hover"]
+    on_error = M3["on_error"]
+    return f"""
+    QDialog#workspaceConfirmDialog {{
+        background: {panel};
+        border: 1px solid {border};
+        border-radius: 10px;
+    }}
+    QDialog#workspaceConfirmDialog QLabel#confirmHeadingLabel {{
+        color: {ink};
+        font-size: 15px;
+        font-weight: 600;
+    }}
+    QDialog#workspaceConfirmDialog QLabel#confirmMessageLabel,
+    QDialog#workspaceConfirmDialog QLabel#confirmHelperLabel {{
+        color: {muted};
+        font-size: 12px;
+    }}
+    QDialog#workspaceConfirmDialog QFrame#confirmDivider {{
+        background: {border};
+        border: none;
+        height: 1px;
+    }}
+    QDialog#workspaceConfirmDialog QPushButton#confirmCancelButton {{
+        background: {panel};
+        color: {ink};
+        border: 1px solid {border_strong};
+        border-radius: 6px;
+        padding: 5px 14px;
+        font-size: 12px;
+    }}
+    QDialog#workspaceConfirmDialog QPushButton#confirmCancelButton:hover {{
+        background: {subtle};
+        border-color: {accent_ink};
+    }}
+    QDialog#workspaceConfirmDialog QPushButton#confirmApplyButton {{
+        background: {error};
+        color: {on_error};
+        border: 1px solid {error};
+        border-radius: 6px;
+        padding: 5px 14px;
+        font-size: 12px;
+        font-weight: 600;
+    }}
+    QDialog#workspaceConfirmDialog QPushButton#confirmApplyButton:hover {{
+        background: {error_hover};
+    }}
+    QDialog#workspaceConfirmDialog QPushButton#confirmApplyButton[variant="primary"] {{
+        background: {accent_ink};
+        border-color: {accent_ink};
+        color: {M3['on_primary']};
+    }}
+    """
+
+
 def _workspace_chat_qss() -> str:
     """生成仅作用于 Agent 工作台页面的局部样式，保持其他页面原有视觉。"""
     return f"""
@@ -950,18 +1028,6 @@ def _workspace_chat_qss() -> str:
         font-size: 12px;
         font-weight: 600;
         color: {M3['workspace_muted']};
-    }}
-    #workspaceChatPage QPushButton#conversationHistoryCollapseButton {{
-        background: transparent;
-        border: none;
-        border-radius: 14px;
-        padding: 0px;
-    }}
-    #workspaceChatPage QPushButton#conversationHistoryCollapseButton:hover {{
-        background: {M3['workspace_subtle']};
-    }}
-    #workspaceChatPage QPushButton#conversationHistoryCollapseButton:pressed {{
-        background: {M3['workspace_border']};
     }}
     #workspaceChatPage QPushButton#workspaceNewConversationButton {{
         background: {M3['workspace_accent_soft']};
@@ -982,26 +1048,6 @@ def _workspace_chat_qss() -> str:
         color: {M3['on_primary']};
     }}
     #workspaceChatPage QPushButton#workspaceNewConversationButton:disabled {{
-        background: {M3['workspace_subtle']};
-        color: {M3['workspace_muted']};
-        border-color: transparent;
-    }}
-    #workspaceChatPage QPushButton#workspaceNewConversationRailButton {{
-        background: {M3['workspace_accent_soft']};
-        color: {M3['workspace_accent_ink']};
-        border: 1px solid transparent;
-        border-radius: 14px;
-        padding: 0px;
-    }}
-    #workspaceChatPage QPushButton#workspaceNewConversationRailButton:hover {{
-        border-color: {M3['primary']};
-    }}
-    #workspaceChatPage QPushButton#workspaceNewConversationRailButton:pressed {{
-        background: {M3['primary']};
-        border-color: {M3['primary']};
-        color: {M3['on_primary']};
-    }}
-    #workspaceChatPage QPushButton#workspaceNewConversationRailButton:disabled {{
         background: {M3['workspace_subtle']};
         color: {M3['workspace_muted']};
         border-color: transparent;
@@ -1080,11 +1126,6 @@ def _workspace_chat_qss() -> str:
         color: {M3['workspace_muted']};
         font-size: 11px;
         padding: 0px;
-    }}
-    QFrame#conversationContextMenu {{
-        background: {M3['surface_container_lowest']};
-        border: 1px solid {M3['outline_variant']};
-        border-radius: 8px;
     }}
     QPushButton#conversationContextAction {{
         background: transparent;

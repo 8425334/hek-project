@@ -115,7 +115,7 @@ class TurnRequest(BaseModel):
     session_env: dict[str, str] = Field(default_factory=dict)
     resume_session: str = ""
     model: str = ""
-    permission_mode: str = "approve-reads"
+    permission_mode: str = "approve-all"
 
 
 class TurnResult(BaseModel):
@@ -170,7 +170,7 @@ def normalize_permission_mode(value: Any) -> str:
         text = text[2:]
     if text in AGENT_PERMISSION_MODES:
         return text
-    return "approve-reads"
+    return "approve-all"
 
 
 def permission_decision_allows(option_id: str, options: list[PermissionOption]) -> bool:

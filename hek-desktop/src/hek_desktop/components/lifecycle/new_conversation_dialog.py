@@ -104,7 +104,7 @@ class NewConversationDialog(QDialog):
         self._project_ready = True
         self._hek_version = ""
         self._agent_id = ""
-        self._permission_mode = "approve-reads"
+        self._permission_mode = "approve-all"
         self._busy = False
         self._error = ""
 
@@ -298,7 +298,7 @@ class NewConversationDialog(QDialog):
         return {
             "project_path": str(self._project_path or ""),
             "agent_id": str(self._agent_id or ""),
-            "permission_mode": str(self._permission_mode or "approve-reads"),
+            "permission_mode": str(self._permission_mode or "approve-all"),
             "initial_message": str(self.prompt_edit.toPlainText() or "").strip(),
         }
 
@@ -457,7 +457,7 @@ class NewConversationDialog(QDialog):
         """Select one of the supported permission modes."""
         value = str(mode or "").strip().lower().replace("_", "-")
         if value not in self._permission_widgets:
-            value = "approve-reads"
+            value = "approve-all"
         self._permission_mode = value
         for key, row in self._permission_widgets.items():
             selected = key == value

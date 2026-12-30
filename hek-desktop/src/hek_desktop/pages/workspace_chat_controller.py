@@ -231,7 +231,7 @@ class WorkspaceChatController(QObject):
             if isinstance(raw_events, list)
             else []
         )
-        permission_mode = str(conversation.get("permission_mode") or "approve-reads")
+        permission_mode = str(conversation.get("permission_mode") or "approve-all")
         dock = ConversationDock(
             events,
             agent_name="",
@@ -453,7 +453,7 @@ class WorkspaceChatController(QObject):
             busy = False
             status = "idle"
             permission_mode = str(
-                conversation.get("permission_mode") or "approve-reads"
+                conversation.get("permission_mode") or "approve-all"
             )
             agent_name = ""
         pending_ids = tuple(
@@ -527,7 +527,7 @@ class WorkspaceChatController(QObject):
         if value.startswith("--"):
             value = value[2:]
         if value not in ("approve-all", "approve-reads", "deny-all"):
-            value = "approve-reads"
+            value = "approve-all"
         conversation = self._active_conversation()
         if isinstance(conversation, dict):
             conversation["permission_mode"] = value
@@ -1055,7 +1055,7 @@ class WorkspaceChatController(QObject):
             self._new_dialog.set_error(tr("workspace.chat.new_project_required"))
             return
         agent_id = str(config.get("agent_id") or "").strip().lower()
-        permission_mode = str(config.get("permission_mode") or "approve-reads")
+        permission_mode = str(config.get("permission_mode") or "approve-all")
         message = str(config.get("initial_message") or "").strip()
         self._save_current()
         conversation = self._new_conversation_record()
@@ -1117,6 +1117,7 @@ class WorkspaceChatController(QObject):
             confirm_key="workspace.chat.delete_conversation_confirm",
             busy_key="workspace.chat.delete_conversation_busy",
             danger=True,
+            workspace_style=True,
         )
         self._confirm_dialog = confirm
         confirm.confirmed.connect(

@@ -1,18 +1,17 @@
 """Custom window title bar replacing the native Windows caption.
 
-Hosts the page-provided title-bar actions (for example Add / Settings on the
-home page) together with the standard minimize / maximize / close controls.
-The window is frameless; dragging uses ``startSystemMove`` and edges are
-resized through ``startSystemResize`` handles installed by the main window.
+Hosts leading page actions (for example the sidebar collapse toggle) and the
+standard minimize / maximize / close controls. The window is frameless; dragging
+uses ``startSystemMove`` and edges are resized through ``startSystemResize``
+handles installed by the main window.
 """
 
 from __future__ import annotations
 
 from PySide6.QtCore import QEvent, Qt
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QMenuBar, QPushButton, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QWidget
 
 from ..i18n import tr
-from ..theme import app_icon
 from ..ui import metrics
 from ..ui.style import make_icon_button, make_label
 
@@ -30,21 +29,15 @@ class WindowTitleBar(QWidget):
         metrics.margins(self._layout, 10, 0, 0, 0)
         metrics.spacing(self._layout, 8)
 
-        self.icon_label = QLabel(self)
-        icon_side = metrics.px(18)
-        self.icon_label.setPixmap(app_icon().pixmap(icon_side, icon_side))
-        self.icon_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        self._layout.addWidget(self.icon_label, 0, Qt.AlignmentFlag.AlignVCenter)
+        # Leading page actions (e.g. sidebar collapse toggle) sit at the left.
+        self._leading_layout = QHBoxLayout()
+        self._leading_layout.setContentsMargins(0, 0, 0, 0)
+        metrics.spacing(self._leading_layout, 2)
+        self._layout.addLayout(self._leading_layout)
 
         self.title_label = make_label("", "body_medium", parent=self)
         self.title_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self._layout.addWidget(self.title_label, 0, Qt.AlignmentFlag.AlignVCenter)
-
-        # Menu bar (File/Quit) is embedded in the title bar row.
-        self._menu_slot = QHBoxLayout()
-        self._menu_slot.setContentsMargins(0, 0, 0, 0)
-        self._menu_slot.setSpacing(0)
-        self._layout.addLayout(self._menu_slot)
 
         self._layout.addStretch(1)
 
@@ -54,6 +47,7 @@ class WindowTitleBar(QWidget):
         self._layout.addLayout(self._actions_layout)
         self._action_homes: dict[QWidget, QWidget | None] = {}
         self._action_hidden: dict[QWidget, bool] = {}
+        self._action_layouts: dict[QWidget, QHBoxLayout] = {}
         self._action_buttons: list[QWidget] = []
 
         self.minimize_button = self._make_control(
@@ -88,31 +82,32 @@ class WindowTitleBar(QWidget):
         window.installEventFilter(self)
         self._sync_maximize_button()
 
-    def set_menu_bar(self, menu_bar: QMenuBar) -> None:
-        self._menu_slot.addWidget(menu_bar, 0, Qt.AlignmentFlag.AlignVCenter)
-
     def set_title(self, title: str) -> None:
         self.title_label.setText(title)
         self.title_label.setVisible(bool(title))
 
     def set_actions(self, buttons: list[QWidget]) -> None:
-        """Place page actions before the window controls; restore others."""
+        """Place page actions in the title bar; restore actions no longer used."""
         wanted = list(buttons)
         for widget in list(self._action_buttons):
             if widget in wanted:
                 continue
             self._action_hidden[widget] = widget.isHidden()
-            self._actions_layout.removeWidget(widget)
+            layout = self._action_layouts.pop(widget, self._actions_layout)
+            layout.removeWidget(widget)
             home = self._action_homes.get(widget)
             widget.setParent(home)
             self._action_buttons.remove(widget)
         for widget in wanted:
             if widget in self._action_buttons:
                 continue
-            hidden = self._action_hidden.pop(widget, widget.isHidden())
+            hidden = self._action_hidden.pop(widget, False)
             self._action_homes[widget] = widget.parentWidget()
             widget.setParent(self)
-            self._actions_layout.addWidget(widget, 0, Qt.AlignmentFlag.AlignVCenter)
+            leading = str(widget.property("titleBarLeading") or "").lower() == "true"
+            target_layout = self._leading_layout if leading else self._actions_layout
+            target_layout.addWidget(widget, 0, Qt.AlignmentFlag.AlignVCenter)
+            self._action_layouts[widget] = target_layout
             widget.setVisible(not hidden)
             self._action_buttons.append(widget)
 

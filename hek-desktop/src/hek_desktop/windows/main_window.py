@@ -9,12 +9,15 @@ import json
 from typing import Any
 
 from PySide6.QtCore import QEvent, QRect, QSettings, Qt
-from PySide6.QtGui import QAction, QGuiApplication, QKeySequence
+from PySide6.QtGui import QAction, QColor, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (
+    QFrame,
+    QGraphicsDropShadowEffect,
     QMainWindow,
-    QMenuBar,
     QSplitter,
     QStackedWidget,
+    QStatusBar,
+    QVBoxLayout,
     QWidget,
 )
 
@@ -49,10 +52,12 @@ from ..theme import (
     DEFAULT_FONT_MODE,
     DEFAULT_FONT_SCALE_MODE,
     DEFAULT_THEME,
+    ELEVATION,
     KEY_FONT,
     KEY_FONT_SCALE,
     KEY_THEME,
     app_icon,
+    current_theme,
     normalize_font_mode,
     normalize_font_scale_mode,
     normalize_theme,
@@ -60,6 +65,7 @@ from ..theme import (
     set_font_mode,
     set_font_scale_mode,
     set_theme,
+    theme_manager,
 )
 from ..ui import metrics
 from ..ui.style import apply_style
@@ -68,8 +74,13 @@ KEY_LAST_WORKSPACE = "last_workspace_id"
 KEY_GEOMETRY = "window/geometry"
 KEY_SPLITTER_SIZES = "window/splitter_sizes"
 
-DEFAULT_SIZE = (1180, 780)
-MINIMUM_SIZE = (960, 640)
+# Material 3 elevation 3 shadow around the frameless window shell.
+_SHADOW_ELEVATION = 3
+_SHADOW_MARGIN = 28
+_SHADOW_DARK_ALPHA = 104
+# Sizes describe the usable shell; the top-level adds the shadow margin.
+DEFAULT_SIZE = (1180 + 2 * _SHADOW_MARGIN, 780 + 2 * _SHADOW_MARGIN)
+MINIMUM_SIZE = (960 + 2 * _SHADOW_MARGIN, 640 + 2 * _SHADOW_MARGIN)
 _RESIZE_BORDER = 5
 _RESIZE_CORNER = 10
 
@@ -142,16 +153,44 @@ class MainWindow(QMainWindow):
         self.setWindowIcon(app_icon())
         self._apply_minimum_size()
         metrics.bind(self, self._apply_minimum_size)
-        # Custom title bar (Windows-style caption with page actions).
+        # Custom title bar (Windows-style caption with page actions) inside an
+        # inset shell; the transparent margin hosts a soft drop shadow so the
+        # window reads as a distinct layer alongside other open windows.
         self.setWindowFlag(Qt.WindowType.FramelessWindowHint, True)
-        self._title_bar = WindowTitleBar(self)
-        self.setMenuWidget(self._title_bar)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
 
-        self.stack = QStackedWidget(self)
+        self._shadow_backdrop = QFrame(self)
+        self._shadow_backdrop.setObjectName("windowShadowBackdrop")
+        self._shadow_backdrop.setAttribute(
+            Qt.WidgetAttribute.WA_TransparentForMouseEvents, True
+        )
+        self._shadow_effect = QGraphicsDropShadowEffect(self._shadow_backdrop)
+        self._shadow_backdrop.setGraphicsEffect(self._shadow_effect)
+
+        self._shell = QFrame(self)
+        self._shell.setObjectName("windowShell")
+        shell_layout = QVBoxLayout(self._shell)
+        shell_layout.setContentsMargins(0, 0, 0, 0)
+        shell_layout.setSpacing(0)
+        # The shell is positioned explicitly (not setCentralWidget) so
+        # QMainWindowLayout never overrides the shadow margin.
+
+        self._title_bar = WindowTitleBar(self._shell)
+        shell_layout.addWidget(self._title_bar)
+        self.stack = QStackedWidget(self._shell)
         self.stack.setObjectName("pageStack")
-        self.setCentralWidget(self.stack)
+        shell_layout.addWidget(self.stack, 1)
+        self._status_bar = QStatusBar(self._shell)
+        self._status_bar.setObjectName("windowStatusBar")
+        self._status_bar.setSizeGripEnabled(False)
+        shell_layout.addWidget(self._status_bar)
+        self._status_bar.hide()
+
         self._build_resize_handles()
         apply_style(self)
+        self._sync_shadow_chrome()
+        metrics.bind(self, self._sync_shadow_chrome)
+        theme_manager.theme_changed.connect(self._sync_shadow_effect)
 
         self.navigator = Navigator(self.stack, self)
         self.navigator.status_message.connect(self._show_status)
@@ -171,18 +210,14 @@ class MainWindow(QMainWindow):
 
     # ── setup ─────────────────────────────────────────────────────────────
     def _build_menu(self) -> None:
-        self._menu_bar = QMenuBar(self._title_bar)
-        self._file_menu = self._menu_bar.addMenu(tr("menu.file"))
-        self._quit_action = QAction(tr("menu.quit"), self)
+        # Quit shortcut only; the File menu and title-bar logo were removed.
+        self._quit_action = QAction(self)
         self._quit_action.setShortcut(QKeySequence.StandardKey.Quit)
         self._quit_action.triggered.connect(self.close)
-        self._file_menu.addAction(self._quit_action)
-        self._title_bar.set_menu_bar(self._menu_bar)
+        self.addAction(self._quit_action)
         self._title_bar.attach_window(self)
 
     def retranslate(self, *_args: object) -> None:
-        self._file_menu.setTitle(tr("menu.file"))
-        self._quit_action.setText(tr("menu.quit"))
         self._title_bar.retranslate()
 
     # ── frameless window chrome ───────────────────────────────────────────
@@ -192,6 +227,36 @@ class MainWindow(QMainWindow):
         if screen is None:
             return QRect()
         return screen.availableGeometry()
+
+    def _shadow_margin(self) -> int:
+        """Transparent border reserved for the drop shadow (zero when maximized)."""
+        if self.isMaximized() or self.isFullScreen():
+            return 0
+        return metrics.px(_SHADOW_MARGIN)
+
+    def _sync_shadow_effect(self, *_args: object) -> None:
+        blur, y_offset, alpha = ELEVATION[_SHADOW_ELEVATION]
+        if current_theme() == "dark":
+            alpha = _SHADOW_DARK_ALPHA
+        self._shadow_effect.setBlurRadius(float(metrics.px(blur)))
+        self._shadow_effect.setOffset(0.0, float(metrics.px(y_offset)))
+        self._shadow_effect.setColor(QColor(0, 0, 0, alpha))
+
+    def _sync_shadow_chrome(self) -> None:
+        """Re-apply shadow parameters and shell/resize geometry after a scale change."""
+        self._sync_shadow_effect()
+        self._sync_shell_geometry()
+        self._sync_resize_handles()
+
+    def _sync_shell_geometry(self) -> None:
+        margin = self._shadow_margin()
+        inner = QRect(
+            margin, margin, max(0, self.width() - 2 * margin), max(0, self.height() - 2 * margin)
+        )
+        self._shadow_backdrop.setVisible(margin > 0)
+        self._shadow_backdrop.setGeometry(inner)
+        self._shadow_backdrop.lower()
+        self._shell.setGeometry(inner)
 
     def _apply_minimum_size(self) -> None:
         """Scale the minimum window size without exceeding the active screen."""
@@ -267,12 +332,18 @@ class MainWindow(QMainWindow):
 
     def resizeEvent(self, event: object) -> None:  # noqa: N802 - Qt API
         super().resizeEvent(event)  # type: ignore[arg-type]
+        self._sync_shell_geometry()
+        self._sync_resize_handles()
+
+    def showEvent(self, event: object) -> None:  # noqa: N802 - Qt API
+        super().showEvent(event)  # type: ignore[arg-type]
+        self._sync_shell_geometry()
         self._sync_resize_handles()
 
     def changeEvent(self, event: object) -> None:  # noqa: N802 - Qt API
         super().changeEvent(event)  # type: ignore[arg-type]
         if getattr(event, "type", lambda: None)() == QEvent.Type.WindowStateChange:
-            self._sync_resize_handles()
+            self._sync_shadow_chrome()
 
     def _build_pages(self) -> None:
         scope_service = WorkspaceScopeService(
@@ -371,7 +442,8 @@ class MainWindow(QMainWindow):
         self._title_bar.set_actions(page_actions)
 
     def _show_status(self, message: str, timeout_ms: int) -> None:
-        self.statusBar().showMessage(message, timeout_ms)
+        self._status_bar.show()
+        self._status_bar.showMessage(message, timeout_ms)
 
     def _remember_workspace(self, workspace_id: str) -> None:
         key = str(workspace_id or "").strip()

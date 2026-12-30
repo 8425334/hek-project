@@ -226,7 +226,7 @@ class AgentDock(QFrame):
         self._footer_key = "workflow.agent.footer"
         self._quick_prompt_keys: tuple[str, ...] = _QUICK_PROMPTS
         self._auxiliary_action = ""
-        self._permission_mode = "approve-reads"
+        self._permission_mode = "approve-all"
         self._permission_prompt_id = ""
         self.permission_prompt_buttons: dict[str, QPushButton] = {}
         self._aux_popup: QFrame | None = None
@@ -415,7 +415,7 @@ class AgentDock(QFrame):
         metrics.min_width(self.permission_combo, 150)
         for mode, _label_key, _desc_key in _PERMISSION_MODES:
             self.permission_combo.addItem("", mode)
-        default_index = self.permission_combo.findData("approve-reads")
+        default_index = self.permission_combo.findData("approve-all")
         if default_index >= 0:
             self.permission_combo.setCurrentIndex(default_index)
         self.permission_combo.currentIndexChanged.connect(
@@ -547,7 +547,7 @@ class AgentDock(QFrame):
             data = combo.currentData()
             if isinstance(data, str) and data:
                 return data
-        return self._permission_mode or "approve-reads"
+        return self._permission_mode or "approve-all"
 
     def set_permission_mode(self, mode: str) -> None:
         value = str(mode or "").strip().lower().replace("_", "-")

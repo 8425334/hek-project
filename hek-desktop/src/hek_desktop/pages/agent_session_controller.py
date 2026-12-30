@@ -68,7 +68,7 @@ class AgentSessionController(QObject):
         self._tool_group_id = ""
         self._reply_received = False
         self._dock_status = "idle"
-        self._permission_mode = "approve-reads"
+        self._permission_mode = "approve-all"
         if dock is not None:
             try:
                 self._permission_mode = str(
@@ -150,7 +150,7 @@ class AgentSessionController(QObject):
         if value.startswith("--"):
             value = value[2:]
         if value not in ("approve-all", "approve-reads", "deny-all"):
-            value = "approve-reads"
+            value = "approve-all"
         changed = value != self._permission_mode
         self._permission_mode = value
         turn = self._turn
@@ -344,7 +344,7 @@ class AgentSessionController(QObject):
         self._last_error = ""
         if dock is not None:
             dock.start_agent_output(agent_label(agent_id))
-        permission_mode = self._permission_mode or "approve-reads"
+        permission_mode = self._permission_mode or "approve-all"
         if dock is not None:
             try:
                 permission_mode = str(
@@ -352,7 +352,7 @@ class AgentSessionController(QObject):
                     or permission_mode
                 )
             except Exception:  # noqa: BLE001 - widget may be gone
-                permission_mode = self._permission_mode or "approve-reads"
+                permission_mode = self._permission_mode or "approve-all"
         self._permission_mode = permission_mode
         turn = agent_runtime.create_agent_turn(
             root=self._root,
@@ -454,7 +454,8 @@ class AgentSessionController(QObject):
             label = name or "tool"
             if should_hide_tool_call(label):
                 return
-            self._feed_raw(f"\n[tool] {label}\n")
+            # Tool calls are shown in the workspace tool group; never
+            # duplicate them into the raw/stream text log.
             if dock is not None:
                 try:
                     if self._tool_group_id:

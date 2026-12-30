@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QTimer, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import QCheckBox, QDialog, QFrame, QHBoxLayout, QVBoxLayout, QWidget
 
 from ..i18n import language_manager, tr
@@ -33,6 +33,9 @@ class ConfirmDialog(QDialog):
         if workspace_style:
             self.setObjectName("workspaceConfirmDialog")
             self.setProperty("workspaceStyle", "true")
+            # Frameless card: hide the native title bar (with its close
+            # button) so only the in-card heading and actions remain.
+            self.setWindowFlag(Qt.WindowType.FramelessWindowHint, True)
         self._title_key = title_key
         self._message_key = message_key
         self._message_kwargs = dict(message_kwargs or {})
@@ -71,6 +74,7 @@ class ConfirmDialog(QDialog):
 
         divider = QFrame(self)
         divider.setObjectName("confirmDivider")
+        divider.setFixedHeight(1)
         root.addWidget(divider)
         actions = QHBoxLayout()
         actions.setContentsMargins(0, 0, 0, 0)

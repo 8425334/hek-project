@@ -15,14 +15,16 @@ from PySide6.QtCore import (
     QEasingCurve,
     QParallelAnimationGroup,
     Property,
+    QPointF,
     QPropertyAnimation,
     QRect,
+    QRectF,
     QSize,
     Qt,
     QTimer,
     Signal,
 )
-from PySide6.QtGui import QColor, QGuiApplication, QPainter
+from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QFrame,
     QGraphicsOpacityEffect,
@@ -113,46 +115,44 @@ class _RotatingGlyph(QWidget):
         painter.end()
 
 
-class _ChevronToggleButton(QPushButton):
-    """Icon-less button that paints a rotating Material chevron over QSS chrome."""
+class _SidebarToggleButton(QPushButton):
+    """Outlined panel icon with an animated left divider showing sidebar state."""
 
     def __init__(
         self,
-        glyph: str,
-        *,
-        glyph_size: int = 18,
         parent: QWidget | None = None,
+        *,
         object_name: str = "",
     ) -> None:
         super().__init__(parent)
-        self._glyph = glyph
-        self._glyph_size = int(glyph_size)
-        self._rotation = 0.0
+        self._divider_progress = 1.0
         self.setText("")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
         if object_name:
             self.setObjectName(object_name)
-        self._animation = QPropertyAnimation(self, b"glyphRotation", self)
+        self._animation = QPropertyAnimation(self, b"dividerProgress", self)
         self._animation.setDuration(_ANIMATION_MS)
         self._animation.setEasingCurve(QEasingCurve.Type.OutCubic)
 
-    def _get_rotation(self) -> float:
-        return self._rotation
+    def _get_divider_progress(self) -> float:
+        return self._divider_progress
 
-    def _set_rotation(self, value: float) -> None:
-        self._rotation = float(value)
+    def _set_divider_progress(self, value: float) -> None:
+        self._divider_progress = max(0.0, min(1.0, float(value)))
         self.update()
 
-    glyphRotation = Property(float, _get_rotation, _set_rotation)
+    dividerProgress = Property(float, _get_divider_progress, _set_divider_progress)
 
-    def set_rotation_animated(self, target: float, *, animated: bool = True) -> None:
+    def set_divider_progress(
+        self, target: float, *, animated: bool = True
+    ) -> None:
         self._animation.stop()
         if not animated or not self.isVisible():
-            self._set_rotation(target)
+            self._set_divider_progress(target)
             return
-        self._animation.setStartValue(self._rotation)
+        self._animation.setStartValue(self._divider_progress)
         self._animation.setEndValue(float(target))
         self._animation.start()
 
@@ -174,12 +174,34 @@ class _ChevronToggleButton(QPushButton):
             color = M3.get("workspace_ink", M3["on_surface"])
         else:
             color = M3.get("workspace_muted", M3["on_surface_variant"])
-        painter.setPen(QColor(color))
-        painter.setFont(icon_font(self._glyph_size))
-        painter.translate(self.rect().center())
-        painter.rotate(self._rotation)
-        rect = QRect(-self.width() // 2, -self.height() // 2, self.width(), self.height())
-        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, self._glyph)
+        pen = QPen(QColor(color))
+        pen.setWidthF(max(1.4, metrics.px(2) * 0.8))
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+
+        width = metrics.px(18)
+        height = metrics.px(16)
+        rect = QRect(
+            (self.width() - width) // 2,
+            (self.height() - height) // 2,
+            width,
+            height,
+        )
+        radius = metrics.px(4)
+        painter.drawRoundedRect(rect, radius, radius)
+
+        if self._divider_progress > 0.01:
+            divider_color = QColor(color)
+            divider_color.setAlphaF(self._divider_progress)
+            pen.setColor(divider_color)
+            painter.setPen(pen)
+            line_x = rect.left() + max(metrics.px(4), rect.width() * 0.26)
+            painter.drawLine(
+                QPointF(line_x, rect.top() + metrics.px(1)),
+                QPointF(line_x, rect.bottom() - metrics.px(1)),
+            )
         painter.end()
 
 
@@ -405,7 +427,7 @@ class _GroupSection(QWidget):
 
 # ── right-click action menu ───────────────────────────────────────────────
 class _ConversationContextMenu(QFrame):
-    """Frameless popup with a light fade + slide entrance for row actions."""
+    """Frameless popup with an opaque rounded surface and light entrance."""
 
     def __init__(
         self,
@@ -507,6 +529,22 @@ class _ConversationContextMenu(QFrame):
             self.setWindowOpacity(1.0)
         except RuntimeError:
             return
+
+    def paintEvent(self, event: object) -> None:  # noqa: N802 - Qt API
+        """Paint a solid rounded backdrop so the whole menu is never see-through."""
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        path = QPainterPath()
+        radius = metrics.px(8)
+        path.addRoundedRect(
+            QRectF(self.rect().adjusted(0, 0, -1, -1)), radius, radius
+        )
+        painter.fillPath(path, QColor(M3["surface_container_lowest"]))
+        pen = QPen(QColor(M3["outline_variant"]))
+        pen.setWidthF(max(1.0, float(metrics.px(1))))
+        painter.setPen(pen)
+        painter.drawPath(path)
+        painter.end()
 
     def hideEvent(self, event: object) -> None:  # noqa: N802 - Qt API
         self._stop_animation()
@@ -654,7 +692,7 @@ class ConversationList(QFrame):
     collapsed_changed = Signal(bool)
 
     _EXPANDED_WIDTH = 276
-    _COLLAPSED_WIDTH = 52
+    _COLLAPSED_WIDTH = 0
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -678,7 +716,7 @@ class ConversationList(QFrame):
         metrics.margins(root, 12, 12, 12, 12)
         metrics.spacing(root, 8)
 
-        # ── header: title + collapse/expand chevron toggle ────────────────
+        # ── header: title (the collapse toggle lives in the title bar) ────
         header_host = QWidget(self)
         header_host.setObjectName("conversationSidebarHeader")
         metrics.fixed_height(header_host, 28)
@@ -686,6 +724,7 @@ class ConversationList(QFrame):
         header.setContentsMargins(0, 0, 0, 0)
         metrics.spacing(header, 4)
         self._header_layout = header
+        self._header_host = header_host
         self.history_title_label = ElidedLabel("", header_host)
         self.history_title_label.setObjectName("historyTitleLabel")
         self.history_title_label.setProperty("hekFontRole", "label_medium")
@@ -698,17 +737,12 @@ class ConversationList(QFrame):
         header.addWidget(
             self.history_title_label, 1, Qt.AlignmentFlag.AlignVCenter
         )
-        self.collapse_button = _ChevronToggleButton(
-            "chevron_left",
-            glyph_size=18,
-            parent=header_host,
+        self.collapse_button = _SidebarToggleButton(
+            parent=None,
             object_name="conversationHistoryCollapseButton",
         )
         metrics.fixed_size(self.collapse_button, 28, 28)
         self.collapse_button.clicked.connect(self._on_collapse_clicked)
-        header.addWidget(
-            self.collapse_button, 0, Qt.AlignmentFlag.AlignVCenter
-        )
         root.addWidget(header_host)
 
         self._title_effect = QGraphicsOpacityEffect(self.history_title_label)
@@ -765,25 +799,7 @@ class ConversationList(QFrame):
         self._expanded_effect.setEnabled(False)
         self._expanded_host.setGraphicsEffect(self._expanded_effect)
 
-        # ── collapsed rail action: compact new-conversation button ────────
-        self.rail_new_button = QPushButton("", self)
-        self.rail_new_button.setObjectName("workspaceNewConversationRailButton")
-        self.rail_new_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.rail_new_button.setFont(icon_font(18))
-        self.rail_new_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        metrics.fixed_size(self.rail_new_button, 28, 28)
-        self.rail_new_button.clicked.connect(self.new_requested.emit)
-        root.addWidget(
-            self.rail_new_button,
-            0,
-            Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
-        )
-        self._rail_effect = QGraphicsOpacityEffect(self.rail_new_button)
-        self._rail_effect.setOpacity(1.0)
-        self._rail_effect.setEnabled(False)
-        self.rail_new_button.setGraphicsEffect(self._rail_effect)
-
-        self.collapse_button.set_rotation_animated(0.0, animated=False)
+        self.collapse_button.set_divider_progress(1.0, animated=False)
         self._apply_collapsed_state(False)
         self.retranslate()
         font_manager.font_changed.connect(self.retranslate)
@@ -821,19 +837,17 @@ class ConversationList(QFrame):
         )
         self._set_sidebar_width(target)
         if collapsed:
+            self._header_host.hide()
             self.history_title_label.hide()
             self._expanded_host.hide()
             self._reset_effect(self._title_effect)
             self._reset_effect(self._expanded_effect)
-            self.rail_new_button.show()
-            self._reset_effect(self._rail_effect)
         else:
+            self._header_host.show()
             self.history_title_label.show()
             self._expanded_host.show()
             self._reset_effect(self._title_effect)
             self._reset_effect(self._expanded_effect)
-            self.rail_new_button.hide()
-            self._reset_effect(self._rail_effect)
 
     @staticmethod
     def _reset_effect(effect: QGraphicsOpacityEffect) -> None:
@@ -850,8 +864,8 @@ class ConversationList(QFrame):
             return
         self._collapsed = value
         self._update_collapse_tooltip()
-        self.collapse_button.set_rotation_animated(
-            180.0 if value else 0.0,
+        self.collapse_button.set_divider_progress(
+            0.0 if value else 1.0,
             animated=bool(self.isVisible()),
         )
         self._animate_sidebar(value)
@@ -879,9 +893,8 @@ class ConversationList(QFrame):
             return
 
         # Capture resting visibility before showing layers for the cross-fade.
-        title_was_hidden = self.history_title_label.isHidden()
+        title_was_hidden = self.history_title_label.isHidden() or self._header_host.isHidden()
         expanded_was_hidden = self._expanded_host.isHidden()
-        rail_was_hidden = self.rail_new_button.isHidden()
         if collapsed:
             title_start = (
                 1.0 if title_was_hidden
@@ -890,10 +903,6 @@ class ConversationList(QFrame):
             expanded_start = (
                 1.0 if expanded_was_hidden
                 else self._effect_opacity(self._expanded_effect, 1.0)
-            )
-            rail_start = (
-                0.0 if rail_was_hidden
-                else self._effect_opacity(self._rail_effect, 0.0)
             )
         else:
             title_start = (
@@ -904,20 +913,14 @@ class ConversationList(QFrame):
                 0.0 if expanded_was_hidden
                 else self._effect_opacity(self._expanded_effect, 0.0)
             )
-            rail_start = (
-                1.0 if rail_was_hidden
-                else self._effect_opacity(self._rail_effect, 1.0)
-            )
         # Prepare both layers so the cross-fade starts from real opacity.
+        self._header_host.show()
         self.history_title_label.show()
         self._expanded_host.show()
-        self.rail_new_button.show()
         self._title_effect.setEnabled(True)
         self._expanded_effect.setEnabled(True)
-        self._rail_effect.setEnabled(True)
         self._title_effect.setOpacity(title_start)
         self._expanded_effect.setOpacity(expanded_start)
-        self._rail_effect.setOpacity(rail_start)
 
         group = QParallelAnimationGroup(self)
 
@@ -941,11 +944,9 @@ class ConversationList(QFrame):
         if collapsed:
             add_fade(self._title_effect, title_start, 0.0, 120)
             add_fade(self._expanded_effect, expanded_start, 0.0, 140)
-            add_fade(self._rail_effect, rail_start, 1.0, 180)
         else:
             add_fade(self._title_effect, title_start, 1.0, 180)
             add_fade(self._expanded_effect, expanded_start, 1.0, 200)
-            add_fade(self._rail_effect, rail_start, 0.0, 90)
 
         group.finished.connect(
             lambda v=collapsed: self._on_sidebar_animation_finished(v)
@@ -1100,7 +1101,6 @@ class ConversationList(QFrame):
 
     def set_enabled(self, enabled: bool) -> None:
         self.new_conversation_button.setEnabled(bool(enabled))
-        self.rail_new_button.setEnabled(bool(enabled))
         self._scroll.setEnabled(bool(enabled))
 
     # ── rendering ─────────────────────────────────────────────────────────
@@ -1207,6 +1207,12 @@ class ConversationList(QFrame):
                 self, on_delete=self._on_context_menu_delete
             )
         self._context_menu.show_at(global_pos)  # type: ignore[arg-type]
+        self._context_menu.raise_()
+
+    def hideEvent(self, event: object) -> None:  # noqa: N802 - Qt API
+        if self._context_menu is not None:
+            self._context_menu.hide()
+        super().hideEvent(event)  # type: ignore[arg-type]
 
     def _on_context_menu_delete(self) -> None:
         cid = self._context_menu_target
@@ -1223,9 +1229,6 @@ class ConversationList(QFrame):
         icon_side = metrics.px(16)
         self.new_conversation_button.setIcon(material_icon("add", accent, 16))
         self.new_conversation_button.setIconSize(QSize(icon_side, icon_side))
-        self.rail_new_button.setIcon(material_icon("add", accent, 18))
-        rail_side = metrics.px(18)
-        self.rail_new_button.setIconSize(QSize(rail_side, rail_side))
         self.collapse_button.update()
 
     def retranslate(self, *_args: object) -> None:
@@ -1234,8 +1237,6 @@ class ConversationList(QFrame):
         new_text = tr("workspace.chat.new")
         self.new_conversation_button.setText(new_text)
         self.new_conversation_button.setAccessibleName(new_text)
-        self.rail_new_button.setToolTip(new_text)
-        self.rail_new_button.setAccessibleName(new_text)
         if self._context_menu is not None:
             self._context_menu.retranslate()
         self._refresh_icons()
