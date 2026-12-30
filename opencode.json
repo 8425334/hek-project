@@ -1,0 +1,12 @@
+{
+  "mcp": {
+    "hek": {
+      "type": "local",
+      "command": [
+        "hek",
+        "mcp"
+      ],
+      "enabled": true
+    }
+  }
+}

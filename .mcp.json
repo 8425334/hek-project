@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "hek": {
+      "type": "stdio",
+      "command": "hek",
+      "args": [
+        "mcp"
+      ]
+    }
+  }
+}

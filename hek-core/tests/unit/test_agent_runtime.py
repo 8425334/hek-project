@@ -935,6 +935,17 @@ class ClaudePolicyEnforcementTests(unittest.TestCase):
 
 
 class AcpHarnessHardeningTests(unittest.TestCase):
+    def test_acp_driver_reports_actionable_unavailable_reason(self) -> None:
+        from unittest import mock
+
+        from hek_core.engine.agent_runtime import acp_driver
+
+        with mock.patch.object(acp_driver, "_acpx_runtime_path", return_value=None):
+            info = acp_driver.AcpDriver(agent_id="opencode", argv=["opencode", "acp"]).info()
+        self.assertFalse(info["available"])
+        self.assertIn("acpx", info["reason"])
+        self.assertIn("npm install -g acpx", info["remedy"])
+
     def test_terminate_process_tree_kills_process(self) -> None:
         import os
         import subprocess

@@ -775,25 +775,49 @@ class AcpDriver(AgentDriver):
             return False
         return shutil.which(self._argv[0]) is not None
 
-    def available(self) -> bool:
+    def _unavailable_detail(self) -> tuple[str, str] | None:
+        """Return ``(reason, remedy)`` when the ACP runtime cannot start."""
+        if not self._argv:
+            return ("no ACP command configured", "Configure the agent command")
         if not self._command_available():
-            return False
+            return (
+                f"agent CLI not found: {self._argv[0]}",
+                f"Install {self._argv[0]} and make sure it is available on PATH",
+            )
         if shutil.which("node") is None:
-            return False
+            return (
+                "Node.js is not installed",
+                "Install Node.js 22.13+ (required by acpx)",
+            )
         if _acpx_runtime_path() is None:
-            return False
+            return (
+                "acpx runtime is not installed",
+                "Run: npm install -g acpx",
+            )
         bridge = assets_root() / "agent_runtime" / "acpx_bridge.mjs"
-        return bridge.is_file()
+        if not bridge.is_file():
+            return (
+                f"acpx bridge asset is missing: {bridge}",
+                "Repair or reinstall HEK Core assets",
+            )
+        return None
+
+    def available(self) -> bool:
+        return self._unavailable_detail() is None
 
     def info(self) -> dict[str, Any]:
         runtime_path = _acpx_runtime_path()
+        detail = self._unavailable_detail()
+        reason, remedy = detail if detail is not None else ("", "")
         return {
             "driver": self.id,
-            "available": self.available(),
+            "available": detail is None,
             "agent": self._agent_id,
             "command": list(self._argv),
             "backend": "acpx",
             "acpx_runtime": str(runtime_path) if runtime_path else "",
+            "reason": reason,
+            "remedy": remedy,
         }
 
     async def run(

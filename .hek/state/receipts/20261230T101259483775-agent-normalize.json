@@ -1,0 +1,92 @@
+{
+  "schema_version": 1,
+  "operation": "agent.normalize",
+  "status": "applied",
+  "project_root": "D:\\project-personal\\hek-project",
+  "plan_id": "f21c44a1cea1af53e0480a5cd96aa82d3ec397bb1be41f18d0cbba1596e1873a",
+  "results": [
+    {
+      "kind": "create",
+      "target": ".claude/commands/opsx/apply.md",
+      "status": "ok"
+    },
+    {
+      "kind": "create",
+      "target": ".claude/commands/opsx/archive.md",
+      "status": "ok"
+    },
+    {
+      "kind": "create",
+      "target": ".claude/commands/opsx/explore.md",
+      "status": "ok"
+    },
+    {
+      "kind": "create",
+      "target": ".claude/commands/opsx/propose.md",
+      "status": "ok"
+    },
+    {
+      "kind": "create",
+      "target": ".claude/commands/opsx/sync.md",
+      "status": "ok"
+    },
+    {
+      "kind": "create",
+      "target": ".claude/commands/opsx/update.md",
+      "status": "ok"
+    },
+    {
+      "kind": "create",
+      "target": ".claude/commands/opsx/verify.md",
+      "status": "ok"
+    },
+    {
+      "kind": "create",
+      "target": ".claude/settings.json",
+      "status": "ok"
+    },
+    {
+      "kind": "create",
+      "target": ".claude/skills/openspec-apply-change/SKILL.md",
+      "status": "ok"
+    },
+    {
+      "kind": "create",
+      "target": ".claude/skills/openspec-archive-change/SKILL.md",
+      "status": "ok"
+    },
+    {
+      "kind": "create",
+      "target": ".claude/skills/openspec-explore/SKILL.md",
+      "status": "ok"
+    },
+    {
+      "kind": "create",
+      "target": ".claude/skills/openspec-propose/SKILL.md",
+      "status": "ok"
+    },
+    {
+      "kind": "create",
+      "target": ".claude/skills/openspec-sync-specs/SKILL.md",
+      "status": "ok"
+    },
+    {
+      "kind": "create",
+      "target": ".claude/skills/openspec-update-change/SKILL.md",
+      "status": "ok"
+    },
+    {
+      "kind": "create",
+      "target": ".claude/skills/openspec-verify-change/SKILL.md",
+      "status": "ok"
+    },
+    {
+      "kind": "create",
+      "target": ".mcp.json",
+      "status": "ok"
+    }
+  ],
+  "errors": [],
+  "generated_at": "2026-12-30T10:12:59Z",
+  "backup_id": "20261230T101259456927-agent-normalize"
+}

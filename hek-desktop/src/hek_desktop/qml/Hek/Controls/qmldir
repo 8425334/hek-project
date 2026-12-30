@@ -1,0 +1,8 @@
+module Hek.Controls
+Button 1.0 m3/Button.qml
+IconButton 1.0 m3/IconButton.qml
+TextField 1.0 m3/TextField.qml
+Card 1.0 m3/Card.qml
+Chip 1.0 m3/Chip.qml
+Progress 1.0 m3/Progress.qml
+ToolTip 1.0 m3/ToolTip.qml

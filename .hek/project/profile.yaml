@@ -1,0 +1,10 @@
+schema_version: 1
+name: "hek-project"
+tier: 2
+stack: []
+commands: {"fast_test": "{{fast_test}}", "test": "{{test}}", "build": "{{build}}", "fitness": "hek gates run"}
+self_refine:
+  policy: recommended
+  max_iterations: 3
+production:
+  required: false

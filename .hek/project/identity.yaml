@@ -1,0 +1,9 @@
+schema_version: 2
+kind: harness-unit
+unit_id: "hek-project"
+unit_kind: "library"
+workspaces:
+  - workspace_id: "ws-6d35d7b2de"
+    primary: true
+publishes: []
+consumes: []

@@ -1,0 +1,53 @@
+{
+  "schema": "qml-screenshot-manifest.v1",
+  "generated_at": "2026-12-30T10:35:35.692984+00:00",
+  "platform": "Windows-10-10.0.19045-SP0",
+  "python": "3.14.11",
+  "pyside6": "6.12.1",
+  "mode": "mock",
+  "qpa_platform": "offscreen",
+  "quick_backend": "software",
+  "warnings": [],
+  "shots": [
+    {
+      "file": "preview-light-en.png",
+      "theme": "light",
+      "language": "en",
+      "mode": "mock",
+      "width": 1120,
+      "height": 880,
+      "bytes": 16857,
+      "sha256": "26a556dc2c5ce25a6951f72f0541d83cad62f850c7bd5fc22bcd89bd934096a7"
+    },
+    {
+      "file": "preview-light-zh-CN.png",
+      "theme": "light",
+      "language": "zh-CN",
+      "mode": "mock",
+      "width": 1120,
+      "height": 880,
+      "bytes": 18307,
+      "sha256": "069a0538cc79234ac5229e591c8c22fe4b100f850300909b2ea9e830451b93bd"
+    },
+    {
+      "file": "preview-dark-en.png",
+      "theme": "dark",
+      "language": "en",
+      "mode": "mock",
+      "width": 1120,
+      "height": 880,
+      "bytes": 17636,
+      "sha256": "931f164892bec9ccbd0682cd973f967fb39ba0fbc883a1a604520c9eb2843472"
+    },
+    {
+      "file": "preview-dark-zh-CN.png",
+      "theme": "dark",
+      "language": "zh-CN",
+      "mode": "mock",
+      "width": 1120,
+      "height": 880,
+      "bytes": 19013,
+      "sha256": "aff4ad5caefb316b49325bffbb2b6fb5e8af0fab4f1886623c1c7f61139c5bd0"
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "project": "hek-project",
+  "context_root": ".hek/context",
+  "budget": {
+    "max_input_bytes": 262144
+  },
+  "entries": [
+    {
+      "path": ".hek/context/AI.md",
+      "role": "index"
+    },
+    {
+      "path": ".hek/project/agent-policy.yaml",
+      "role": "policy"
+    },
+    {
+      "path": ".hek/project/profile.yaml",
+      "role": "profile"
+    }
+  ]
+}

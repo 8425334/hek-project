@@ -5,7 +5,6 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QPalette
-from PySide6.QtWidgets import QApplication
 
 from .font_manager import current_families, current_scale, font_manager
 from .tokens import M3, TYPOGRAPHY
@@ -22,9 +21,14 @@ _registered_for: int | None = None
 def register_fonts() -> None:
     """Load bundled fonts and install the UI type family on the app."""
     global _registered_for
-    app = QApplication.instance()
-    if app is None:
+    from PySide6.QtCore import QCoreApplication
+
+    app = QCoreApplication.instance()
+    if app is None or app.metaObject().className() != "QApplication":
         return
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance()
     if _registered_for == id(app):
         return
     for filename in (*MISANS_FILES, ICON_FILE):
@@ -40,8 +44,10 @@ def register_fonts() -> None:
 
 def apply_app_palette() -> None:
     """Apply the current M3 palette roles to the QApplication palette."""
-    app = QApplication.instance()
-    if app is None:
+    from PySide6.QtCore import QCoreApplication
+
+    app = QCoreApplication.instance()
+    if app is None or app.metaObject().className() != "QApplication":
         return
     palette = app.palette()
     palette.setColor(QPalette.ColorRole.Window, QColor(M3["surface"]))

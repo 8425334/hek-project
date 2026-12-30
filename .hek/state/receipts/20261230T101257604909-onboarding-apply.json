@@ -1,0 +1,132 @@
+{
+  "schema_version": 1,
+  "operation": "onboarding.apply",
+  "status": "applied",
+  "project_root": "D:\\project-personal\\hek-project",
+  "plan_id": "542fcc0209cc2476799904645ca41faefd78f15d1c0b0bce2a32c264c5400b8c",
+  "results": [
+    {
+      "kind": "create",
+      "target": ".hek/VERSION",
+      "status": "ok"
+    },
+    {
+      "kind": "create",
+      "target": ".hek/context/AI.md",
+      "status": "ok"
+    },
+    {
+      "kind": "create",
+      "target": ".hek/context/ai.json",
+      "status": "ok"
+    },
+    {
+      "kind": "create",
+      "target": ".hek/project/agent-policy.yaml",
+      "status": "ok"
+    },
+    {
+      "kind": "create",
+      "target": ".hek/project/gates.yaml",
+      "status": "ok"
+    },
+    {
+      "kind": "create",
+      "target": ".hek/project/identity.yaml",
+      "status": "ok"
+    },
+    {
+      "kind": "create",
+      "target": ".hek/project/profile.yaml",
+      "status": "ok"
+    },
+    {
+      "kind": "create",
+      "target": ".hek/state/kit-identity.json",
+      "status": "ok"
+    },
+    {
+      "kind": "create",
+      "target": ".hek/state/onboarding.json",
+      "status": "ok"
+    },
+    {
+      "kind": "create",
+      "target": ".hek/state/version-snapshot.json",
+      "status": "ok"
+    },
+    {
+      "kind": "create",
+      "target": ".opencode/skills/openspec-apply-change/SKILL.md",
+      "status": "ok"
+    },
+    {
+      "kind": "create",
+      "target": ".opencode/skills/openspec-archive-change/SKILL.md",
+      "status": "ok"
+    },
+    {
+      "kind": "create",
+      "target": ".opencode/skills/openspec-explore/SKILL.md",
+      "status": "ok"
+    },
+    {
+      "kind": "create",
+      "target": ".opencode/skills/openspec-propose/SKILL.md",
+      "status": "ok"
+    },
+    {
+      "kind": "create",
+      "target": ".opencode/skills/openspec-sync-specs/SKILL.md",
+      "status": "ok"
+    },
+    {
+      "kind": "create",
+      "target": ".opencode/skills/openspec-update-change/SKILL.md",
+      "status": "ok"
+    },
+    {
+      "kind": "create",
+      "target": ".opencode/skills/openspec-verify-change/SKILL.md",
+      "status": "ok"
+    },
+    {
+      "kind": "create",
+      "target": "AGENTS.md",
+      "status": "ok"
+    },
+    {
+      "kind": "sync",
+      "target": "CLAUDE.md",
+      "status": "ok"
+    },
+    {
+      "kind": "create",
+      "target": "opencode.json",
+      "status": "ok"
+    },
+    {
+      "kind": "sync",
+      "target": "openspec/schemas/harness-engineering/schema.yaml",
+      "status": "ok"
+    },
+    {
+      "kind": "create",
+      "target": "openspec/schemas/harness-quick/schema.yaml",
+      "status": "ok"
+    },
+    {
+      "kind": "create",
+      "target": "openspec/schemas/harness-quick/templates/proposal.md",
+      "status": "ok"
+    },
+    {
+      "kind": "create",
+      "target": "openspec/schemas/harness-quick/templates/tasks.md",
+      "status": "ok"
+    }
+  ],
+  "errors": [],
+  "generated_at": "2026-12-30T10:12:57Z",
+  "backup_id": "20261230T101257557895-onboarding-apply"
+}

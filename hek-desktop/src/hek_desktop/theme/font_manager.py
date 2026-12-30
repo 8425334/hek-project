@@ -22,8 +22,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from PySide6.QtCore import QObject, Signal
-from PySide6.QtGui import QFont, QFontDatabase, QScreen
-from PySide6.QtWidgets import QApplication
+from PySide6.QtGui import QFont, QFontDatabase, QGuiApplication, QScreen
 
 from .tokens import TYPOGRAPHY
 
@@ -169,7 +168,7 @@ def normalize_font_scale_mode(code: str | None) -> str:
 def available_font_codes() -> list[str]:
     """Return selectable font codes, filtered to bundled/installed faces."""
     installed: set[str] = set()
-    if QApplication.instance() is not None:
+    if QGuiApplication.instance() is not None:
         installed = {str(name).casefold() for name in QFontDatabase.families()}
     codes = ["auto"]
     for code in FONT_OPTION_ORDER[1:]:
@@ -212,7 +211,7 @@ def classify_screen(
 def detect_screen_profile(screen: QScreen | None = None) -> ScreenProfile:
     """Inspect the primary screen and derive its recommended font settings."""
     if screen is None:
-        app = QApplication.instance()
+        app = QGuiApplication.instance()
         screen = app.primaryScreen() if app is not None else None
     if screen is None:
         return ScreenProfile(1920, 1080, 96.0, 1.0, "standard", 1.0, "misans")
@@ -348,9 +347,13 @@ class FontManager(QObject):
         return resolved
 
     def _apply_to_runtime(self, previous: ResolvedFont, current: ResolvedFont) -> None:
-        app = QApplication.instance()
-        if app is None:
+        # Import QtWidgets lazily so QML-only processes (QGuiApplication) never load it.
+        from PySide6.QtCore import QCoreApplication
+
+        app = QCoreApplication.instance()
+        if app is None or app.metaObject().className() != "QApplication":
             return
+        from PySide6.QtWidgets import QApplication
         from .fonts import ICON_FAMILY, make_font
 
         app.setFont(make_font("body_medium"))

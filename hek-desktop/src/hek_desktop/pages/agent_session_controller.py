@@ -364,9 +364,7 @@ class AgentSessionController(QObject):
             self._notify_events()
         agent_id = self.agent_id()
         if not agent_runtime.agent_available(agent_id):
-            self._append_error(
-                tr("workflow.agent.runtime_unavailable", agent=agent_label(agent_id))
-            )
+            self._append_error(self._runtime_unavailable_message(agent_id))
             self._dock_status = "error"
             self._notify_events()
             return
@@ -430,8 +428,7 @@ class AgentSessionController(QObject):
                 dock.set_busy(False)
                 dock.set_status("error")
             self._append_error(
-                turn.start_error
-                or tr("workflow.agent.runtime_unavailable", agent=agent_label(agent_id))
+                turn.start_error or self._runtime_unavailable_message(agent_id)
             )
             self._dock_status = "error"
             self._notify_events()
@@ -459,6 +456,19 @@ class AgentSessionController(QObject):
             )
         self._poll_timer.start()
         self._notify_events()
+
+    def _runtime_unavailable_message(self, agent_id: str) -> str:
+        info = agent_runtime.agent_runtime_info(agent_id)
+        reason = str(info.get("reason") or "") if isinstance(info, dict) else ""
+        remedy = str(info.get("remedy") or "") if isinstance(info, dict) else ""
+        if reason:
+            return tr(
+                "workflow.agent.runtime_unavailable_reason",
+                agent=agent_label(agent_id),
+                reason=reason,
+                remedy=remedy,
+            ).strip()
+        return tr("workflow.agent.runtime_unavailable", agent=agent_label(agent_id))
 
     def _append_error(self, message: str) -> None:
         self._last_error = str(message or "")

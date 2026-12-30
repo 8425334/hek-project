@@ -3,6 +3,34 @@
 The desktop shell is layered so that page files stay
 small and only orchestrate state. **All new UI work must follow these rules.**
 
+## 旧 UI 冻结规则（S0.1，立即生效）
+
+HEK Desktop 正在从 QWidget/QSS 迁移到单一 QML（Qt Quick + PySide6）+ Material 3 UI；唯一迁移任务清单是 `docs/qml-ui-migration.zh.md`，功能等价清单见 `docs/qml-migration-parity.zh.md`，基线见 `docs/qml-migration-baseline.zh.md`。
+
+- **旧 UI 冻结范围**：禁止新增 `QWidget` 页面、对话框、组件；禁止扩展 `ui/style.py` 的 QSS 规则；禁止新增 `QSettings` 外观相关 UI 控件。
+- **唯一允许例外**：旧 UI 仅接受阻断性缺陷/安全修复，必须在完成记录中标注「旧 UI 冻结期例外」并说明阻断原因，不得新增界面。
+- **新 UI 只写 QML**：新 UI 需求直接从 QML 目标开始（`Hek.Theme` / `Hek.Controls` 门面），不先做 Widget 版本；不使用 `QQuickWidget` 或在 QWidget 页面内嵌 QML 页面；不引入 Vue/React/Electron/Tauri 或第三方 QML 控件库。
+- **S9 前不删除旧 UI 源码**：旧 QWidget UI 继续可运行以便回退；S9 一次性切换并删除旧 UI。
+- **唯一来源**：设计 token 仅来自 `theme/tokens.py`，用户可见文案仅来自 `i18n.py`（QML 经 `Tr.t`），字体/缩放由 `theme/font_manager.py` 管理；`Hek.Controls/m3/` 是唯一允许 import `QtQuick.Controls.Material` 的目录。
+- **单框架门禁**：新代码禁止 import `PySide6.QtWidgets`（仅旧 UI 过渡文件在允许清单中）；`Hek.Controls/m3` 之外禁止 import/使用 `QtQuick.Controls.Material`；QML 页面/预览禁止硬编码颜色与用户文案。检查命令：`cd hek-desktop && python -m hek_desktop.tools.qml_gate_checks src/hek_desktop`（详见下方 S1.5 章节）。
+
+## S1.5 单框架门禁规则（供后续 CI / 审查使用）
+
+检查脚本：`hek-desktop/src/hek_desktop/tools/qml_gate_checks.py`（默认扫描 `src/hek_desktop`；违规输出 `path:line: rule: message` 并返回非零）。
+
+运行命令（在 `hek-desktop` 目录）：
+
+```bash
+python -m hek_desktop.tools.qml_gate_checks src/hek_desktop
+python -m unittest tests.test_qml_gates -v
+```
+
+三条规则：
+
+1. **禁止新代码 import `PySide6.QtWidgets`**（`forbidden-qt-widgets`）：允许清单仅包含旧 QWidget UI 过渡期已有文件（`app.py`、`windows/`、`pages/` 旧控制器/页面、`components/`、`ui/`、`navigation.py`、`theme/font_manager.py`、`theme/fonts.py` 等，完整列表见脚本 `LEGACY_QT_WIDGETS_ALLOWLIST`）；新增 `qml_bridge/`、`qml_preview.py`、`tools/`、`tests/` 与任何新文件必须为 0；`theme/font_manager.py`/`theme/fonts.py` 仅保留函数内惰性 QtWidgets 导入以兼容旧 QWidget 路径，S9 后移除。QML 预览进程以 `QGuiApplication` 运行，不加载 `PySide6.QtWidgets`。
+2. **禁止 `Hek.Controls/m3` 之外 import/使用 `QtQuick.Controls.Material`**（`material-import-boundary`）：`QtQuick.Controls.Material` 及其附加属性（`Material.roundedScale`/`Material.elevation` 等）只允许出现在 `qml/Hek/Controls/m3/**`；页面/预览只依赖 `Hek.Theme` 与 `Hek.Controls` 门面。
+3. **禁止 QML 页面/预览硬编码颜色与用户文案**（`qml-hardcoded-color`、`qml-hardcoded-text`）：`Hek.Controls/m3` 之外 QML 不得出现十六进制/`rgb()` 颜色字面量；`text`/`label`/`title`/`placeholderText`/`errorText`/`tooltip`/`accessibleName`/`iconText` 等用户可见属性不得直接赋值非空字符串字面量（必须经 `Tr.t(...)`、属性绑定或空串）；颜色只从 `Theme.color(...)`/`Theme.palette` 读取。
+
 ## Layers
 
 | Layer | Path | Responsibility |

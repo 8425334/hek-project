@@ -1,0 +1,9 @@
+# HEK agent policy (project fact; never silently overwritten)
+schema_version: 1
+project_name: "hek-project"
+owner: "{{owner}}"
+agent: "opencode"
+readable_paths: ["."]
+writable_paths: ["."]
+denied_paths: [".env*", "secrets/**"]
+commands: {"fast_test": "{{fast_test}}", "test": "{{test}}", "build": "{{build}}", "fitness": "hek gates run"}
