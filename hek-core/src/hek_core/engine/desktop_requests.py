@@ -511,7 +511,7 @@ def _validate_user_prompt(root: Path, params: dict[str, Any]) -> dict[str, Any]:
         )
     allowed = {"kind", "title", "message", "timeout_seconds"}
     if kind in ("single", "multi"):
-        allowed.update({"options", "min_selected", "max_selected"})
+        allowed.update({"options", "min_selected", "max_selected", "allow_custom"})
     elif kind == "text":
         allowed.update({"placeholder", "default", "max_length"})
     elif kind == "form":
@@ -567,6 +567,10 @@ def _validate_user_prompt(root: Path, params: dict[str, Any]) -> dict[str, Any]:
         return cleaned
     options = _validate_user_prompt_options(params, kind)
     cleaned["options"] = options
+    allow_custom = params.get("allow_custom", True)
+    if not isinstance(allow_custom, bool):
+        raise RequestError("request.params-invalid", "allow_custom must be a boolean")
+    cleaned["allow_custom"] = allow_custom
     if kind == "multi":
         count = len(options)
         min_selected = params.get("min_selected", 0)
@@ -1555,6 +1559,16 @@ def _validate_user_prompt_result(record: dict[str, Any], result: Any) -> None:
     if kind == "form":
         _validate_form_result(params, result)
         return
+    custom_raw = result.get("custom")
+    custom = ""
+    if custom_raw is not None:
+        if not isinstance(custom_raw, str):
+            raise RequestError("request.result-invalid", "custom must be a string")
+        custom = custom_raw.strip()
+        if not custom or len(custom) > MAX_PROMPT_TEXT_LENGTH:
+            raise RequestError("request.result-invalid", "custom must be 1..max prompt text length")
+        if params.get("allow_custom", True) is False:
+            raise RequestError("request.result-invalid", "custom input is disabled for this prompt")
     selected = result.get("selected")
     if not isinstance(selected, list) or any(not isinstance(item, str) for item in selected):
         raise RequestError("request.result-invalid", "selected must be a list of option ids")
@@ -1566,12 +1580,19 @@ def _validate_user_prompt_result(record: dict[str, Any], result: Any) -> None:
     if any(item not in valid_ids for item in selected) or len(set(selected)) != len(selected):
         raise RequestError("request.result-invalid", "selected contains unknown or duplicate option ids")
     if kind == "single":
-        if len(selected) != 1:
-            raise RequestError("request.result-invalid", "single prompt requires exactly one selected option")
+        if len(selected) > 1:
+            raise RequestError("request.result-invalid", "single prompt accepts at most one selected option")
+        if len(selected) != 1 and not custom:
+            raise RequestError("request.result-invalid", "single prompt requires one selected option or custom input")
         return
     min_selected = int(params.get("min_selected", 0) or 0)
     max_selected = int(params.get("max_selected", len(valid_ids)) or len(valid_ids))
-    if not (min_selected <= len(selected) <= max_selected):
+    if len(selected) > max_selected:
+        raise RequestError(
+            "request.result-invalid",
+            f"selected count must be between {min_selected} and {max_selected}",
+        )
+    if not custom and not (min_selected <= len(selected) <= max_selected):
         raise RequestError(
             "request.result-invalid",
             f"selected count must be between {min_selected} and {max_selected}",

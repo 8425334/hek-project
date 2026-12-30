@@ -48,7 +48,7 @@ class ChatActionsCatalogTests(unittest.TestCase):
             self.assertEqual([item["order"] for item in actions], [5, 10, 20, 30])
             self.assertEqual(
                 [item["icon"] for item in actions],
-                ["auto_fix", "add_task", "explore", "code"],
+                ["auto_fix_high", "add_task", "explore", "code"],
             )
             creator = actions[0]
             self.assertEqual(creator["skill"], "skills-creator")

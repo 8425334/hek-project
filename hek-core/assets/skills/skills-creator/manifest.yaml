@@ -9,7 +9,7 @@ actions:
     labels:
       title_i18n_key: workspace.chat.aux_skill_creator
       description_i18n_key: workspace.chat.aux_skill_creator_desc
-    icon: auto_fix
+    icon: auto_fix_high
     order: 5
     prompt:
       i18n_key: workspace.chat.prompt_skill_creator

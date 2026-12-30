@@ -454,6 +454,121 @@ class DesktopRequestQueueTests(unittest.TestCase):
             self.assertEqual(cancelled["decided_by"], "desktop-session")
 
 
+class UserPromptCustomContentTests(unittest.TestCase):
+    def test_single_and_multi_accept_custom_content(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, isolated_env():
+            root = Path(directory) / "prompt-custom"
+            root.mkdir()
+            session = dr.create_desktop_session(root)
+            sid = session["session_id"]
+            token = session["token"]
+
+            single = dr.create_request(
+                root,
+                "user.prompt",
+                {
+                    "kind": "single",
+                    "title": "Pick one",
+                    "options": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}],
+                },
+                session_id=sid,
+                session_token=token,
+            )
+            self.assertTrue(single["params"]["allow_custom"])
+            custom_only = dr.decide_request(
+                root,
+                single["request_id"],
+                "answered",
+                result={"kind": "single", "selected": [], "custom": "my own value"},
+            )
+            self.assertEqual(custom_only["result"]["custom"], "my own value")
+
+            multi = dr.create_request(
+                root,
+                "user.prompt",
+                {
+                    "kind": "multi",
+                    "title": "Pick many",
+                    "options": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}],
+                    "min_selected": 1,
+                    "max_selected": 2,
+                },
+                session_id=sid,
+                session_token=token,
+            )
+            both = dr.decide_request(
+                root,
+                multi["request_id"],
+                "answered",
+                result={
+                    "kind": "multi",
+                    "selected": ["a", "b"],
+                    "custom": "extra detail",
+                },
+            )
+            self.assertEqual(both["result"]["selected"], ["a", "b"])
+            self.assertEqual(both["result"]["custom"], "extra detail")
+
+            multi_custom_only = dr.create_request(
+                root,
+                "user.prompt",
+                {
+                    "kind": "multi",
+                    "title": "Pick many",
+                    "options": [{"id": "a", "label": "A"}],
+                    "min_selected": 1,
+                    "max_selected": 1,
+                },
+                session_id=sid,
+                session_token=token,
+            )
+            accepted = dr.decide_request(
+                root,
+                multi_custom_only["request_id"],
+                "answered",
+                result={"kind": "multi", "selected": [], "custom": "typed answer"},
+            )
+            self.assertEqual(accepted["result"]["custom"], "typed answer")
+
+            disabled = dr.create_request(
+                root,
+                "user.prompt",
+                {
+                    "kind": "single",
+                    "title": "Pick one",
+                    "options": [{"id": "a", "label": "A"}],
+                    "allow_custom": False,
+                },
+                session_id=sid,
+                session_token=token,
+            )
+            self.assertFalse(disabled["params"]["allow_custom"])
+            with self.assertRaises(dr.RequestError) as ctx:
+                dr.decide_request(
+                    root,
+                    disabled["request_id"],
+                    "answered",
+                    result={"kind": "single", "selected": [], "custom": "not allowed"},
+                )
+            self.assertEqual(ctx.exception.code, "request.result-invalid")
+            with self.assertRaises(dr.RequestError) as ctx:
+                dr.decide_request(
+                    root,
+                    disabled["request_id"],
+                    "answered",
+                    result={"kind": "single", "selected": ["a"], "custom": "x" * 4001},
+                )
+            self.assertEqual(ctx.exception.code, "request.result-invalid")
+            done = dr.decide_request(
+                root,
+                disabled["request_id"],
+                "answered",
+                result={"kind": "single", "selected": ["a"]},
+            )
+            self.assertEqual(done["status"], "answered")
+            dr.end_desktop_session(sid)
+
+
 class SkillCreateRequestTests(unittest.TestCase):
     def _params(self, draft_id: str, root: Path) -> dict:
         return {

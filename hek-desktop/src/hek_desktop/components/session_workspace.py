@@ -14,9 +14,11 @@ from typing import Any
 
 from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtWidgets import (
+    QButtonGroup,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -126,6 +128,7 @@ class SessionWorkspacePanel(QFrame):
     """Collapsible session workspace panel for Agent operations."""
 
     option_selected = Signal(str, str)
+    question_answered = Signal(str, object)
     refresh_requested = Signal()
     close_requested = Signal()
 
@@ -405,8 +408,16 @@ class SessionWorkspacePanel(QFrame):
                     str(event.get("id") or event.get("question_id") or ""),
                     str(event.get("title") or ""),
                     str(event.get("text") or ""),
+                    str(event.get("kind") or ""),
+                    int(event.get("min_selected", 0) or 0),
+                    int(event.get("max_selected", 0) or 0),
+                    event.get("allow_custom", True) is not False,
                     tuple(
-                        str(option.get("id") or option.get("label") or "")
+                        (
+                            str(option.get("id") or option.get("label") or ""),
+                            str(option.get("label") or ""),
+                            bool(option.get("default")),
+                        )
                         for option in options
                         if isinstance(option, dict)
                     ),
@@ -469,15 +480,42 @@ class SessionWorkspacePanel(QFrame):
             )
             layout.addWidget(body)
         question_id = str(event.get("id") or event.get("question_id") or "")
-        options = event.get("options") if isinstance(event.get("options"), list) else []
-        buttons = 0
-        for option in options:
+        kind = str(event.get("kind") or "")
+        operation = str(event.get("operation") or "user.prompt")
+        options_raw = event.get("options") if isinstance(event.get("options"), list) else []
+        options: list[dict[str, Any]] = []
+        for option in options_raw:
             if not isinstance(option, dict):
                 continue
             label = str(option.get("label") or option.get("id") or "")
             option_id = str(option.get("id") or label)
             if not label or not option_id:
                 continue
+            options.append(
+                {
+                    "id": option_id,
+                    "label": label,
+                    "default": bool(option.get("default")),
+                }
+            )
+        if operation != "agent.permission" and kind in ("single", "multi"):
+            self._build_pending_choice(
+                layout,
+                card,
+                question_id,
+                kind,
+                options,
+                allow_custom=event.get("allow_custom", True) is not False,
+                min_selected=int(event.get("min_selected", 0) or 0),
+                max_selected=int(
+                    event.get("max_selected", len(options)) or len(options)
+                ),
+            )
+            return card
+        buttons = 0
+        for option in options:
+            label = option["label"]
+            option_id = option["id"]
             button = make_button(
                 label,
                 "outlined",
@@ -510,6 +548,119 @@ class SessionWorkspacePanel(QFrame):
                 )
             )
         return card
+
+    def _build_pending_choice(
+        self,
+        layout: QVBoxLayout,
+        card: QFrame,
+        question_id: str,
+        kind: str,
+        options: list[dict[str, Any]],
+        *,
+        allow_custom: bool,
+        min_selected: int,
+        max_selected: int,
+    ) -> None:
+        controls: list[tuple[str, QPushButton]] = []
+        group: QButtonGroup | None = None
+        if kind == "single":
+            group = QButtonGroup(card)
+            group.setExclusive(True)
+        for option in options:
+            label = option["label"]
+            option_id = option["id"]
+            button = make_button(
+                label,
+                "outlined",
+                None,
+                parent=card,
+                object_name="sessionWorkspaceOption",
+            )
+            button.setProperty("compact", "true")
+            button.setCheckable(True)
+            button.setChecked(bool(option["default"]))
+            button.setFont(make_font("label_medium"))
+            metrics.fixed_height(button, 28)
+            button.setMinimumWidth(0)
+            button.setSizePolicy(
+                QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed
+            )
+            button.setToolTip(label)
+            if group is not None:
+                group.addButton(button)
+            layout.addWidget(button)
+            controls.append((option_id, button))
+        custom_input: QLineEdit | None = None
+        if allow_custom:
+            custom_input = QLineEdit(card)
+            custom_input.setPlaceholderText(tr("session_workspace.pending_custom_placeholder"))
+            custom_input.setMaxLength(4000)
+            layout.addWidget(custom_input)
+        helper = self._wrap_label(
+            "",
+            "body_small",
+            color=M3["workspace_muted"],
+            parent=card,
+        )
+        layout.addWidget(helper)
+        submit = make_button(
+            tr("session_workspace.pending_submit"),
+            "primary",
+            None,
+            parent=card,
+            object_name="sessionWorkspaceOptionSubmit",
+        )
+        submit.setProperty("compact", "true")
+        submit.setFont(make_font("label_medium"))
+        metrics.fixed_height(submit, 28)
+        submit.setMinimumWidth(0)
+        submit.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed
+        )
+        layout.addWidget(submit)
+
+        def _state() -> tuple[list[str], str]:
+            selected = [
+                option_id
+                for option_id, control in controls
+                if control.isChecked()
+            ]
+            custom = custom_input.text().strip() if custom_input is not None else ""
+            return selected, custom
+
+        def _update_state(*_args: object) -> None:
+            selected, custom = _state()
+            count = len(selected)
+            if kind == "single":
+                ready = count <= 1 and (count == 1 or bool(custom))
+                helper.setText(tr("session_workspace.pending_single_hint"))
+            else:
+                ready = count <= max_selected and (
+                    bool(custom) or min_selected <= count <= max_selected
+                )
+                helper.setText(
+                    tr(
+                        "session_workspace.pending_multi_hint",
+                        min=min_selected,
+                        max=max_selected,
+                        selected=count,
+                    )
+                )
+            submit.setEnabled(ready)
+
+        def _submit() -> None:
+            selected, custom = _state()
+            result: dict[str, Any] = {"kind": kind, "selected": selected}
+            if custom:
+                result["custom"] = custom
+            self.question_answered.emit(question_id, result)
+
+        for _option_id, control in controls:
+            control.toggled.connect(_update_state)
+        if custom_input is not None:
+            custom_input.textChanged.connect(_update_state)
+        submit.clicked.connect(_submit)
+        _update_state()
 
     # ── process tab ───────────────────────────────────────────────────────
     def _filtered_events(self) -> list[dict[str, Any]]:

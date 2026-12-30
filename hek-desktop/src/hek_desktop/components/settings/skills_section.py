@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QFrame,
     QHBoxLayout,
+    QLineEdit,
     QPlainTextEdit,
     QScrollArea,
     QSizePolicy,
@@ -169,6 +170,7 @@ class SkillsSettingsSection(QWidget):
 
     refresh_requested = Signal()
     create_skill_requested = Signal(str)
+    skill_env_save_requested = Signal(str, dict)
     import_file_requested = Signal(str)
     import_directory_requested = Signal(str)
     import_apply_requested = Signal(str, str, str)
@@ -185,6 +187,7 @@ class SkillsSettingsSection(QWidget):
         self._preview_dialog: SkillsImportPreviewDialog | None = None
         self.skill_checkboxes: dict[str, QCheckBox] = {}
         self.action_checkboxes: dict[str, QCheckBox] = {}
+        self.env_inputs: dict[str, dict[str, QLineEdit]] = {}
         self._build_ui()
         self.retranslate()
 
@@ -425,6 +428,7 @@ class SkillsSettingsSection(QWidget):
         self._clear_list()
         self.skill_checkboxes = {}
         self.action_checkboxes = {}
+        self.env_inputs = {}
         result = self._result if isinstance(self._result, dict) else {}
         skills = result.get("skills") if isinstance(result.get("skills"), list) else []
         disabled_actions = set(
@@ -554,16 +558,7 @@ class SkillsSettingsSection(QWidget):
                         wrap=True,
                     )
                 )
-        missing = skill.get("missing_env") if isinstance(skill.get("missing_env"), list) else []
-        if missing:
-            warning = make_label(
-                tr("settings.skills_env_missing", names=", ".join(str(item) for item in missing)),
-                "body_small",
-                color=M3["warning"],
-                parent=card,
-                wrap=True,
-            )
-            layout.addWidget(warning)
+        self._build_env_config(card, layout, name, skill)
         actions = skill.get("actions") if isinstance(skill.get("actions"), list) else []
         if actions:
             layout.addWidget(make_label(tr("settings.skills_actions"), "label_medium", parent=card))
@@ -583,6 +578,162 @@ class SkillsSettingsSection(QWidget):
                 self.action_checkboxes[action_id] = checkbox
                 layout.addWidget(checkbox)
         return card
+
+    def _env_groups_for(self, skill: dict[str, Any]) -> list[dict[str, Any]]:
+        raw_groups = skill.get("env_groups") if isinstance(skill.get("env_groups"), list) else []
+        groups: list[dict[str, Any]] = []
+        for group in raw_groups:
+            if not isinstance(group, dict):
+                continue
+            names = [
+                str(item)
+                for item in (group.get("names") if isinstance(group.get("names"), list) else [])
+                if str(item).strip()
+            ]
+            if not names:
+                continue
+            groups.append(
+                {
+                    "id": str(group.get("id") or "default"),
+                    "level": str(group.get("level") or ""),
+                    "names": names,
+                }
+            )
+        if groups:
+            return groups
+        names: list[str] = []
+        for script in skill.get("scripts") or []:
+            if not isinstance(script, dict):
+                continue
+            for env_name in script.get("env_required") or []:
+                text = str(env_name)
+                if text and text not in names:
+                    names.append(text)
+        if names:
+            return [{"id": "default", "level": "", "names": names}]
+        return []
+
+    def _build_env_config(
+        self,
+        card: QFrame,
+        layout: QVBoxLayout,
+        skill_name: str,
+        skill: dict[str, Any],
+    ) -> None:
+        groups = self._env_groups_for(skill)
+        missing_raw = skill.get("missing_env") if isinstance(skill.get("missing_env"), list) else []
+        missing = {str(item) for item in missing_raw}
+        all_names = {
+            name
+            for group in groups
+            for name in group.get("names") or []
+        }
+        missing_required = sorted(name for name in all_names if name in missing)
+        if not groups and not missing:
+            return
+        if not groups:
+            groups = [{"id": "default", "level": "", "names": sorted(missing)}]
+            missing_required = sorted(missing)
+        layout.addWidget(make_label(tr("settings.skills_env_title"), "label_medium", parent=card))
+        layout.addWidget(
+            make_label(
+                tr("settings.skills_env_hint"),
+                "body_small",
+                color=M3["on_surface_variant"],
+                parent=card,
+                wrap=True,
+            )
+        )
+        if any(group.get("id") != "default" for group in groups):
+            layout.addWidget(
+                make_label(
+                    tr("settings.skills_env_safety_hint"),
+                    "body_small",
+                    color=M3["on_surface_variant"],
+                    parent=card,
+                    wrap=True,
+                )
+            )
+        if not missing_required:
+            layout.addWidget(
+                make_label(
+                    tr("settings.skills_env_all_configured"),
+                    "body_small",
+                    color=M3["success"],
+                    parent=card,
+                    wrap=True,
+                )
+            )
+        inputs_for_skill: dict[str, QLineEdit] = {}
+        seen: set[str] = set()
+        for group in groups:
+            group_id = str(group.get("id") or "default")
+            level = str(group.get("level") or "")
+            if group_id == "default":
+                group_label = tr("settings.skills_env_group_default")
+            else:
+                group_label = tr(
+                    "settings.skills_env_group_env",
+                    env=group_id,
+                    level=level or group_id,
+                )
+            layout.addWidget(make_label(group_label, "label_small", parent=card))
+            for var_name in group.get("names") or []:
+                if var_name in seen:
+                    continue
+                seen.add(var_name)
+                configured = var_name not in missing
+                row = QHBoxLayout()
+                row.setContentsMargins(0, 0, 0, 0)
+                metrics.spacing(row, 8)
+                row.addWidget(
+                    make_label(var_name, "body_small", parent=card, wrap=True),
+                    1,
+                )
+                status_label = make_label(
+                    tr(
+                        "settings.skills_env_configured"
+                        if configured
+                        else "settings.skills_env_missing_badge"
+                    ),
+                    "body_small",
+                    color=M3["success"] if configured else M3["warning"],
+                    parent=card,
+                )
+                row.addWidget(status_label, 0)
+                layout.addLayout(row)
+                input_field = QLineEdit(card)
+                input_field.setObjectName("skillEnvInput")
+                input_field.setEchoMode(QLineEdit.EchoMode.Password)
+                input_field.setMaxLength(8192)
+                input_field.setPlaceholderText(
+                    tr(
+                        "settings.skills_env_placeholder_configured"
+                        if configured
+                        else "settings.skills_env_placeholder_missing"
+                    )
+                )
+                input_field.setAccessibleName(var_name)
+                layout.addWidget(input_field)
+                inputs_for_skill[var_name] = input_field
+        if inputs_for_skill:
+            self.env_inputs[skill_name] = inputs_for_skill
+            save_button = make_button(
+                tr("settings.skills_env_save"), "outlined", parent=card
+            )
+            save_button.clicked.connect(
+                lambda _checked=False, n=skill_name: self._on_env_save_clicked(n)
+            )
+            layout.addWidget(save_button, 0)
+
+    def _on_env_save_clicked(self, skill_name: str) -> None:
+        inputs = self.env_inputs.get(skill_name) or {}
+        values = {
+            var_name: field.text().strip()
+            for var_name, field in inputs.items()
+            if field.text().strip()
+        }
+        self.skill_env_save_requested.emit(str(skill_name), values)
 
 
 __all__ = ["SkillsImportPreviewDialog", "SkillsSettingsSection"]

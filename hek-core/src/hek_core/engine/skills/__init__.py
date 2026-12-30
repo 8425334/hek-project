@@ -17,6 +17,7 @@ from .creator import (
     skill_create_plan,
     validate_skill_draft,
 )
+from .env_config import save_skill_env
 from .runner import run_skill_script
 from .service import (
     skill_apply,
@@ -50,6 +51,7 @@ __all__ = [
     "read_skill_file",
     "resolve_records",
     "run_skill_script",
+    "save_skill_env",
     "skill_apply",
     "skill_create_apply",
     "skill_create_plan",

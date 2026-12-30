@@ -671,14 +671,17 @@ class AgentSessionController(QObject):
                 options: list[dict[str, str]] = []
                 for option in params.get("options") or []:
                     if isinstance(option, dict):
-                        options.append(
-                            {
-                                "id": str(option.get("id") or ""),
-                                "label": str(
-                                    option.get("label") or option.get("id") or ""
-                                ),
-                            }
-                        )
+                        entry = {
+                            "id": str(option.get("id") or ""),
+                            "label": str(
+                                option.get("label") or option.get("id") or ""
+                            ),
+                        }
+                        if option.get("description"):
+                            entry["description"] = str(option.get("description"))
+                        if option.get("default"):
+                            entry["default"] = True
+                        options.append(entry)
                 title = str(params.get("title") or tr("workflow.agent.permission_title"))
                 text = str(params.get("message") or "")
             else:
@@ -698,14 +701,17 @@ class AgentSessionController(QObject):
                 else:
                     for option in params.get("options") or []:
                         if isinstance(option, dict):
-                            options.append(
-                                {
-                                    "id": str(option.get("id") or ""),
-                                    "label": str(
-                                        option.get("label") or option.get("id") or ""
-                                    ),
-                                }
-                            )
+                            entry = {
+                                "id": str(option.get("id") or ""),
+                                "label": str(
+                                    option.get("label") or option.get("id") or ""
+                                ),
+                            }
+                            if option.get("description"):
+                                entry["description"] = str(option.get("description"))
+                            if option.get("default"):
+                                entry["default"] = True
+                            options.append(entry)
                 title = str(params.get("title") or tr("workflow.agent.question_title"))
                 text = str(params.get("message") or "")
             self._questions[request_id] = {
@@ -730,6 +736,16 @@ class AgentSessionController(QObject):
                     "options": options,
                     "operation": operation,
                     "kind": kind,
+                    "min_selected": int(params.get("min_selected", 0) or 0)
+                    if kind == "multi"
+                    else 0,
+                    "max_selected": int(
+                        params.get("max_selected", len(options))
+                        or len(options)
+                    )
+                    if kind == "multi"
+                    else 1,
+                    "allow_custom": params.get("allow_custom", True) is not False,
                 }
             )
             self._dock_status = "waiting"
@@ -836,11 +852,15 @@ class AgentSessionController(QObject):
                 else option_labels.get("confirm_no", tr("workflow.agent.confirm_no"))
             ]
         selected = result.get("selected") if isinstance(result.get("selected"), list) else []
-        return [
+        labels = [
             option_labels.get(str(item), str(item))
             for item in selected
             if str(item)
         ]
+        custom = str(result.get("custom") or "").strip()
+        if custom:
+            labels.append(custom)
+        return labels
 
     def _append_resolved_question(
         self,
@@ -949,6 +969,30 @@ class AgentSessionController(QObject):
                     pass
         selected_label = option_labels.get(str(option_id), str(option_id))
         self._resolve_question_card(str(question_id), [selected_label])
+        self._sync_after_answer()
+
+    def on_answer(self, question_id: str, result: dict[str, Any]) -> None:
+        """Submit a structured single/multi (optionally custom) answer."""
+        question = self._questions.pop(str(question_id), None)
+        if question is None:
+            return
+        payload = dict(result or {})
+        operation = str(question.get("operation") or "user.prompt")
+        service = self._request_service
+        if service is not None:
+            try:
+                if operation == "agent.permission":
+                    answer = getattr(service, "answer_agent_permission", None)
+                    if callable(answer):
+                        answer(self._root, str(question_id), payload)
+                    else:
+                        service.answer_user_prompt(self._root, str(question_id), payload)
+                else:
+                    service.answer_user_prompt(self._root, str(question_id), payload)
+            except Exception:  # noqa: BLE001 - answer is best-effort
+                pass
+        labels = self._choice_display_labels(question, payload)
+        self._resolve_question_card(str(question_id), labels)
         self._sync_after_answer()
 
     # ── final answer ──────────────────────────────────────────────────────

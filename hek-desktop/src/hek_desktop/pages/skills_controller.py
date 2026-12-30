@@ -70,6 +70,7 @@ class SkillsController(QObject):
         self._apply_info_key: dict[int, str] = {}
         self._section.refresh_requested.connect(self.load)
         self._section.create_skill_requested.connect(self._on_create_skill_requested)
+        self._section.skill_env_save_requested.connect(self.save_skill_env)
         self._section.import_file_requested.connect(
             lambda scope: self._choose_import_source(scope, directory=False)
         )
@@ -144,6 +145,25 @@ class SkillsController(QObject):
             return
         self._section.clear_error()
         self.create_skill_requested.emit(scope_value, project_root)
+
+    # ── environment variables ─────────────────────────────────────────────
+    def save_skill_env(self, skill: str, values: dict[str, Any]) -> None:
+        skill_name = str(skill or "")
+        updates = {
+            str(key): str(value)
+            for key, value in (values or {}).items()
+            if str(key) and str(value).strip()
+        }
+        if not skill_name or not updates:
+            self._section.show_info(tr("settings.skills_env_no_changes"))
+            return
+        service = self._service
+        self._section.clear_error()
+
+        def work() -> dict[str, Any]:
+            return service.save_env(skill_name, updates)
+
+        self._submit_apply(work, "settings.skills_env_saved")
 
     # ── import ────────────────────────────────────────────────────────────
     def _choose_import_source(self, scope: str, *, directory: bool) -> None:

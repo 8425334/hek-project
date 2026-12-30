@@ -1663,6 +1663,12 @@ def _workspace_chat_qss() -> str:
         text-align: left;
         padding: 4px 10px;
     }}
+    #workspaceChatPage QPushButton#sessionWorkspaceOption:checked {{
+        background: {M3['primary_container']};
+        border-color: {M3['primary']};
+        color: {M3['on_primary_container']};
+        font-weight: 600;
+    }}
     #workspaceChatPage QPushButton#sessionWorkspaceCollapseHeader {{
         background: transparent;
         border: none;

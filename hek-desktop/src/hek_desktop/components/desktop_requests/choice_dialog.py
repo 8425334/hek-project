@@ -51,6 +51,8 @@ class ChoiceDialog(QDialog):
         self._single_group: QButtonGroup | None = None
         self._min_selected = 0
         self._max_selected = 0
+        self._allow_custom = True
+        self._custom_input: QLineEdit | None = None
         self._text_input: QLineEdit | None = None
         self._fields: list[dict[str, Any]] = []
         self._field_controls: dict[str, Any] = {}
@@ -139,6 +141,7 @@ class ChoiceDialog(QDialog):
         self._max_selected = int(
             params.get("max_selected", len(self._options)) or len(self._options)
         )
+        self._allow_custom = params.get("allow_custom", True) is not False
         self._fields = [
             dict(item)
             for item in (params.get("fields") if isinstance(params.get("fields"), list) else [])
@@ -153,6 +156,7 @@ class ChoiceDialog(QDialog):
         self._clear_body()
         self._option_controls = []
         self._single_group = None
+        self._custom_input = None
         self._text_input = None
         self._field_controls = {}
         builder_name = self._BODY_BUILDERS.get(self._kind)
@@ -176,21 +180,49 @@ class ChoiceDialog(QDialog):
                 for option, control in zip(self._options, self._option_controls)
                 if control.isChecked()
             ]
-            return {"kind": "single", "selected": selected[:1]} if len(selected) == 1 else None
+            custom = self._custom_text()
+            if len(selected) > 1 or (len(selected) != 1 and not custom):
+                return None
+            result: dict[str, Any] = {"kind": "single", "selected": selected[:1]}
+            if custom:
+                result["custom"] = custom
+            return result
         if self._kind == "multi":
             selected = [
                 str(option.get("id"))
                 for option, control in zip(self._options, self._option_controls)
                 if control.isChecked()
             ]
-            if not (self._min_selected <= len(selected) <= self._max_selected):
+            custom = self._custom_text()
+            if len(selected) > self._max_selected:
                 return None
-            return {"kind": "multi", "selected": selected}
+            if not custom and not (self._min_selected <= len(selected) <= self._max_selected):
+                return None
+            result = {"kind": "multi", "selected": selected}
+            if custom:
+                result["custom"] = custom
+            return result
         if self._kind == "text":
             return self._text_result()
         if self._kind == "form":
             return self._form_result()
         return None
+
+    def _custom_text(self) -> str:
+        control = self._custom_input
+        if control is None or not self._allow_custom:
+            return ""
+        return control.text().strip()
+
+    def _append_custom_input(self) -> None:
+        if not self._allow_custom:
+            return
+        control = QLineEdit(self._body_host)
+        control.setPlaceholderText(tr("desktop_prompt.custom_placeholder"))
+        control.setMaxLength(4000)
+        control.textChanged.connect(self._on_option_changed)
+        self._custom_input = control
+        self._body_layout.addWidget(control)
 
     def _text_result(self) -> dict[str, Any] | None:
         control = self._text_input
@@ -313,6 +345,7 @@ class ChoiceDialog(QDialog):
                 label.setContentsMargins(pad, 0, 0, 0)
                 self._body_layout.addWidget(label)
             self._option_controls.append(radio)
+        self._append_custom_input()
         self._body_layout.addStretch(1)
 
     def _build_multi_body(self) -> None:
@@ -335,6 +368,7 @@ class ChoiceDialog(QDialog):
                 label.setContentsMargins(pad, 0, 0, 0)
                 self._body_layout.addWidget(label)
             self._option_controls.append(checkbox)
+        self._append_custom_input()
         self._body_layout.addStretch(1)
 
     def _build_text_body(self) -> None:
@@ -470,14 +504,18 @@ class ChoiceDialog(QDialog):
         elif self._kind == "confirm":
             ready = True
         elif self._kind == "single":
-            ready = self._selected_count() == 1
+            count = self._selected_count()
+            ready = count <= 1 and (count == 1 or bool(self._custom_text()))
         elif self._kind == "text":
             ready = self._text_result() is not None
         elif self._kind == "form":
             ready = self._form_result() is not None
         else:
             count = self._selected_count()
-            ready = self._min_selected <= count <= self._max_selected
+            custom = bool(self._custom_text())
+            ready = count <= self._max_selected and (
+                custom or self._min_selected <= count <= self._max_selected
+            )
         self.confirm_button.setEnabled(ready and not self._submitting)
         self.confirm_button.setText(
             tr("desktop_prompt.confirm")
@@ -508,6 +546,8 @@ class ChoiceDialog(QDialog):
     def retranslate(self, *_args: object) -> None:
         self.setWindowTitle(tr("desktop_prompt.window_title"))
         self.cancel_button.setText(tr("desktop_prompt.cancel"))
+        if self._custom_input is not None:
+            self._custom_input.setPlaceholderText(tr("desktop_prompt.custom_placeholder"))
         self._refresh_state()
 
 

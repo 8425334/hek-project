@@ -90,6 +90,7 @@ skill.draft-not-found: blocked | Skill draft was not found or is no longer pendi
 skill.name-conflict: blocked | Skill already exists in the selected scope | Choose a different skill name or remove the existing skill first
 skill.environment-invalid: blocked | Skill environment selection is invalid | Pass an env argument matching one of the environments declared in safety.yaml
 skill.safety-denied: blocked | Skill action is denied by its safety policy | Use an allowed read-only script/environment or follow the required approval flow
+skill.env-invalid: blocked | Skill environment configuration is invalid | Use valid uppercase environment variable names and single-line values, and ensure the global secrets path is not a symlink
 
 # requirement draft / creation
 requirement.draft-invalid: blocked | Requirement draft is invalid | Provide a valid change_id, description, summary and bounded fields

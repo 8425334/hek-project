@@ -171,6 +171,7 @@ class WorkspaceChatPage(Page):
     markdown_file_requested = Signal(str)
     markdown_link_requested = Signal(str)
     workspace_option_selected = Signal(str, str)
+    workspace_question_answered = Signal(str, object)
     workspace_refresh_requested = Signal()
 
     def __init__(
@@ -349,6 +350,9 @@ class WorkspaceChatPage(Page):
         self.workspace_panel = SessionWorkspacePanel(content_host)
         self.workspace_panel.option_selected.connect(
             self.workspace_option_selected.emit
+        )
+        self.workspace_panel.question_answered.connect(
+            self.workspace_question_answered.emit
         )
         self.workspace_panel.refresh_requested.connect(
             self.workspace_refresh_requested.emit

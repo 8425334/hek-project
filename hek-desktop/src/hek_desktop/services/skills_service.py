@@ -26,6 +26,7 @@ class SkillsService:
             catalog_mod = importlib.import_module("hek_core.engine.skills.catalog")
             service_mod = importlib.import_module("hek_core.engine.skills.service")
             creator_mod = importlib.import_module("hek_core.engine.skills.creator")
+            env_config_mod = importlib.import_module("hek_core.engine.skills.env_config")
             chat_mod = importlib.import_module("hek_core.engine.chat_actions")
         except Exception as exc:  # noqa: BLE001 - surface as domain error
             raise SkillsServiceError(f"HEK Core skills service is not available: {exc}") from exc
@@ -44,6 +45,7 @@ class SkillsService:
             cancel_draft=creator_mod.cancel_draft,
             skill_create_plan=creator_mod.skill_create_plan,
             skill_create_apply=creator_mod.skill_create_apply,
+            save_skill_env=env_config_mod.save_skill_env,
         )
         return self._core
 
@@ -209,6 +211,14 @@ class SkillsService:
 
     def cancel_draft(self, draft_id: str) -> bool:
         return bool(self._require("cancel_draft")(str(draft_id or "")))
+
+    def save_env(self, skill: str, values: dict[str, str]) -> dict[str, Any]:
+        return dict(
+            self._require("save_skill_env")(
+                str(skill or ""),
+                {str(key): str(value) for key, value in (values or {}).items()},
+            )
+        )
 
     def create_plan(
         self,

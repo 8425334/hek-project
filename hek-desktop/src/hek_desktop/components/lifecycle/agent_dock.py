@@ -94,6 +94,7 @@ _KNOWN_AUX_ICONS = frozenset(
         "analytics",
         "insights",
         "auto_fix",
+        "auto_fix_high",
         "rule",
         "fact_check",
         "manage_search",

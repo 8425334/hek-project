@@ -174,6 +174,9 @@ class WorkspaceChatController(QObject):
         dialog.markdown_file_requested.connect(self.open_markdown_file)
         dialog.markdown_link_requested.connect(self.open_markdown_link)
         dialog.workspace_option_selected.connect(self._on_dock_option_selected)
+        dialog.workspace_question_answered.connect(
+            self._on_workspace_question_answered
+        )
         dialog.workspace_refresh_requested.connect(self.refresh_session_insight)
         self._dock.auxiliary_action_requested.connect(self.on_auxiliary_action)
         self._dock.send_requested.connect(self._on_dock_send_requested)
@@ -703,6 +706,14 @@ class WorkspaceChatController(QObject):
             return
         self._agent.on_option(str(question_id or ""), str(option_id or ""))
 
+    def _on_workspace_question_answered(
+        self, question_id: str, result: object
+    ) -> None:
+        if not self._bound or self._agent is None:
+            return
+        payload = dict(result) if isinstance(result, dict) else {}
+        self._agent.on_answer(str(question_id or ""), payload)
+
     def _on_dock_permission_mode_changed(self, mode: str) -> None:
         if not self._bound or self._syncing_ui:
             return
@@ -1074,7 +1085,7 @@ class WorkspaceChatController(QObject):
                 feedback,
                 action_id="skills-creator.create_skill",
                 action_label=tr("workspace.chat.aux_skill_creator"),
-                action_icon="auto_fix",
+                action_icon="auto_fix_high",
                 agent_message=tr(
                     "workspace.chat.prompt_skill_creator_revise",
                     name=name,

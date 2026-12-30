@@ -100,7 +100,7 @@ class SkillDraftCard(QFrame):
         header = QHBoxLayout()
         header.setContentsMargins(0, 0, 0, 0)
         metrics.spacing(header, 8)
-        icon = QLabel("auto_fix", self)
+        icon = QLabel("auto_fix_high", self)
         icon.setFont(icon_font(16))
         icon.setObjectName("skillDraftIcon")
         header.addWidget(icon)

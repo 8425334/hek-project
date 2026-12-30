@@ -698,6 +698,116 @@ class SkillCreatorSurfaceTests(unittest.TestCase):
             desktop_requests.end_desktop_session(session["session_id"])
 
 
+class SkillEnvConfigTests(unittest.TestCase):
+    def test_env_groups_missing_status_and_low_code_save(self) -> None:
+        from hek_core.engine.skills import env_config
+
+        with tempfile.TemporaryDirectory() as directory, isolated_env():
+            base = Path(directory)
+            root = base / "project"
+            root.mkdir()
+            pack = base / "pack"
+            (pack / "scripts").mkdir(parents=True)
+            files = _files()
+            for relative, content in files.items():
+                target = pack / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(content, encoding="utf-8")
+            plan = service.skill_import_plan(pack, "project", project_root=root)
+            self.assertEqual(plan["status"], "preview", plan)
+            self.assertEqual(
+                service.skill_import_apply(plan["plan_id"], confirm=True, scope="project", project_root=root)["status"],
+                "ok",
+            )
+            listing = catalog.list_skills(root)
+            skill = next(item for item in listing["skills"] if item["name"] == "ops-db-troubleshoot")
+            groups = {group["id"]: group for group in skill["env_groups"]}
+            self.assertEqual(groups["test"]["names"], ["OPS_TEST_DB_DSN"])
+            self.assertEqual(groups["prod"]["names"], ["OPS_PROD_DB_DSN"])
+            self.assertEqual(groups["prod"]["level"], "production")
+            self.assertEqual(sorted(skill["missing_env"]), ["OPS_PROD_DB_DSN", "OPS_TEST_DB_DSN"])
+
+            saved = env_config.save_skill_env(
+                "ops-db-troubleshoot",
+                {
+                    "OPS_TEST_DB_DSN": "test-secret-value",
+                    "OPS_PROD_DB_DSN": "prod-secret-value",
+                },
+            )
+            self.assertEqual(saved["status"], "ok", saved)
+            self.assertNotIn("test-secret-value", json.dumps(saved))
+            self.assertNotIn("prod-secret-value", json.dumps(saved))
+            secret_path = store.global_secrets_path("ops-db-troubleshoot")
+            self.assertTrue(secret_path.is_file())
+            self.assertEqual(
+                store.read_secrets_file("ops-db-troubleshoot"),
+                {
+                    "OPS_TEST_DB_DSN": "test-secret-value",
+                    "OPS_PROD_DB_DSN": "prod-secret-value",
+                },
+            )
+            listing2 = catalog.list_skills(root)
+            skill2 = next(item for item in listing2["skills"] if item["name"] == "ops-db-troubleshoot")
+            self.assertEqual(skill2["missing_env"], [])
+
+            updated = env_config.save_skill_env(
+                "ops-db-troubleshoot", {"OPS_PROD_DB_DSN": "new-prod-value"}
+            )
+            self.assertEqual(updated["status"], "ok", updated)
+            self.assertEqual(
+                store.read_secrets_file("ops-db-troubleshoot")["OPS_TEST_DB_DSN"],
+                "test-secret-value",
+            )
+            self.assertEqual(
+                store.read_secrets_file("ops-db-troubleshoot")["OPS_PROD_DB_DSN"],
+                "new-prod-value",
+            )
+            removed = env_config.save_skill_env(
+                "ops-db-troubleshoot", {"OPS_TEST_DB_DSN": ""}
+            )
+            self.assertEqual(removed["status"], "ok", removed)
+            self.assertNotIn("OPS_TEST_DB_DSN", store.read_secrets_file("ops-db-troubleshoot"))
+            listing3 = catalog.list_skills(root)
+            skill3 = next(item for item in listing3["skills"] if item["name"] == "ops-db-troubleshoot")
+            self.assertEqual(skill3["missing_env"], ["OPS_TEST_DB_DSN"])
+
+            invalid_name = env_config.save_skill_env("../../evil", {"A": "b"})
+            self.assertEqual(invalid_name["status"], "blocked")
+            self.assertEqual(invalid_name["error_code"], "skill.name-invalid")
+            invalid_var = env_config.save_skill_env("ops-db-troubleshoot", {"lower": "b"})
+            self.assertEqual(invalid_var["error_code"], "skill.env-invalid")
+            newline = env_config.save_skill_env("ops-db-troubleshoot", {"OK_VAR": "a\nb"})
+            self.assertEqual(newline["error_code"], "skill.env-invalid")
+            too_long = env_config.save_skill_env(
+                "ops-db-troubleshoot", {"OK_VAR": "x" * (store.MAX_SECRET_VALUE_LENGTH + 1)}
+            )
+            self.assertEqual(too_long["error_code"], "skill.env-invalid")
+
+    def test_legacy_skill_env_group_default(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, isolated_env():
+            base = Path(directory)
+            root = base / "project"
+            root.mkdir()
+            pack = base / "legacy"
+            (pack / "scripts").mkdir(parents=True)
+            (pack / "manifest.yaml").write_text(
+                _manifest(name="legacy-env", env_required=["LEGACY_TOKEN"]),
+                encoding="utf-8",
+            )
+            (pack / "SKILL.md").write_text(
+                "---\nname: legacy-env\ndescription: legacy\n---\n\n# Legacy\n",
+                encoding="utf-8",
+            )
+            (pack / "scripts" / "query_db_checks.py").write_text("print('ok')\n", encoding="utf-8")
+            plan = service.skill_import_plan(pack, "global")
+            self.assertEqual(plan["status"], "preview", plan)
+            self.assertEqual(service.skill_import_apply(plan["plan_id"], confirm=True)["status"], "ok")
+            listing = catalog.list_skills(root)
+            entry = next(item for item in listing["skills"] if item["name"] == "legacy-env")
+            self.assertEqual(entry["env_groups"], [{"id": "default", "level": "", "names": ["LEGACY_TOKEN"]}])
+            self.assertEqual(entry["missing_env"], ["LEGACY_TOKEN"])
+
+
 class SafetyRunnerTests(unittest.TestCase):
     def _install(self, base: Path) -> Path:
         root = base / "project"
