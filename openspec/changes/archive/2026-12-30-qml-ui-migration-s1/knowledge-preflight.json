@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "kind": "knowledge-preflight",
+  "authority": "advisory",
+  "change_id": "qml-ui-migration-s1",
+  "at": "2026-12-30T10:15:00Z",
+  "query": {
+    "keywords": [
+      "qml",
+      "desktop",
+      "theme",
+      "ui",
+      "i18n"
+    ],
+    "paths": [],
+    "kinds": [],
+    "scope": "",
+    "limit": 20
+  },
+  "matched_ids": [],
+  "matched": [],
+  "no_match": true
+}

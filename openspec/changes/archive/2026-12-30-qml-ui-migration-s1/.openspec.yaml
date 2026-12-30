@@ -1,0 +1,6 @@
+schema: harness-engineering
+created: 2026-12-30
+goal: 完成迁移 S0 冻结/基线前置，并实现 S1：qml/ 与 qml_bridge/ 包骨架、Hek.Theme/Hek.Controls(m3)
+  最小控件、ThemeBridge/DesignThemeRegistry（仅
+  m3）/I18nBridge/FontBridge/AppBridge、qml_preview.py（mock/真实服务）、pyside6-qmllint、bridge
+  单测与截图脚本，且满足单框架门禁。

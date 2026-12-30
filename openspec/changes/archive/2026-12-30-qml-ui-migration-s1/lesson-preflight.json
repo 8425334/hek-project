@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "kind": "lesson-preflight",
+  "change_id": "qml-ui-migration-s1",
+  "at": "2026-12-30T10:15:00Z",
+  "query": {
+    "keywords": [
+      "qml",
+      "desktop",
+      "theme",
+      "ui",
+      "test",
+      "i18n"
+    ],
+    "paths": [],
+    "scope": ""
+  },
+  "matched_ids": [],
+  "matched": [],
+  "no_match": true
+}

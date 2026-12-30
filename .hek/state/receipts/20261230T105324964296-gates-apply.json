@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "operation": "gates.apply",
+  "status": "applied",
+  "project_root": ".",
+  "plan_id": "7171ac77c1b11a21fb8297a0f9805739f6727f43bdf23514454c272134e49c84",
+  "results": [
+    {
+      "kind": "sync",
+      "target": ".hek/project/gates.yaml",
+      "status": "ok"
+    }
+  ],
+  "errors": [],
+  "generated_at": "2026-12-30T10:53:24Z",
+  "backup_id": "20261230T105324959606-gates-apply"
+}

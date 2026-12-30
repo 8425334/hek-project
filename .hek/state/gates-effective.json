@@ -1,0 +1,264 @@
+{
+  "schema_version": 1,
+  "preset": "standard",
+  "domains": {
+    "frontend": [],
+    "backend": []
+  },
+  "gates": [
+    {
+      "id": "common.agent-policy",
+      "group": "common",
+      "stacks": [],
+      "enabled": true,
+      "category": "context",
+      "tier": "fast",
+      "hard_gate": true,
+      "stages": [
+        "review",
+        "sync"
+      ],
+      "params": {},
+      "runtime": {
+        "type": "builtin",
+        "entry": "common.agent_policy",
+        "timeout": 300
+      },
+      "depends_on": [],
+      "tool_requirements": [],
+      "path_scope": [],
+      "title": "Agent policy validity and path scope",
+      "configurable": true,
+      "default_enabled": true,
+      "default_hard_gate": true,
+      "source": "default"
+    },
+    {
+      "id": "common.context-budget",
+      "group": "common",
+      "stacks": [],
+      "enabled": true,
+      "category": "context",
+      "tier": "normal",
+      "hard_gate": true,
+      "stages": [
+        "review",
+        "sync"
+      ],
+      "params": {
+        "max_input_bytes": 262144
+      },
+      "runtime": {
+        "type": "builtin",
+        "entry": "common.context_budget",
+        "timeout": 300
+      },
+      "depends_on": [],
+      "tool_requirements": [],
+      "path_scope": [],
+      "title": "Context input byte budget",
+      "configurable": true,
+      "default_enabled": true,
+      "default_hard_gate": true,
+      "source": "default"
+    },
+    {
+      "id": "common.context-docs",
+      "group": "common",
+      "stacks": [],
+      "enabled": true,
+      "category": "context",
+      "tier": "fast",
+      "hard_gate": true,
+      "stages": [
+        "review",
+        "sync"
+      ],
+      "params": {},
+      "runtime": {
+        "type": "builtin",
+        "entry": "common.context_docs",
+        "timeout": 300
+      },
+      "depends_on": [],
+      "tool_requirements": [],
+      "path_scope": [],
+      "title": "Context ai.json/AI.md validity",
+      "configurable": true,
+      "default_enabled": true,
+      "default_hard_gate": true,
+      "source": "default"
+    },
+    {
+      "id": "common.contract-pin",
+      "group": "common",
+      "stacks": [],
+      "enabled": true,
+      "category": "api-contract",
+      "tier": "normal",
+      "hard_gate": true,
+      "stages": [
+        "review",
+        "sync"
+      ],
+      "params": {},
+      "runtime": {
+        "type": "builtin",
+        "entry": "common.contract_pin",
+        "timeout": 300
+      },
+      "depends_on": [],
+      "tool_requirements": [],
+      "path_scope": [],
+      "title": "Federation contract version/snapshot consistency",
+      "configurable": true,
+      "default_enabled": true,
+      "default_hard_gate": true,
+      "source": "default"
+    },
+    {
+      "id": "common.design-review",
+      "group": "common",
+      "stacks": [],
+      "enabled": true,
+      "category": "requirement",
+      "tier": "normal",
+      "hard_gate": true,
+      "stages": [
+        "review",
+        "sync"
+      ],
+      "params": {},
+      "runtime": {
+        "type": "builtin",
+        "entry": "common.design_review",
+        "timeout": 300
+      },
+      "depends_on": [],
+      "tool_requirements": [],
+      "path_scope": [],
+      "title": "Implementation-ready design review packet",
+      "configurable": true,
+      "default_enabled": true,
+      "default_hard_gate": true,
+      "source": "default"
+    },
+    {
+      "id": "common.diff-quality",
+      "group": "common",
+      "stacks": [],
+      "enabled": true,
+      "category": "quality",
+      "tier": "normal",
+      "hard_gate": true,
+      "stages": [
+        "review",
+        "sync"
+      ],
+      "params": {
+        "baseline": "HEAD",
+        "fail_on": "major",
+        "exclude": []
+      },
+      "runtime": {
+        "type": "builtin",
+        "entry": "common.diff_quality",
+        "timeout": 300
+      },
+      "depends_on": [],
+      "tool_requirements": [],
+      "path_scope": [],
+      "title": "Diff-scoped AI drift quality gate",
+      "configurable": true,
+      "default_enabled": true,
+      "default_hard_gate": true,
+      "source": "default"
+    },
+    {
+      "id": "common.requirement-governance",
+      "group": "common",
+      "stacks": [],
+      "enabled": true,
+      "category": "requirement",
+      "tier": "normal",
+      "hard_gate": true,
+      "stages": [
+        "review",
+        "sync"
+      ],
+      "params": {},
+      "runtime": {
+        "type": "builtin",
+        "entry": "common.requirement_governance",
+        "timeout": 300
+      },
+      "depends_on": [],
+      "tool_requirements": [],
+      "path_scope": [],
+      "title": "Requirement governance and evidence integrity",
+      "configurable": true,
+      "default_enabled": true,
+      "default_hard_gate": true,
+      "source": "default"
+    },
+    {
+      "id": "common.sdd-quality",
+      "group": "common",
+      "stacks": [],
+      "enabled": true,
+      "category": "requirement",
+      "tier": "fast",
+      "hard_gate": true,
+      "stages": [
+        "review",
+        "sync"
+      ],
+      "params": {},
+      "runtime": {
+        "type": "builtin",
+        "entry": "common.sdd_quality",
+        "timeout": 300
+      },
+      "depends_on": [],
+      "tool_requirements": [],
+      "path_scope": [],
+      "title": "OpenSpec workspace/change structure quality",
+      "configurable": true,
+      "default_enabled": true,
+      "default_hard_gate": true,
+      "source": "default"
+    },
+    {
+      "id": "common.secrets-scan",
+      "group": "common",
+      "stacks": [],
+      "enabled": true,
+      "category": "security",
+      "tier": "normal",
+      "hard_gate": true,
+      "stages": [
+        "review",
+        "sync"
+      ],
+      "params": {
+        "changed_only": true,
+        "baseline": "HEAD"
+      },
+      "runtime": {
+        "type": "builtin",
+        "entry": "common.secrets_scan",
+        "timeout": 300
+      },
+      "depends_on": [],
+      "tool_requirements": [],
+      "path_scope": [],
+      "title": "Secrets and credential scan",
+      "configurable": true,
+      "default_enabled": true,
+      "default_hard_gate": true,
+      "source": "project"
+    }
+  ],
+  "effective_config_digest": "sha256:f91570a6f17e259559e8332e5ed9e5a7f0795722ddb0dfc622f7c79097533805",
+  "catalog_digest": "sha256:ae55f1813170cc98ed608ec3bf498c7a7d072e9ea8e658a2be955760b7f0e26c"
+}

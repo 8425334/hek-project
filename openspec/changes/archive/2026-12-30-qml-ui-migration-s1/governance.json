@@ -1,0 +1,17 @@
+{
+  "schema_version": 2,
+  "change_id": "qml-ui-migration-s1",
+  "workflow": {
+    "profile": "standard",
+    "selected_at": "2026-12-30T10:14:52Z",
+    "selected_by": "desktop-gui",
+    "history": [
+      {
+        "from": null,
+        "to": "standard",
+        "at": "2026-12-30T10:14:52Z",
+        "actor": "desktop-gui"
+      }
+    ]
+  }
+}

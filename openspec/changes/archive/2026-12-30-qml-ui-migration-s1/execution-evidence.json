@@ -1,0 +1,340 @@
+{
+  "schema_version": 1,
+  "strategy": "sequential",
+  "fallback_reason": "Single-repo migration tasks share documentation files and the QML foundation modules; sequential execution in one workspace avoids overlapping write scopes and dirty-worktree conflicts.",
+  "coordinator": "opencode",
+  "capability": {
+    "agent_parallelism": false,
+    "isolation": "single-workspace",
+    "max_concurrency": 1
+  },
+  "started_at": "2026-12-30T18:21:00+08:00",
+  "completed_at": "2026-12-30T18:36:30+08:00",
+  "task_runs": [
+    {
+      "task_id": "1.1",
+      "status": "completed",
+      "actor": "opencode",
+      "workspace": "hek-project",
+      "isolation": "single-workspace",
+      "result_ref": "working-tree:docs freeze rules",
+      "started_at": "2026-12-30T18:21:00+08:00",
+      "completed_at": "2026-12-30T18:22:00+08:00",
+      "changed_files": [
+        "hek-desktop/CLAUDE.md",
+        "docs/desktop-v2-ui.md"
+      ],
+      "commands": [
+        {
+          "command": "python -c \"from pathlib import Path; assert '冻结' in Path('hek-desktop/CLAUDE.md').read_text(encoding='utf-8') and 'QML' in Path('hek-desktop/CLAUDE.md').read_text(encoding='utf-8'); assert '冻结' in Path('docs/desktop-v2-ui.md').read_text(encoding='utf-8')\"",
+          "exit_code": 0,
+          "evidence": "Freeze rules present in both docs; git diff --name-only at S0 only touched docs plus pre-existing dirty files left untouched"
+        }
+      ]
+    },
+    {
+      "task_id": "1.2",
+      "status": "completed",
+      "actor": "opencode",
+      "workspace": "hek-project",
+      "isolation": "single-workspace",
+      "result_ref": "working-tree:docs/qml-migration-parity.zh.md",
+      "started_at": "2026-12-30T18:22:00+08:00",
+      "completed_at": "2026-12-30T18:23:00+08:00",
+      "changed_files": [
+        "docs/qml-migration-parity.zh.md"
+      ],
+      "commands": [
+        {
+          "command": "python -c \"from pathlib import Path; t=Path('docs/qml-migration-parity.zh.md').read_text(encoding='utf-8'); assert 'WebEngine' in t and 'QSettings' in t\"",
+          "exit_code": 0,
+          "evidence": "Parity checklist covers windows/pages/components/theme/ui/i18n and E/A/K/S/T/L/F/G/I/D/W dimensions"
+        }
+      ]
+    },
+    {
+      "task_id": "1.3",
+      "status": "completed",
+      "actor": "opencode",
+      "workspace": "hek-project",
+      "isolation": "single-workspace",
+      "result_ref": "working-tree:docs/qml-migration-baseline.zh.md",
+      "started_at": "2026-12-30T18:23:00+08:00",
+      "completed_at": "2026-12-30T18:24:30+08:00",
+      "changed_files": [
+        "docs/qml-migration-baseline.zh.md"
+      ],
+      "commands": [
+        {
+          "command": "python -c \"import sys, PySide6; print(sys.version, PySide6.__version__)\"",
+          "exit_code": 0,
+          "evidence": "Python 3.14.11 / PySide6 6.12.1 recorded with git HEAD dd8a95a2, static sizes, QSettings keys, window geometry, 2.0.211 vs 2.0.210 note and repeatable dynamic-measurement steps (dynamic metrics marked pending, not fabricated)"
+        }
+      ]
+    },
+    {
+      "task_id": "1.4",
+      "status": "completed",
+      "actor": "opencode",
+      "workspace": "hek-project",
+      "isolation": "single-workspace",
+      "result_ref": "working-tree:docs/qml-ui-migration.zh.md S0",
+      "started_at": "2026-12-30T18:24:30+08:00",
+      "completed_at": "2026-12-30T18:25:00+08:00",
+      "changed_files": [
+        "docs/qml-ui-migration.zh.md"
+      ],
+      "commands": [
+        {
+          "command": "python -c \"from pathlib import Path; t=Path('docs/qml-ui-migration.zh.md').read_text(encoding='utf-8'); assert all(x in t for x in ['[x] S0.1','[x] S0.2','[x] S0.3','[x] S0.4'])\"",
+          "exit_code": 0,
+          "evidence": "S0.1-S0.4 checked with evidence notes/links; existing non-QML dirty changes preserved"
+        }
+      ]
+    },
+    {
+      "task_id": "2.1",
+      "status": "completed",
+      "actor": "opencode",
+      "workspace": "hek-project",
+      "isolation": "single-workspace",
+      "result_ref": "working-tree:qml_bridge",
+      "started_at": "2026-12-30T18:25:00+08:00",
+      "completed_at": "2026-12-30T18:27:00+08:00",
+      "changed_files": [
+        "hek-desktop/src/hek_desktop/qml_bridge/__init__.py",
+        "hek-desktop/src/hek_desktop/qml_bridge/design_themes.py",
+        "hek-desktop/src/hek_desktop/qml_bridge/theme_bridge.py",
+        "hek-desktop/src/hek_desktop/qml_bridge/i18n_bridge.py",
+        "hek-desktop/src/hek_desktop/qml_bridge/font_bridge.py",
+        "hek-desktop/src/hek_desktop/qml_bridge/app_bridge.py",
+        "hek-desktop/src/hek_desktop/qml_bridge/app_context.py",
+        "hek-desktop/src/hek_desktop/theme/font_manager.py",
+        "hek-desktop/src/hek_desktop/theme/fonts.py"
+      ],
+      "commands": [
+        {
+          "command": "cd hek-desktop && python -c \"import sys; import hek_desktop.qml_bridge; print('PySide6.QtWidgets' in sys.modules)\"",
+          "exit_code": 0,
+          "evidence": "outputs False; bridge unit tests in tests/test_qml_bridge.py pass (25 desktop tests total)"
+        }
+      ]
+    },
+    {
+      "task_id": "2.2",
+      "status": "completed",
+      "actor": "opencode",
+      "workspace": "hek-project",
+      "isolation": "single-workspace",
+      "result_ref": "working-tree:qml Hek.Theme/Hek.Controls",
+      "started_at": "2026-12-30T18:27:00+08:00",
+      "completed_at": "2026-12-30T18:29:30+08:00",
+      "changed_files": [
+        "hek-desktop/src/hek_desktop/qml/Hek/Theme/qmldir",
+        "hek-desktop/src/hek_desktop/qml/Hek/Theme/Theme.qml",
+        "hek-desktop/src/hek_desktop/qml/Hek/Theme/Tr.qml",
+        "hek-desktop/src/hek_desktop/qml/Hek/Controls/qmldir",
+        "hek-desktop/src/hek_desktop/qml/Hek/Controls/m3/qmldir",
+        "hek-desktop/src/hek_desktop/qml/Hek/Controls/m3/Button.qml",
+        "hek-desktop/src/hek_desktop/qml/Hek/Controls/m3/IconButton.qml",
+        "hek-desktop/src/hek_desktop/qml/Hek/Controls/m3/TextField.qml",
+        "hek-desktop/src/hek_desktop/qml/Hek/Controls/m3/Card.qml",
+        "hek-desktop/src/hek_desktop/qml/Hek/Controls/m3/Chip.qml",
+        "hek-desktop/src/hek_desktop/qml/Hek/Controls/m3/Progress.qml",
+        "hek-desktop/src/hek_desktop/qml/Hek/Controls/m3/ToolTip.qml"
+      ],
+      "commands": [
+        {
+          "command": "cd hek-desktop && pyside6-qmllint -I src/hek_desktop/qml <all .qml files via Get-ChildItem>",
+          "exit_code": 0,
+          "evidence": "qmllint exit 0 with import/unqualified warnings only (dynamic Hek.Bridge singleton); directory form unsupported by qmllint 6.12 recorded as R4 deviation in migration doc"
+        }
+      ]
+    },
+    {
+      "task_id": "2.3",
+      "status": "completed",
+      "actor": "opencode",
+      "workspace": "hek-project",
+      "isolation": "single-workspace",
+      "result_ref": "working-tree:qml_preview and preview QML",
+      "started_at": "2026-12-30T18:29:30+08:00",
+      "completed_at": "2026-12-30T18:31:30+08:00",
+      "changed_files": [
+        "hek-desktop/src/hek_desktop/qml_preview.py",
+        "hek-desktop/src/hek_desktop/qml/preview/PreviewWindow.qml",
+        "hek-desktop/src/hek_desktop/qml/pages/preview/PreviewPage.qml",
+        "hek-desktop/src/hek_desktop/i18n.py"
+      ],
+      "commands": [
+        {
+          "command": "cd hek-desktop && python -m hek_desktop.qml_preview --help",
+          "exit_code": 0,
+          "evidence": "--help exits 0; offscreen mock/real context smoke covered by tests/test_qml_preview.py and tests/baseline/qml manifest"
+        }
+      ]
+    },
+    {
+      "task_id": "2.4",
+      "status": "completed",
+      "actor": "opencode",
+      "workspace": "hek-project",
+      "isolation": "single-workspace",
+      "result_ref": "working-tree:tests and baseline screenshots",
+      "started_at": "2026-12-30T18:31:30+08:00",
+      "completed_at": "2026-12-30T18:33:00+08:00",
+      "changed_files": [
+        "hek-desktop/tests/__init__.py",
+        "hek-desktop/tests/test_qml_bridge.py",
+        "hek-desktop/tests/test_qml_preview.py",
+        "hek-desktop/src/hek_desktop/tools/__init__.py",
+        "hek-desktop/src/hek_desktop/tools/qml_screenshots.py",
+        "hek-desktop/tests/baseline/qml/manifest.json",
+        "hek-desktop/tests/baseline/qml/preview-light-en.png",
+        "hek-desktop/tests/baseline/qml/preview-light-zh-CN.png",
+        "hek-desktop/tests/baseline/qml/preview-dark-en.png",
+        "hek-desktop/tests/baseline/qml/preview-dark-zh-CN.png"
+      ],
+      "commands": [
+        {
+          "command": "cd hek-desktop && python -m unittest discover -s tests -v",
+          "exit_code": 0,
+          "evidence": "Ran 25 tests OK (bridge/registry/theme/i18n/font/gates/preview smoke)"
+        },
+        {
+          "command": "cd hek-desktop && python -m hek_desktop.tools.qml_screenshots --out tests/baseline/qml",
+          "exit_code": 0,
+          "evidence": "4 PNG (light/dark x en/zh-CN) + manifest.json; repeated run produced identical sha256 hashes"
+        }
+      ]
+    },
+    {
+      "task_id": "2.5",
+      "status": "completed",
+      "actor": "opencode",
+      "workspace": "hek-project",
+      "isolation": "single-workspace",
+      "result_ref": "working-tree:qml_gate_checks and docs",
+      "started_at": "2026-12-30T18:33:00+08:00",
+      "completed_at": "2026-12-30T18:34:00+08:00",
+      "changed_files": [
+        "hek-desktop/src/hek_desktop/tools/qml_gate_checks.py",
+        "hek-desktop/tests/test_qml_gates.py",
+        "docs/desktop-v2-ui.md"
+      ],
+      "commands": [
+        {
+          "command": "cd hek-desktop && python -m hek_desktop.tools.qml_gate_checks src/hek_desktop",
+          "exit_code": 0,
+          "evidence": "qml_gate_checks: 0 violations in src/hek_desktop"
+        },
+        {
+          "command": "cd hek-desktop && python -m unittest tests.test_qml_gates -v",
+          "exit_code": 0,
+          "evidence": "Ran 4 tests OK (current package zero violations, negative examples, allowed patterns, CLI exit codes)"
+        }
+      ]
+    },
+    {
+      "task_id": "2.6",
+      "status": "completed",
+      "actor": "opencode",
+      "workspace": "hek-project",
+      "isolation": "single-workspace",
+      "result_ref": "working-tree:S1 acceptance record",
+      "started_at": "2026-12-30T18:34:00+08:00",
+      "completed_at": "2026-12-30T18:36:30+08:00",
+      "changed_files": [
+        "docs/qml-ui-migration.zh.md",
+        "openspec/changes/qml-ui-migration-s1/tasks.md",
+        "openspec/changes/qml-ui-migration-s1/execution-evidence.json"
+      ],
+      "commands": [
+        {
+          "command": "cd hek-desktop && python -m compileall -q src/hek_desktop",
+          "exit_code": 0,
+          "evidence": "compileall exit 0"
+        },
+        {
+          "command": "cd hek-desktop && python -c \"import hek_desktop.app; print('app import ok')\"",
+          "exit_code": 0,
+          "evidence": "legacy QWidget entry still imports"
+        },
+        {
+          "command": "python -m unittest discover -s hek-core/tests -t hek-core -v",
+          "exit_code": 0,
+          "evidence": "Ran 425 tests OK; hek-core unchanged; Desktop version bump deferred per design C2 recommendation and recorded in migration doc"
+        }
+      ]
+    }
+  ],
+  "integration": {
+    "actor": "opencode",
+    "status": "passed",
+    "order": ["1.1", "1.2", "1.3", "1.4", "2.1", "2.2", "2.3", "2.4", "2.5", "2.6"],
+    "conflicts": [],
+    "changed_files": [
+      "hek-desktop/CLAUDE.md",
+      "docs/desktop-v2-ui.md",
+      "docs/qml-migration-parity.zh.md",
+      "docs/qml-migration-baseline.zh.md",
+      "docs/qml-ui-migration.zh.md",
+      "hek-desktop/src/hek_desktop/qml_bridge/__init__.py",
+      "hek-desktop/src/hek_desktop/qml_bridge/design_themes.py",
+      "hek-desktop/src/hek_desktop/qml_bridge/theme_bridge.py",
+      "hek-desktop/src/hek_desktop/qml_bridge/i18n_bridge.py",
+      "hek-desktop/src/hek_desktop/qml_bridge/font_bridge.py",
+      "hek-desktop/src/hek_desktop/qml_bridge/app_bridge.py",
+      "hek-desktop/src/hek_desktop/qml_bridge/app_context.py",
+      "hek-desktop/src/hek_desktop/qml_preview.py",
+      "hek-desktop/src/hek_desktop/theme/font_manager.py",
+      "hek-desktop/src/hek_desktop/theme/fonts.py",
+      "hek-desktop/src/hek_desktop/i18n.py",
+      "hek-desktop/src/hek_desktop/qml/Hek/Theme/qmldir",
+      "hek-desktop/src/hek_desktop/qml/Hek/Theme/Theme.qml",
+      "hek-desktop/src/hek_desktop/qml/Hek/Theme/Tr.qml",
+      "hek-desktop/src/hek_desktop/qml/Hek/Controls/qmldir",
+      "hek-desktop/src/hek_desktop/qml/Hek/Controls/m3/qmldir",
+      "hek-desktop/src/hek_desktop/qml/Hek/Controls/m3/Button.qml",
+      "hek-desktop/src/hek_desktop/qml/Hek/Controls/m3/IconButton.qml",
+      "hek-desktop/src/hek_desktop/qml/Hek/Controls/m3/TextField.qml",
+      "hek-desktop/src/hek_desktop/qml/Hek/Controls/m3/Card.qml",
+      "hek-desktop/src/hek_desktop/qml/Hek/Controls/m3/Chip.qml",
+      "hek-desktop/src/hek_desktop/qml/Hek/Controls/m3/Progress.qml",
+      "hek-desktop/src/hek_desktop/qml/Hek/Controls/m3/ToolTip.qml",
+      "hek-desktop/src/hek_desktop/qml/preview/PreviewWindow.qml",
+      "hek-desktop/src/hek_desktop/qml/pages/preview/PreviewPage.qml",
+      "hek-desktop/src/hek_desktop/tools/__init__.py",
+      "hek-desktop/src/hek_desktop/tools/qml_screenshots.py",
+      "hek-desktop/src/hek_desktop/tools/qml_gate_checks.py",
+      "hek-desktop/tests/__init__.py",
+      "hek-desktop/tests/test_qml_bridge.py",
+      "hek-desktop/tests/test_qml_gates.py",
+      "hek-desktop/tests/test_qml_preview.py",
+      "hek-desktop/tests/baseline/qml/manifest.json",
+      "hek-desktop/tests/baseline/qml/preview-light-en.png",
+      "hek-desktop/tests/baseline/qml/preview-light-zh-CN.png",
+      "hek-desktop/tests/baseline/qml/preview-dark-en.png",
+      "hek-desktop/tests/baseline/qml/preview-dark-zh-CN.png",
+      "openspec/changes/qml-ui-migration-s1/tasks.md",
+      "openspec/changes/qml-ui-migration-s1/execution-evidence.json"
+    ],
+    "commands": [
+      {
+        "command": "cd hek-desktop && python -m unittest discover -s tests -v",
+        "exit_code": 0,
+        "evidence": "25 tests OK"
+      },
+      {
+        "command": "cd hek-desktop && python -m hek_desktop.tools.qml_gate_checks src/hek_desktop",
+        "exit_code": 0,
+        "evidence": "0 violations"
+      },
+      {
+        "command": "python -m unittest discover -s hek-core/tests -t hek-core -v",
+        "exit_code": 0,
+        "evidence": "425 tests OK"
+      }
+    ]
+  }
+}

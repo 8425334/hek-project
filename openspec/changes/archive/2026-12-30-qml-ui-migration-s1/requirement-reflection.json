@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "kind": "reflection",
+  "stage": "design",
+  "change_id": "qml-ui-migration-s1",
+  "summary": "设计审查确认：以 docs/qml-ui-migration.zh.md 为唯一任务清单，先完成 S0 文档冻结/清单/基线，再在 S1 落地 Hek.Bridge 单例 + Hek.Theme/Hek.Controls 门面 + M3 最小控件 + 开发预览器/截图/单测/门禁；主题 token 与 i18n 唯一来源保持不变，通过将 theme 包对 QtWidgets 的顶层导入下沉保证 qml_bridge/qml_preview 不加载 QtWidgets；工作区已有未提交非 QML 改动及 dirty i18n.py/版本文件作为阻塞确认项 C2/R1 处理，动态性能基线受单实例锁限制以可重复流程与状态透明记录。",
+  "findings": [
+    {
+      "id": "F1",
+      "category": "risk",
+      "summary": "工作区已有未提交非 QML 改动与 S1 必需的 i18n.py/版本文件重叠",
+      "disposition": "accepted",
+      "note": "已确认保留原改动不混入；design C2/R1 要求确认仅对 i18n.py 做追加式修改、版本 bump 延后或经授权，否则执行前停止；QML package-data 延后到迁移文档 S9.4。"
+    },
+    {
+      "id": "F2",
+      "category": "risk",
+      "summary": "旧 theme 包顶层导入 PySide6.QtWidgets 会导致 QML 桥接/预览传递加载 QtWidgets",
+      "disposition": "resolved",
+      "note": "design D2 将 font_manager.py/fonts.py 的 QtWidgets 导入下沉至使用函数内，并用 QGuiApplication 做屏幕探测；以 import qml_bridge 后检查 sys.modules 不含 PySide6.QtWidgets 验证。"
+    },
+    {
+      "id": "F3",
+      "category": "alternative",
+      "summary": "主题与 i18n 单一来源以及 Hek.Bridge 门面边界",
+      "disposition": "resolved",
+      "note": "DesignThemeRegistry 仅注册 m3；ThemeBridge 从 theme/tokens.py 读取并整图替换 palette/typography；I18nBridge 复用 i18n.py 并以 revision 驱动 Tr 重绑；Hek.Controls/m3 是唯一允许 Material 附加属性的目录，页面只依赖 Hek.Theme/Hek.Controls。"
+    },
+    {
+      "id": "F4",
+      "category": "assumption",
+      "summary": "S1 的 real 注入范围仅覆盖真实桥接/常量与真实数据适配缝，不包含 Workbench 业务页面 services",
+      "disposition": "accepted",
+      "note": "迁移文档将完整真实服务注入页面放在 S5；S1 通过 --real 使用真实 ThemeBridge/I18nBridge/FontBridge/AppBridge/常量并在 PreviewDataProvider 预留后续替换缝，已在设计范围与假设中明确。"
+    },
+    {
+      "id": "F5",
+      "category": "open_question",
+      "summary": "S0 动态性能基线（冷启动/首屏/切换/流式/内存）在运行中 Desktop 占用单实例锁时无法本会话实测",
+      "disposition": "accepted",
+      "note": "design R2 要求基线文档记录可采集静态指标、版本差异与可重复隔离环境测量流程，未实测项标明状态且不伪造数值；S5 G1 前按流程补采。"
+    }
+  ],
+  "acceptance_mapping": [
+    {
+      "criterion": "S0 冻结规则可查、parity 清单完整、基线数据可重复且无业务代码改动",
+      "verification": "文档内容检查 + git status/diff 仅文档路径 + 按基线文档命令复跑静态指标"
+    },
+    {
+      "criterion": "qml_bridge 仅使用 QtCore/QtGui/QtQml 且 DesignThemeRegistry 仅注册 m3；ThemeBridge 亮暗切换、design_theme 默认/归一化/拒绝未注册主题",
+      "verification": "hek-desktop/tests/test_qml_bridge.py 单测 + import qml_bridge 后 sys.modules 不含 PySide6.QtWidgets"
+    },
+    {
+      "criterion": "Hek.Theme/Hek.Controls 门面与 7 个 m3 控件满足单框架约束（Material 仅 m3、无硬编码颜色/文案）",
+      "verification": "pyside6-qmllint src/hek_desktop/qml + python -m hek_desktop.tools.qml_gate_checks src/hek_desktop + 正反例单测"
+    },
+    {
+      "criterion": "qml_preview --mock/--real 可用且不触发正式入口副作用；截图基线与 Python 单测生成/通过",
+      "verification": "cd hek-desktop && python -m unittest discover -s tests -v && python -m hek_desktop.tools.qml_screenshots --out tests/baseline/qml"
+    }
+  ],
+  "reviewed_digest": "sha256:10eb21ab517928105c1f57b95314ade6b75a5bb9091d8577f86b5e79f8ccb2c8"
+}

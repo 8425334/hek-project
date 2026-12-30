@@ -1,0 +1,214 @@
+{
+  "schema_version": 1,
+  "kind": "gate-report",
+  "stage": "sync",
+  "tier": "normal",
+  "change_id": "qml-ui-migration-s1",
+  "effective_config_digest": "sha256:f91570a6f17e259559e8332e5ed9e5a7f0795722ddb0dfc622f7c79097533805",
+  "started_at": "2026-12-30T10:58:26Z",
+  "completed_at": "2026-12-30T10:58:27Z",
+  "gates": [
+    {
+      "id": "common.agent-policy",
+      "status": "passed",
+      "hard_gate": true,
+      "tier": "fast",
+      "duration_ms": 0,
+      "exit_code": 0,
+      "diagnostics": [],
+      "message": "agent policy valid"
+    },
+    {
+      "id": "common.context-budget",
+      "status": "passed",
+      "hard_gate": true,
+      "tier": "normal",
+      "duration_ms": 0,
+      "exit_code": 0,
+      "diagnostics": [],
+      "message": "context size 12410 <= 262144"
+    },
+    {
+      "id": "common.context-docs",
+      "status": "passed",
+      "hard_gate": true,
+      "tier": "fast",
+      "duration_ms": 0,
+      "exit_code": 0,
+      "diagnostics": [],
+      "message": "context docs valid"
+    },
+    {
+      "id": "common.contract-pin",
+      "status": "passed",
+      "hard_gate": true,
+      "tier": "normal",
+      "duration_ms": 0,
+      "exit_code": 0,
+      "diagnostics": [],
+      "message": "contract pins valid"
+    },
+    {
+      "id": "common.design-review",
+      "status": "passed",
+      "hard_gate": true,
+      "tier": "normal",
+      "duration_ms": 0,
+      "exit_code": 0,
+      "diagnostics": [],
+      "message": "design reviews valid: qml-ui-migration-s1"
+    },
+    {
+      "id": "common.diff-quality",
+      "status": "passed",
+      "hard_gate": true,
+      "tier": "normal",
+      "duration_ms": 1578,
+      "exit_code": 0,
+      "diagnostics": [
+        {
+          "code": "gates.warning",
+          "level": "warning",
+          "area": "gates",
+          "message": "hek-core/src/hek_core/engine/agent_runtime/acp_driver.py:168: complexity_jump: function '_build_elicitation_prompt' complexity 91 (baseline 91)",
+          "remedy": "Fix the reported diff-quality issue or exclude the file via the gate exclude parameter",
+          "file": "hek-core/src/hek_core/engine/agent_runtime/acp_driver.py"
+        },
+        {
+          "code": "gates.warning",
+          "level": "warning",
+          "area": "gates",
+          "message": "hek-core/src/hek_core/engine/agent_runtime/acp_driver.py:823: complexity_jump: function 'run' complexity 88 (baseline 88)",
+          "remedy": "Fix the reported diff-quality issue or exclude the file via the gate exclude parameter",
+          "file": "hek-core/src/hek_core/engine/agent_runtime/acp_driver.py"
+        },
+        {
+          "code": "gates.warning",
+          "level": "warning",
+          "area": "gates",
+          "message": "hek-core/src/hek_core/engine/agent_runtime/acp_driver.py:371: duplicate_block: repeated 8-line block also at line 428",
+          "remedy": "Fix the reported diff-quality issue or exclude the file via the gate exclude parameter",
+          "file": "hek-core/src/hek_core/engine/agent_runtime/acp_driver.py"
+        },
+        {
+          "code": "gates.warning",
+          "level": "warning",
+          "area": "gates",
+          "message": "hek-desktop/src/hek_desktop/i18n.py:709: duplicate_block: repeated 8-line block also at line 1627",
+          "remedy": "Fix the reported diff-quality issue or exclude the file via the gate exclude parameter",
+          "file": "hek-desktop/src/hek_desktop/i18n.py"
+        },
+        {
+          "code": "gates.warning",
+          "level": "warning",
+          "area": "gates",
+          "message": "hek-desktop/src/hek_desktop/pages/agent_session_controller.py:644: complexity_jump: function 'poll_prompts' complexity 51 (baseline 51)",
+          "remedy": "Fix the reported diff-quality issue or exclude the file via the gate exclude parameter",
+          "file": "hek-desktop/src/hek_desktop/pages/agent_session_controller.py"
+        },
+        {
+          "code": "gates.warning",
+          "level": "warning",
+          "area": "gates",
+          "message": "hek-desktop/src/hek_desktop/pages/agent_session_controller.py:329: complexity_jump: function 'send' complexity 40 (baseline 40)",
+          "remedy": "Fix the reported diff-quality issue or exclude the file via the gate exclude parameter",
+          "file": "hek-desktop/src/hek_desktop/pages/agent_session_controller.py"
+        },
+        {
+          "code": "gates.warning",
+          "level": "warning",
+          "area": "gates",
+          "message": "hek-desktop/src/hek_desktop/pages/agent_session_controller.py:682: duplicate_block: repeated 8-line block also at line 712",
+          "remedy": "Fix the reported diff-quality issue or exclude the file via the gate exclude parameter",
+          "file": "hek-desktop/src/hek_desktop/pages/agent_session_controller.py"
+        },
+        {
+          "code": "gates.warning",
+          "level": "warning",
+          "area": "gates",
+          "message": "hek-desktop/src/hek_desktop/pages/agent_session_controller.py:683: duplicate_block: repeated 8-line block also at line 713",
+          "remedy": "Fix the reported diff-quality issue or exclude the file via the gate exclude parameter",
+          "file": "hek-desktop/src/hek_desktop/pages/agent_session_controller.py"
+        },
+        {
+          "code": "gates.warning",
+          "level": "warning",
+          "area": "gates",
+          "message": "hek-desktop/src/hek_desktop/pages/agent_session_controller.py:684: duplicate_block: repeated 8-line block also at line 714",
+          "remedy": "Fix the reported diff-quality issue or exclude the file via the gate exclude parameter",
+          "file": "hek-desktop/src/hek_desktop/pages/agent_session_controller.py"
+        },
+        {
+          "code": "gates.warning",
+          "level": "warning",
+          "area": "gates",
+          "message": "hek-desktop/src/hek_desktop/pages/agent_session_controller.py:685: duplicate_block: repeated 8-line block also at line 715",
+          "remedy": "Fix the reported diff-quality issue or exclude the file via the gate exclude parameter",
+          "file": "hek-desktop/src/hek_desktop/pages/agent_session_controller.py"
+        },
+        {
+          "code": "gates.warning",
+          "level": "warning",
+          "area": "gates",
+          "message": "hek-desktop/src/hek_desktop/pages/agent_session_controller.py:686: duplicate_block: repeated 8-line block also at line 716",
+          "remedy": "Fix the reported diff-quality issue or exclude the file via the gate exclude parameter",
+          "file": "hek-desktop/src/hek_desktop/pages/agent_session_controller.py"
+        },
+        {
+          "code": "gates.warning",
+          "level": "warning",
+          "area": "gates",
+          "message": "hek-desktop/src/hek_desktop/pages/agent_session_controller.py:687: duplicate_block: repeated 8-line block also at line 717",
+          "remedy": "Fix the reported diff-quality issue or exclude the file via the gate exclude parameter",
+          "file": "hek-desktop/src/hek_desktop/pages/agent_session_controller.py"
+        },
+        {
+          "code": "gates.warning",
+          "level": "warning",
+          "area": "gates",
+          "message": "hek-desktop/src/hek_desktop/tools/qml_gate_checks.py:118: complexity_jump: function 'scan' complexity 17 (baseline 0)",
+          "remedy": "Fix the reported diff-quality issue or exclude the file via the gate exclude parameter",
+          "file": "hek-desktop/src/hek_desktop/tools/qml_gate_checks.py"
+        }
+      ],
+      "message": "checked 79 changed file(s) vs HEAD; findings blocker=0 major=0 minor=13"
+    },
+    {
+      "id": "common.requirement-governance",
+      "status": "passed",
+      "hard_gate": true,
+      "tier": "normal",
+      "duration_ms": 25,
+      "exit_code": 0,
+      "diagnostics": [],
+      "message": "source changes covered by active OpenSpec change(s): qml-ui-migration-s1"
+    },
+    {
+      "id": "common.sdd-quality",
+      "status": "passed",
+      "hard_gate": true,
+      "tier": "fast",
+      "duration_ms": 0,
+      "exit_code": 0,
+      "diagnostics": [],
+      "message": "openspec structure valid"
+    },
+    {
+      "id": "common.secrets-scan",
+      "status": "passed",
+      "hard_gate": true,
+      "tier": "normal",
+      "duration_ms": 109,
+      "exit_code": 0,
+      "diagnostics": [],
+      "message": "no secrets detected"
+    }
+  ],
+  "summary": {
+    "status": "passed",
+    "hard_failures": 0,
+    "soft_failures": 0,
+    "skipped": 0
+  },
+  "inputs_digest": "sha256:c1127db42f41648c8def4f1baaa498bc86bd699380e4330589779d8f8092cb6d"
+}

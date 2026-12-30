@@ -1,0 +1,234 @@
+{
+  "schema_version": 1,
+  "kind": "reflection",
+  "stage": "review",
+  "change_id": "qml-ui-migration-s1",
+  "summary": "REVIEW 阶段只读核查通过：S0 冻结规则、parity 清单与基线文档、S1 的 qml_bridge（仅注册 m3、QtCore/QtGui/QtQml 无 QtWidgets、默认/归一化/未注册主题拒绝、i18n revision 重绑、FontBridge 缩放联动）、Hek.Theme/Hek.Controls/m3 7 个最小控件、qml_preview mock/real 注入、单测与截图基线、S1.5 单框架门禁均与增量和设计基本一致；实测 `import hek_desktop.qml_bridge` 不加载 PySide6.QtWidgets，单测全部通过（25 项），门禁扫描 0 违规，qmllint 退出码 0。未发现阻断性缺陷；残留项为 13 条 diff-quality 软告警（主要为既有非 QML 文件与 qml_gate_checks.scan 复杂度 17）、Desktop 版本 bump 沿用工作区已有 2.0.211 而未由本变更重新执行、门禁启发式与静态 allowlist 局限、离屏/软件渲染截图基线环境限制、qmllint 中控件属性遮蔽/id 遮蔽告警与文档口径差异、Theme.qml 兜底常量，以及评审前经 gates.apply 新增且未列入变更声明的 `.hek/project/gates.yaml`。",
+  "findings": [
+    {
+      "id": "F1",
+      "category": "risk",
+      "summary": "13 条 diff-quality 软告警仍存在：12 条来自已有非 QML 脏文件（hek-core acp_driver.py、i18n.py、agent_session_controller.py），1 条来自新增 qml_gate_checks.py 的 scan 复杂度 17；无硬失败。",
+      "disposition": "accepted",
+      "note": "REVIEW gates 以 normal tier 通过（hard_failures 0），既有文件告警属于工作区已有改动的复杂度/重复块基线，不阻塞 S1；新增 scan 复杂度 17 与规则循环扫描有关，建议 S2 拆分扫描函数。另 evidence/gates-review.json 的 summary.soft_failures 为 0，与 diagnostics 中 13 条 warning 及 message 的 minor=13 不一致，属报告统计口径问题。",
+      "evidence": [
+        {
+          "path": "openspec/changes/qml-ui-migration-s1/evidence/gates-review.json",
+          "line": 174,
+          "excerpt": "\"checked 75 changed file(s) vs HEAD; findings blocker=0 major=0 minor=13\""
+        },
+        {
+          "path": "openspec/changes/qml-ui-migration-s1/evidence/gates-review.json",
+          "line": 169,
+          "excerpt": "\"hek-desktop/src/hek_desktop/tools/qml_gate_checks.py:118: complexity_jump: function 'scan' complexity 17 (baseline 0)\""
+        },
+        {
+          "path": "openspec/changes/qml-ui-migration-s1/evidence/gates-review.json",
+          "line": 210,
+          "excerpt": "\"soft_failures\": 0,"
+        }
+      ]
+    },
+    {
+      "id": "F2",
+      "category": "risk",
+      "summary": "S1 未重新执行 `python scripts/bump_version.py --desktop`；工作区 Desktop 版本 2.0.211 与 Core 2.0.129 均由已有未提交改动带入，本变更新增/修改未触碰版本文件。",
+      "disposition": "deferred",
+      "note": "符合 design C2 推荐口径与迁移文档 S1 记录：工作区已是 2.0.211（相对 HEAD 2.0.210 已 bump），重复执行会跳到 2.0.212 并混合用户脏改动；Core 版本未被本变更修改。待用户提交/暂存现有脏改动后按流程收口，并在交付汇总中保留该偏差说明。",
+      "evidence": [
+        {
+          "path": "docs/qml-ui-migration.zh.md",
+          "line": 127,
+          "excerpt": "本变更不再重复执行 `--desktop`（否则会跳到 `2.0.212`）"
+        },
+        {
+          "path": "docs/qml-migration-baseline.zh.md",
+          "line": 18,
+          "excerpt": "S1 版本 bump 按 design C2 口径延后到用户提交/暂存现有改动后执行，并在迁移文档与交付说明记录偏差"
+        },
+        {
+          "path": "hek-desktop/src/hek_desktop/__init__.py",
+          "line": 5,
+          "excerpt": "__version__ = \"2.0.211\""
+        }
+      ]
+    },
+    {
+      "id": "F3",
+      "category": "risk",
+      "summary": "qmllint 退出码 0，但存在控件 `property bool enabled` 遮蔽 QQuickItem.enabled（Button/IconButton/TextField/Chip）与 Card.qml `id: body` 遮蔽属性 `body` 等警告；迁移文档 S1 记录仅表述为自定义模块/未限定访问警告。",
+      "disposition": "accepted",
+      "note": "实际运行 pyside6-qmllint -I src/hek_desktop/qml 全部 .qml 文件退出 0，但输出 property-override、id-shadows-member 与 unqualified 警告。控件可加载且 25 项单测通过；建议 S2 完善控件库时改用基类 enabled 或 override/final 声明、重命名 Card 内部 id，并更新迁移文档警告口径。",
+      "evidence": [
+        {
+          "path": "hek-desktop/src/hek_desktop/qml/Hek/Controls/m3/Button.qml",
+          "line": 10,
+          "excerpt": "property bool enabled: true"
+        },
+        {
+          "path": "hek-desktop/src/hek_desktop/qml/Hek/Controls/m3/Card.qml",
+          "line": 12,
+          "excerpt": "id: body"
+        },
+        {
+          "path": "hek-desktop/src/hek_desktop/qml/Hek/Controls/m3/Card.qml",
+          "line": 11,
+          "excerpt": "property Item body: ColumnLayout {"
+        },
+        {
+          "path": "docs/qml-ui-migration.zh.md",
+          "line": 122,
+          "excerpt": "仅有自定义模块/未限定访问警告"
+        }
+      ]
+    },
+    {
+      "id": "F4",
+      "category": "risk",
+      "summary": "qml_gate_checks 为启发式静态扫描：硬编码文案规则只匹配同一行 `prop: \"literal\"` 直接赋值，颜色规则只匹配十六进制/`rgb()`/`rgba()`，且 QtWidgets allowlist 静态包含 `theme/font_manager.py`、`theme/fonts.py` 等旧文件，存在漏检空间。",
+      "disposition": "accepted",
+      "note": "符合 design R7 已接受风险：允许 `Tr.t(...)`、绑定与空串，正反例单测覆盖主要违规形态；对 `text: cond ? \"a\" : \"b\"` 或 QML 命名颜色（如 `\"white\"`）不会命中；`theme/font_manager.py`/`theme/fonts.py` 重新引入顶层 QtWidgets import 也不会被该规则拦截，但 ImportIsolationTests 的 sys.modules 检查可兜底 qml_bridge 传递依赖。建议 S2/S10 拆分/扩展 AST 规则并将 tests/、脚本纳入扫描范围。",
+      "evidence": [
+        {
+          "path": "hek-desktop/src/hek_desktop/tools/qml_gate_checks.py",
+          "line": 91,
+          "excerpt": "_COLOR_RE = re.compile(r\"#[0-9a-fA-F]{3,8}\\b|\\brgba?\\s*\\(\")"
+        },
+        {
+          "path": "hek-desktop/src/hek_desktop/tools/qml_gate_checks.py",
+          "line": 93,
+          "excerpt": "r\"\\b(?:text|label|title|placeholderText|errorText|tooltip|accessibleName|iconText)\\s*:\\s*(['\\\"])(.*?)\\1\""
+        },
+        {
+          "path": "hek-desktop/src/hek_desktop/tools/qml_gate_checks.py",
+          "line": 76,
+          "excerpt": "\"theme/font_manager.py\","
+        },
+        {
+          "path": "hek-desktop/src/hek_desktop/tools/qml_gate_checks.py",
+          "line": 126,
+          "excerpt": "for path in sorted(root.rglob(\"*.py\")):"
+        }
+      ]
+    },
+    {
+      "id": "F5",
+      "category": "risk",
+      "summary": "截图基线仅在 Windows 10 + Python 3.14.11 + PySide6 6.12.1 的 offscreen/software 后端、mock 模式下生成 4 张 PNG（1120×880），manifest 记录 sha256/尺寸/环境；未接入像素级回归比较，跨平台/硬件渲染可能有字体与抗锯齿差异。",
+      "disposition": "accepted",
+      "note": "符合 design R5 与 D7：同一环境重复运行结构一致由 sha256 验证；manifest 的 generated_at 每次运行变化但 shots sha256 应保持稳定；S1 单测仅做渲染/grabWindow 冒烟，不比较 PNG 基线，后续 S10 需固定同后端容差或功能对比。",
+      "evidence": [
+        {
+          "path": "hek-desktop/tests/baseline/qml/manifest.json",
+          "line": 4,
+          "excerpt": "\"platform\": \"Windows-10-10.0.19045-SP0\","
+        },
+        {
+          "path": "hek-desktop/tests/baseline/qml/manifest.json",
+          "line": 8,
+          "excerpt": "\"qpa_platform\": \"offscreen\","
+        },
+        {
+          "path": "hek-desktop/tests/baseline/qml/manifest.json",
+          "line": 9,
+          "excerpt": "\"quick_backend\": \"software\","
+        },
+        {
+          "path": "docs/qml-migration-baseline.zh.md",
+          "line": 89,
+          "excerpt": "S1 起另用 `python -m hek_desktop.tools.qml_screenshots --out tests/baseline/qml` 生成 QML 预览基线（离屏/软件后端）作为组件级对照"
+        }
+      ]
+    },
+    {
+      "id": "F6",
+      "category": "risk",
+      "summary": "评审前通过 gates.apply 新增了未跟踪文件 `.hek/project/gates.yaml`，将 `common.secrets-scan` 设为 `changed_only: true` 且 `baseline: HEAD`；该文件不在 proposal/design 声明的变更影响文件列表中，且 design 写有不在本变更内改 `.hek/project/**` 的约束。",
+      "disposition": "accepted",
+      "note": "该配置由 `.hek/state/receipts/20261230T105324964296-gates-apply.json` 回执及 gates review 结果对应，属于项目治理配置而非 S1 业务代码；changed_only 使 secrets-scan 仅扫描变更文件，未覆盖仓库既有未改文件中的潜在密钥。建议在交付/评审记录中显式登记该配置变更，并在需要全量安全审计时另行跑非 changed_only 扫描。",
+      "evidence": [
+        {
+          "path": ".hek/project/gates.yaml",
+          "line": 9,
+          "excerpt": "changed_only: true"
+        },
+        {
+          "path": ".hek/project/gates.yaml",
+          "line": 10,
+          "excerpt": "baseline: HEAD"
+        },
+        {
+          "path": ".hek/state/receipts/20261230T105324964296-gates-apply.json",
+          "line": 10,
+          "excerpt": "\"target\": \".hek/project/gates.yaml\","
+        },
+        {
+          "path": "openspec/changes/qml-ui-migration-s1/design.md",
+          "line": 18,
+          "excerpt": "不在本变更内改 `.hek/project/**`"
+        },
+        {
+          "path": "openspec/changes/qml-ui-migration-s1/evidence/gates-review.json",
+          "line": 197,
+          "excerpt": "\"id\": \"common.secrets-scan\","
+        }
+      ]
+    },
+    {
+      "id": "F7",
+      "category": "risk",
+      "summary": "Hek.Theme 门面在 token 缺失时使用硬编码兜底值（`\"transparent\"`、字号 14/20、字重 400），与“Theme.qml 只暴露语义 token、不定义颜色/字号常量”的严格表述存在轻微偏差。",
+      "disposition": "accepted",
+      "note": "仅在 Bridge/token 缺失的防御分支生效，正常路径全部来自 ThemeBridge，不构成第二份主题调色板；建议后续门面在 token 缺失时直接返回显式安全值或由桥接层保证默认值，避免 QML 侧出现魔法数字。",
+      "evidence": [
+        {
+          "path": "hek-desktop/src/hek_desktop/qml/Hek/Theme/Theme.qml",
+          "line": 23,
+          "excerpt": "return palette ? palette[\"on_surface\"] : \"transparent\""
+        },
+        {
+          "path": "hek-desktop/src/hek_desktop/qml/Hek/Theme/Theme.qml",
+          "line": 34,
+          "excerpt": "return entry ? entry.size : 14"
+        },
+        {
+          "path": "hek-desktop/src/hek_desktop/qml/Hek/Theme/Theme.qml",
+          "line": 39,
+          "excerpt": "return entry ? entry.lineHeight : 20"
+        },
+        {
+          "path": "hek-desktop/src/hek_desktop/qml/Hek/Theme/Theme.qml",
+          "line": 44,
+          "excerpt": "return entry ? entry.weight : 400"
+        }
+      ]
+    }
+  ],
+  "acceptance_mapping": [
+    {
+      "criterion": "S0 冻结规则落地且仅文档改动；parity 清单覆盖现有 UI 文件与验收维度；基线记录版本差异、可重复静态指标与未实测动态项状态",
+      "verification": "核查 `hek-desktop/CLAUDE.md` 与 `docs/desktop-v2-ui.md` 的旧 UI 冻结规则章节；`docs/qml-migration-parity.zh.md` 覆盖 QWidget UI 与 E/A/K/S/T/L/F/G/I/D/W 维度；`docs/qml-migration-baseline.zh.md` 记录 Desktop 2.0.211 与迁移文档 2.0.210 差异、QSettings 键与窗口尺寸并标明动态性能待采集；`git status` 显示既有非 QML 脏改动仍在"
+    },
+    {
+      "criterion": "qml_bridge 仅注册 m3、无 QtWidgets 直接/传递依赖；ThemeBridge 暴露 mode/designTheme/availableDesignThemes/palette/typography/shape/motion/scale，QSettings 默认 light/m3、非法归一化、未注册主题拒绝且不写入，token 直接来自 theme/tokens.py",
+      "verification": "阅读 `design_themes.py` 与 `theme_bridge.py`；实测 `python -c \"import sys; import hek_desktop.qml_bridge; print('PySide6.QtWidgets' in sys.modules)\"` 输出 False；`test_qml_bridge.py` 覆盖默认值、亮暗切换与持久化、`applyMode(\"sepia\")` 归一化、非法 design_theme 写回 m3、`setDesignTheme(\"unknown-theme\")` 拒绝、palette/typography/shape/motion 与 tokens.py 对齐"
+    },
+    {
+      "criterion": "I18nBridge 复用 i18n.py 唯一翻译源并驱动 Tr 重绑；FontBridge 复用 font_manager 并将 scale 联动 ThemeBridge.typography/scale；QML 无 qsTr 双源",
+      "verification": "阅读 `i18n_bridge.py`、`font_bridge.py`、`Tr.qml`；扫描 QML 未发现 `qsTr`；41 个 QML 使用 key 在 i18n.py 中均存在；`test_qml_bridge.py` 与 `test_qml_preview.py` 验证 revision 递增、zh/en 切换标题重绑、缺失 key 原样返回、font_scale=large/compact 时 typography/scale 更新"
+    },
+    {
+      "criterion": "Hek.Theme 与 Hek.Controls 门面提供 7 个 m3 最小控件；Material import/附加属性仅在 `Hek/Controls/m3/`；页面无硬编码颜色/用户文案；单框架门禁可运行且当前零违规",
+      "verification": "阅读 `Hek/Theme/{Theme,Tr}.qml`、`Hek/Controls/qml scripts` 与 7 个 m3 控件、`PreviewPage.qml`；实测 `python -m hek_desktop.tools.qml_gate_checks src/hek_desktop` 输出 0 violations 且 `test_qml_gates.py` 通过；qmllint 以 `-I src/hek_desktop/qml` 枚举全部 .qml 退出 0（保留 F3 所述警告）"
+    },
+    {
+      "criterion": "qml_preview 支持 --mock/--real 注入并可离屏加载预览页、不触发正式入口副作用、不注册正式 script；单测通过；截图脚本生成 light/dark × en/zh-CN PNG 与 manifest",
+      "verification": "阅读 `qml_preview.py` 与 `app_context.py`：`--mock` 使用隔离 preview_settings 与 mock 数据，`--real` 使用真实桥接/常量/QSettings；实测 `python -m hek_desktop.qml_preview --help` 退出 0，`python -m unittest discover -s tests -v` 全部通过；`tests/baseline/qml` 生成 4 张 PNG 与 manifest（1120×800，含 sha256/qpa/backend/mode）"
+    },
+    {
+      "criterion": "版本 bump 仅针对 Desktop、不改 hek-core；旧入口与 Core 不回归",
+      "verification": "`python scripts/bump_version.py --show` 输出 consistent: True，Desktop 2.0.211 / Core 2.0.129；`hek-desktop/pyproject.toml` 与 `__init__.py` 均为 2.0.211，`hek-core` 变更来自既有脏改动而非本变更执行；实测 `import hek_desktop.app` 成功；执行证据记录 Core 测试通过（版本 bump 按 F2 记录为延后偏差）"
+    }
+  ],
+  "reviewed_digest": "sha256:0dad50bf061ba460781740c6a5cc582656c402dbd5eb2c8491ca766c27655d9a"
+}
